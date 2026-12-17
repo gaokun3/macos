@@ -110,7 +110,8 @@ def core(ring):
 extern "C" int csproc_get_platform_binary(struct proc *);
 extern "C" struct proc *current_proc(void);
 extern "C" const char *csproc_get_identity(struct proc *);
-extern "C" void gaokun_gpu_log(const char *, ...);
+extern "C" uint32_t gaokun_flush_epoch(void);
+extern "C" bool gaokun_await_flush(uint32_t,uint64_t);
 static uint32_t gkPluginStep;
 static bool desktopTask() {
     char name[20]={};
@@ -188,6 +189,19 @@ static bool desktopTask() {
         s, "    /* The mailbox page and its poller", "    IOLockUnlock(g.lock);", ""
     )
     s = s.replace("volatile bool gPollerStarted=false;", "")
+    # Sample the epoch before the locked poll. The timeout path is already
+    # outside g.lock and the next iteration checks the owning connection.
+    poll = (
+        "            status=connection->live_?connection->core_->dispatch(method,&poll,"
+    )
+    pause = "if(!g.clock.idle || g.clock.idle(g.clock.cookie))break;"
+    require(s.count(poll) == 1 and s.count(pause) == 1, "WaitFence ABI changed")
+    s = s.replace(poll, "            const auto epoch=gaokun_flush_epoch();\n" + poll)
+    s = s.replace(pause, "if(!gaokun_await_flush(epoch,timeout_us-waited))break;")
+    require(s.count("g.published=true;") == 1, "publication guard")
+    s = s.replace(
+        "g.published=true;", "__atomic_store_n(&g.published,true,__ATOMIC_RELEASE);"
+    )
     pub.write_text(s + '\n#include "GaokunStats.inc"\n')
     return [ring / f"NativeAdreno{name}.cpp" for name in names]
 

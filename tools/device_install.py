@@ -255,10 +255,16 @@ def main():
         default="preflight",
         nargs="?",
     )
+    restore.add_argument(
+        "--restore-d34",
+        action="store_true",
+        help="Restore the verified D34 hardware desktop from boot 3378",
+    )
     args = parser.parse_args()
     ip = args.ip
     require(
-        not (args.restore_desktop or args.restore_d334) or args.mode == "update",
+        not (args.restore_desktop or args.restore_d334 or args.restore_d34)
+        or args.mode == "update",
         "restoration requires update mode",
     )
     sp.run(
@@ -302,6 +308,10 @@ def main():
     if args.mode == "update":
         slot = ALT if slot == D31 else D31
         ref = None
+        if args.restore_d34:
+            ref = json.loads((R / "evidence/d34.json").read_text())[
+                "installed_readback"
+            ][D31]
         if args.restore_d334:
             ref = json.loads((R / "evidence/d33.4.json").read_text())[
                 "installed_kernel_sha256"

@@ -208,7 +208,50 @@ def desktop_evidence(samples, events, summary):
     }
 
 
-def decode(path, after=0, d31=False):
+def presentation_summary(summary, perf):
+    last = summary["last_performance_sample"] or {}
+    # These are interval counts, not a panel refresh rate or a touch benchmark.
+    interactive = [
+        r
+        for r in perf["intervals"]
+        if summary["first_finder_ms"] is not None
+        and r["start_ms"] >= summary["first_finder_ms"]
+        and r["reports"]
+    ]
+    duration = sum(i["duration_ms"] for i in interactive)
+    copies = sum(i["presents"] for i in interactive)
+    n = last.get("FRAME.n", 0)
+    polls = last.get("GPU.wait", [0, 0])
+    if not isinstance(polls, list):
+        polls = [0, 0]
+    requests = last.get("GPU.requests")
+    return {
+        "active_intervals": len(interactive),
+        "active_ms": duration,
+        "active_copies": copies,
+        "active_copies_per_second": round(1000 * copies / duration, 2)
+        if duration
+        else None,
+        "mean_flush_us": round(last.get("COST.flushSumUs", 0) / n, 1) if n else None,
+        "mean_rotate_us": round(last.get("COST.copySumUs", 0) / n, 1) if n else None,
+        "half_frames": last.get("GPU.half"),
+        "gate_ready": last.get("GPU.gate") == 1 if "GPU.gate" in last else None,
+        "gate_checked": last.get("GPU.checked"),
+        "gate_waited": last.get("GPU.pending"),
+        "gate_peak_us": last.get("GPU.peakUs"),
+        "gate_slow": last.get("GPU.slow"),
+        "irq332_flush": last.get("GPU.flushIRQ"),
+        "wait_requests": requests,
+        "polls": polls[0],
+        "polls_incomplete_or_error": polls[1],
+        "polls_per_request": round(polls[0] / requests, 2) if requests else None,
+        "wakeups": last.get("GPU.wakes"),
+        "deadline_wakes": last.get("GPU.expired"),
+        "race_avoided": last.get("GPU.races"),
+    }
+
+
+def decode(path, after=0, d31=False, selected=None):
     boots, bad = records(path.read_bytes())
     require(boots, "no intact records")
     latest = max(boots)
@@ -231,6 +274,7 @@ def decode(path, after=0, d31=False):
                             b"Gaokun3 D33.3 ",
                             b"Gaokun3 D33.4 ",
                             b"Gaokun3 D34 ",
+                            b"Gaokun3 D34.1 ",
                         )
                     )
                 )
@@ -248,6 +292,7 @@ def decode(path, after=0, d31=False):
                             b"D33.3 root=",
                             b"D33.4 root=",
                             b"D34 root=",
+                            b"D34.1 root=",
                         )
                     )
                 )
@@ -258,7 +303,8 @@ def decode(path, after=0, d31=False):
             boots,
             "No native test boot record in GK3LOG. An early failure before NVMe registration would leave no record.",
         )
-    boot = max(boots)
+    boot = max(boots) if selected is None else selected
+    require(boot in boots, "selected boot absent from this journal")
     rows = boots[boot]
     require(boot > after, "No new boot in the journal")
     console = bytearray()
@@ -399,6 +445,7 @@ def decode(path, after=0, d31=False):
                     b"Gaokun3 D33.3 ",
                     b"Gaokun3 D33.4 ",
                     b"Gaokun3 D34 ",
+                    b"Gaokun3 D34.1 ",
                 )
             )
         ),
@@ -449,8 +496,9 @@ def decode(path, after=0, d31=False):
         "first_finder_ms": first(r"Finder [1-9]"),
         "last_hud": hud[-1][1] if hud else None,
     }
-    if (summary["start"] or "").startswith("Gaokun3 D34 "):
+    if (summary["start"] or "").startswith(("Gaokun3 D34 ", "Gaokun3 D34.1 ")):
         summary["desktop_gpu"] = desktop_evidence(samples, events, summary)
+        summary["presentation"] = presentation_summary(summary, perf)
     return summary, console, hud, critical
 
 
@@ -460,6 +508,9 @@ def main():
     p.add_argument("file", nargs="?", type=Path)
     p.add_argument("--after", type=int, default=0)
     p.add_argument(
+        "--boot", type=int, help="Select a recorded boot ID in a multi-boot log"
+    )
+    p.add_argument(
         "--d31",
         action="store_true",
         help="Require a boot of the rebuilt physical kernel",
@@ -467,7 +518,7 @@ def main():
     a = p.parse_args()
     file = a.file or max((R / ".local/backups").glob("D30-Screen-*/GK3LOG.BIN"))
     try:
-        summary, console, hud, critical = decode(file, a.after, a.d31)
+        summary, console, hud, critical = decode(file, a.after, a.d31, a.boot)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     out = R / ".local/journal" / f"{summary['boot']}-{summary['sha256'][:12]}"
@@ -516,7 +567,16 @@ def main():
     if summary["a690_events"]:
         print("A690 PM4", summary["a690_verified"], summary["a690_trust"])
     if "desktop_gpu" in summary:
-        print("WindowServer hardware rendering", summary["desktop_gpu"])
+        gpu = summary["desktop_gpu"]
+        print(
+            "WindowServer hardware rendering",
+            gpu["verified"],
+            "consecutive intervals",
+            gpu["consecutive_intervals"],
+            "fault samples",
+            len(gpu["fault_ms"]),
+        )
+        print("Presentation", summary["presentation"])
     if critical:
         print("First panic or reset", critical[0][3][:320])
 

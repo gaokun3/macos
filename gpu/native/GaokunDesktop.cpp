@@ -29,6 +29,10 @@ uint32_t gk_metal_stage;
 extern uint32_t gk_ws_map_bits, gk_ws_map_pid;
 extern volatile uint32_t native_adreno_method_stats[20][4];
 extern volatile uint64_t native_adreno_import_diag[10];
+extern volatile uint64_t native_adreno_wait_outer[4];
+void gaokun_wait_sample(char *,size_t);
+bool gaokun_desktop_live(void);
+extern uint32_t gk_present[6];
 void gaokun_gpu_sample(char (*)[96]);
 void gaokun_client_sample(char *,size_t);
 bool native_adreno_fences(uint32_t *,uint32_t *);
@@ -141,6 +145,9 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
     return 0;
 }
 }
+extern "C" bool gaokun_desktop_live(void) {
+    return __atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE)!=nullptr;
+}
 extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
     auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
     uint32_t seq=0,done=0;
@@ -153,6 +160,13 @@ extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
         m[2][0],m[2][1],m[3][0],m[3][1],unsigned(native_adreno_import_diag[0]),
         unsigned(native_adreno_import_diag[1]),m[5][0],m[5][1],m[6][0],m[6][1]);
     gaokun_client_sample(rows[2],96);
+    gaokun_wait_sample(rows[4],96);
+    snprintf(rows[5],96,"GPU requests=%llu waitUs=%llu pauses=%llu longestUs=%llu",
+        (unsigned long long)native_adreno_wait_outer[0],(unsigned long long)native_adreno_wait_outer[1],
+        (unsigned long long)native_adreno_wait_outer[2],(unsigned long long)native_adreno_wait_outer[3]);
+    auto counter=[](unsigned at){return __atomic_load_n(&gk_present[at],__ATOMIC_RELAXED);};
+    snprintf(rows[6],96,"GPU gate=%u pending=%u checked=%u half=%u peakUs=%u slow=%u",
+        counter(0),counter(1),counter(2),counter(3),counter(4),counter(5));
     auto &io=s->platform->io[5];
     uint32_t a=~0u,b=~0u,c=~0u;
     if(!io.read32(io.cookie,0x48,&a) && !io.read32(io.cookie,0x10058,&b) &&

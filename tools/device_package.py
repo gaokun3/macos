@@ -24,7 +24,7 @@ TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
 
 
-def menu(release="D34", *, single=False):
+def menu(release="D34.1", *, single=False):
     require(
         release
         in {
@@ -38,6 +38,7 @@ def menu(release="D34", *, single=False):
             "D33.3",
             "D33.4",
             "D34",
+            "D34.1",
         },
         "unknown release",
     )
@@ -72,13 +73,17 @@ def menu(release="D34", *, single=False):
             args[args.index("offline-legacy-unit-scale=2")] = (
                 "offline-legacy-unit-scale=1"
             )
-    if release == "D34":
+    if release.startswith("D34"):
         args = [
             a
             for a in args
             if a.partition("=")[0] not in ("gaokun-cpu-metal", "cpu-metal-jit")
         ]
         args.append("gpu-addon=1")
+        if release == "D34.1":
+            require("vsync-fixed=1" in args, "unrecognized display timing")
+            args[args.index("vsync=120")] = "vsync=60"
+            args.extend(["fb-half=2", "gaokun-present-fence=1"])
     require(
         len(" ".join(args)) < 1024
         and len({a.partition("=")[0] for a in args}) == len(args),
@@ -106,7 +111,7 @@ args = "{" ".join(args)}"
     if single or release.startswith(("D32", "D33", "D34")):
         if release.startswith("D33"):
             new = new.replace(b"Native / Log", b"Touch / EPSS / A690")
-        if release == "D34":
+        if release.startswith("D34"):
             new = new.replace(b"Native / Log", b"A690 Metal / Touch")
         if release.startswith("D32"):
             new = new.replace(b"Native / Log", b"A690 Cold / Log")
@@ -217,6 +222,7 @@ def abi(folder):
             b"Gaokun3 D33.3 macOS 27.3 26C5035r",
             b"Gaokun3 D33.4 macOS 27.3 26C5035r",
             b"Gaokun3 D34 macOS 27.3 26C5035r",
+            b"Gaokun3 D34.1 macOS 27.3 26C5035r",
         )
     ):
         for symbol in (
@@ -244,6 +250,7 @@ def abi(folder):
             or b"Gaokun3 D33.3 macOS" in contents
             or b"Gaokun3 D33.4 macOS" in contents
             or b"Gaokun3 D34 macOS" in contents
+            or b"Gaokun3 D34.1 macOS" in contents
         ):
             require(
                 touch
@@ -252,7 +259,9 @@ def abi(folder):
                 "missing input or EPSS",
             )
             release = (
-                "D34"
+                "D34.1"
+                if b"Gaokun3 D34.1 macOS" in contents
+                else "D34"
                 if b"Gaokun3 D34 macOS" in contents
                 else "D33.4"
                 if b"Gaokun3 D33.4 macOS" in contents
@@ -276,7 +285,19 @@ def abi(folder):
             "unrecognized journal version",
         )
         release = "D31"
-    if release == "D34":
+    if release == "D34.1":
+        for symbol in (
+            "_gaokun_await_flush",
+            "_gaokun_flush_epoch",
+            "_gk_present",
+            "_gaokun_desktop_live",
+        ):
+            require(symbol in nm, "missing D34.1 dependency " + symbol)
+        require(
+            b"gaokun-present-fence" in contents and b"fb-half" in contents,
+            "display flags absent",
+        )
+    if release.startswith("D34"):
         for symbol in (
             "_native_adreno_accelerator_allocate",
             "_native_adreno_publish",
@@ -322,7 +343,7 @@ def package(*, installed=False, reference=None):
     original = max((R / ".local/backups").glob("D30-Screen-*"))
     for path, h in HASH.items():
         require(digest(original / path) == h, "invalid backup " + path)
-    desktop = release == "D34"
+    desktop = release.startswith("D34")
     targets = TARGETS + ([D31 + ".gpuaddon"] if desktop else [])
     base = original / (KERNEL + ".trustcache")
     trust = folder / "Desktop.trustcache" if desktop else base

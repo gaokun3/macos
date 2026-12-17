@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // A display read must never block a submit or take a second lock.
 extern "C" bool native_adreno_fences(uint32_t *,uint32_t *);
-extern "C" bool native_adreno_fences(uint32_t *issued,uint32_t *done) {
-    if(!issued || !done || !g.published || !IOLockTryLock(g.lock))return false;
+extern "C" bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *);
+extern "C" bool native_adreno_fences_detail(uint32_t *issued,uint32_t *done,uint32_t *detail) {
+    if(detail){detail[0]=detail[1]=0;detail[2]=1;}
+    if(!issued || !done || !__atomic_load_n(&g.published,__ATOMIC_ACQUIRE) ||
+       !IOLockTryLock(g.lock))return false;
     *issued=g.ring->lastSubmitted();
-    *done=g.ring->completedFence();
+    // This board has exactly one FIFO ring. Observe its DMA timestamp even
+    // while userspace has not yet waited, without retiring userspace jobs.
+    uint32_t observed=0;
+    bool ok=!g.ring->poisoned() && !g.submit->poisoned() && !g.vm->poisoned() &&
+            !g.ring->fenceValue(&observed) && observed<=*issued;
+    if(ok)*done=observed;
+    if(detail){detail[0]=observed;detail[2]=ok?2:3;}
     IOLockUnlock(g.lock);
-    return true;
+    return ok;
+}
+extern "C" bool native_adreno_fences(uint32_t *issued,uint32_t *done) {
+    return native_adreno_fences_detail(issued,done,nullptr);
 }
 extern "C" void gaokun_client_sample(char *,size_t);
 extern "C" void gaokun_client_sample(char *text,size_t length) {

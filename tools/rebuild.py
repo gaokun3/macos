@@ -135,7 +135,12 @@ def scaled_gop():
     physical = os.environ.get("GK3_DEVICE") == "1"
     rotate = Z / "display/landscape.patch"
     extra = Z / "display/GaokunLandscape.h"
-    suffix = ("-native-" + digest(rotate)[:10] + digest(extra)[:10]) if physical else ""
+    fence = Z / "display/producer-fence.patch"
+    suffix = (
+        ("-native-" + digest(rotate)[:10] + digest(extra)[:10] + digest(fence)[:10])
+        if physical
+        else ""
+    )
     path = C / (
         "GopFramebuffer-"
         + rev[:9]
@@ -153,6 +158,7 @@ def scaled_gop():
         shutil.copyfile(header, stage / header.name)
         if physical:
             run("git", "apply", "--no-index", rotate, cwd=stage)
+            run("git", "apply", "--no-index", fence, cwd=stage)
             shutil.copyfile(extra, stage / extra.name)
         if not path.exists():
             stage.rename(path)

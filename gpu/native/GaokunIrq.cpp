@@ -3,6 +3,9 @@
 // fence and RBBM clear order. The primary handler never completes a DMA
 // fence itself. Only NativeAdrenoRing can retire a timestamp from memory.
 #include "GaokunIrq.h"
+#if GK3_DEVICE
+#include "GaokunWait.inc"
+#endif
 namespace gaokun {
 namespace {
 constexpr unsigned bit(Line l) { return 1u << unsigned(l); }
@@ -50,8 +53,12 @@ void primary(void *ctx) {
         ok = asserted && write(e.gpu, 0x37, asserted) && !(asserted & ~normal);
     }
     if (!write(e.gmu, 0x50c3, 0) || !ok) { fail(route); return; }
-    if ((status & flush) && !faulted(e))
+    if ((status & flush) && !faulted(e)) {
         __atomic_fetch_add(&e.completed, 1u, __ATOMIC_RELEASE);
+#if GK3_DEVICE
+        signalFlush();
+#endif
+    }
 }
 } // namespace
 bool faulted(const Events &e) { return load(e.failed) || load(e.stopping); }

@@ -82,7 +82,24 @@ SMR9 的 8c000003 和 S2CR9 的 03000007 表示 SID 3 及其 0xc00 别名属于 
 | Data | `owner Data: GPU addon 6 files`，保护无错，GPUBundles stage 5 |
 | GPU | `CB0 dynamic rc=0`、21 个叶子、PM4 校验、两个服务注册、`desktop publish=0` |
 | 插件 | `GPU WS` 与当前 WindowServer PID 一致，`images=6` 表示 NativeAdrenoMetal 和 Turnip 均已映射。标记 6800 为进入，6801 为找到库，6802 为创建设备，6803 为返回设备。68f1 和 68f2 分别为库未找到、创建设备失败 |
-| 渲染 | 检查客户端打开、分配、映射、导入、提交、等待和完成。全局及 CB0、CB1 的 FSR 和错误 IRQ 应保持零。自检 fence 为 2，后续需同时观察提交、完成和 GOP 实际呈现增长 |
+| 渲染 | 检查客户端打开、分配、映射、导入、提交、等待和完成。全局故障和错误 IRQ 应保持零。CB0、CB1 的原始 FSR 保留在样本里，按 `fsr & 0xc00001fe` 判错。格式位 `0x400` 不计入故障。自检 fence 为 2，后续需同时观察提交、完成和 GOP 实际呈现增长 |
 | 交互 | 计数连续增长后核对触摸区间的实际帧间隔。桌面静止时无需持续重绘。自动判定保守地要求两个连续增长的采样区间，不能单凭注册或离屏自检推断 FPS |
 
 如果新启动缺少日志头，故障尚未到达 NVMe 记录点，保留先前样本。已部署版本的启动清单保存在 [D34 记录](../../evidence/d34.json)。回滚命令 `make restore-d334` 只切换 p5，保留 p9 上已有文件。GPU 旋转要先打通横屏路径，不能只靠 `fb-gpu=1`。
+
+
+### D34 实测与 D34.1 对照
+
+[启动 #3378](../../evidence/d34.json) 的 134 条记录连续且 CRC 正确。WindowServer PID 182，插件标记 6803，768 MiB WC 池申请成功。分配 324 次、映射 371 次、导入 47 次、用户态提交 1,690 次，四项均无错误。74 个采样中 CB0、CB1 都是 0x400，[Linux MMU-500 定义](https://github.com/torvalds/linux/blob/master/drivers/iommu/arm/arm-smmu/arm-smmu.h#L184-L206) 将 10 和 9 位定义为 FORMAT，本仓库 ArmSmmu4KProgram 也只使用 `0xc00001fe`。错误 IRQ 为零。日志只覆盖成功的第二次启动。
+
+D34 在 Finder 出现后有 24 个发生输入的采样区间，合计 62.112 秒、946 次拷屏，约 15.23 次每秒。全程 1,014 次拷屏，平均每次缓存刷新 5.03 ms、横屏拷贝 8.43 ms。`COST.nextUs=35510` 是最后一次捕获到的输入到下一次拷屏结束的间隔，不能推断平均触摸延迟。
+
+[D34.1](../../evidence/d34.1.json) 复用相同插件和 trustcache。参考 [sheng 对同版本色彩的记录](https://github.com/UniXNU/UniXNU/blob/46e733132a52b16fb92f12802cfbe244814e6f2b/docs/devices/sheng.md#L424-L435)，`fb-half=2` 用 kEncoded 转换 RGhA，BGRA 不变。`vsync=60 vsync-fixed=1` 只改变软件节拍，不能保证单缓冲 GOP 与面板扫描同步。横屏从前绕过 direct scanout 分支中的 gpuWrote。现在复用它捕获每次 swap 的命令环目标，未到达目标时让出显示工作循环，完成后才执行 CPU 读和旋转。`gate=1` 表示事件源可用，`pending/checked` 记录发生等待和检查的帧数，`half` 统计半浮点帧，`peakUs` 是最长等待，`slow` 记录超过 250 ms 后才完成的次数。若 D34.1 仍闪，需单独检查单缓冲扫描撕裂及部分窗口的纹理更新。
+
+D34 的 `GPU.wait=570864/567447` 汇总内部零超时 fence 查询及非零返回，每次外部请求可能包含多次查询。旧流程只在中断中计数，等待者执行 10 微秒忙等。D34.1 在锁外等待 CACHE_FLUSH_TS，重新检查完成值后才退回引用。比较 `GPU.requests`、`flushIRQ`、`wakes`、`expired` 和 `races`。1 ms 是单次睡眠上限，调用方的剩余时间更短时优先遵循调用方期限。`GPU.irq` 仍只表示首个错误中断。
+
+两个 imported ownership 开关仍为零。macOS 27 的 NativeBridgeMetalFrontend 把 kSurfaceFlush 设成 false，内核不能假设所有只读导入都已由客户端清理。GPU 写入的导入还可能被 CPU 和其他进程读取，不能仅凭单一提交者推导独占权。
+
+### 后续 GPU 旋转条件
+
+`fb-gpu=1` 目前没有打开。横屏分支跳过 native_legacy_gpu_offer，现有 GpuScanoutPresenter 要求输入输出等宽高。预编译插件只带同方向拷贝及颜色转换，D34 的接口也不允许映射 GOP。要接入 2560×1600 到 1600×2560 的旋转，先在受限的目标缓冲上用分块计算核完成 `(x,y) -> (1599-y,x)`、kEncoded 和 stride 校验，再验证四角、边界及写完成 fence，最后再交还 IOSurface。直接写单缓冲仍可能撕裂。需独立验证扫描同步或可安全切换的显示缓冲。优先复用 Metal 前端现有计算管线，不改变 Mesa/Rust 版本。

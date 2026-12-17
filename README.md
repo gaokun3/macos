@@ -1,11 +1,13 @@
 # Gaokun3 原生 macOS 27.3
 
-华为 MateBook E Go，SC8280XP，Adreno 690，26C5035r。p5 单项 **macOS 27.3 - D34 A690 Metal / Touch** 已[写入并回读](evidence/d34.json)。[D33.4 启动 #3265](evidence/d33.4.json) 证实原生 A690 离屏命令与像素校验成功。D34 首次接入 WindowServer，桌面硬件渲染仍待实机验证。
+华为 MateBook E Go，SC8280XP，Adreno 690，26C5035r。[D34 实机启动 #3378](evidence/d34.json) 已确认 WindowServer 使用物理 A690 渲染，1,690 次用户态提交，连同两次内核自检共 1,692 次提交和完成。GOP 实际呈现 1,014 帧。首次早期重启没有留下日志头。
+
+p5 单项 **macOS 27.3 - D34.1 A690 Metal / Touch** 已[写入并回读](evidence/d34.1.json)。这版加入编码色值直出、60 Hz 软件节拍、旋转前的 GPU 完成检查和 IRQ 332 唤醒。色彩与闪烁改善程度待实测。
 
 ## 实机短测
 
-1. 保存工作后手动关机再开机，选择 D34。第一次启动会在 p9 的 `/Library/GPUBundles` 安装 NativeAdrenoMetal 插件和发布标记。D34 没有 CPU Metal 兜底，若发现失败，可能只看到启动文字、黑屏或自动重启。
-2. 看到 Finder 和 Dock 后，轻触图标，连续拖动窗口约 15 秒。保持 2560×1600 横屏和 2 倍缩放。旋转送帧由 CPU 完成，触屏模拟绝对指针。磁吸键盘和触摸板仍待接入。
+1. 保存工作后手动关机再开机，选择 D34.1。第一次启动会在 p9 的 `/Library/GPUBundles` 安装 NativeAdrenoMetal 插件和发布标记。D34 系列没有 CPU Metal 兜底，若插件加载失败，可能只看到启动文字、黑屏或自动重启。
+2. 看到 Finder 和 Dock 后，检查灰色窗口、壁纸和边框是否仍泛白，轻触图标，连续拖动窗口约 15 秒。保持 2560×1600 横屏和 2 倍缩放。旋转送帧由 CPU 完成，触屏模拟绝对指针。磁吸键盘和触摸板仍待接入。
 3. **测试后回到 Ubuntu p12。** 启动使用较高的共享电源和带宽请求，温控和撤票流程尚未完成。明显发热、黑屏卡住或重启时直接回 p12，无需重跑。
 4. Mac 上运行 `make logs`，只读提取 `GK3LOG.BIN`，默认主机为 `192.168.26.128`，地址变化时用 `make logs HOST=新地址`。默认只解析部署后的新启动。原始文件和结果存入 `.local/journal/`，日志可能含设备信息，请勿公开上传。
 
@@ -19,6 +21,7 @@
 | `make package` | 校验已有本地包，不部署 |
 | `make verify` | 用已部署版本的本地清单只读核对 p5 |
 | `make update` | 从 p12 更新单个测试项，校验新载荷后切换菜单，重新只读挂载核验后清掉旧测试载荷 |
+| `make restore-d34` | 从 p12 恢复 #3378 对应的 A690 硬件桌面 |
 | `make restore-d334` | 从本机已校验备份恢复 D33.4 单项，沿用 CPU Metal 桌面和离屏 PM4 |
 | `make restore-desktop` | 通过 p12 把单项菜单恢复到 D31.1，不启动 A690 |
 
