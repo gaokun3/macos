@@ -141,7 +141,14 @@ def desktop_evidence(samples, events, summary):
     )
     fields = ("GPU.global", "GPU.CB0", "GPU.CB1", "GPU.irq")
     active = [r for r in samples if r.get("GPU.opens", 0) > 0]
-    faults = [r["ms"] for r in samples if any(r.get(k, 0) for k in fields)]
+
+    # ARM_SMMU_CB_FSR_FORMAT is bits 10:9. Only FAULT bits indicate
+    # exceptions. Preserve the complete sampled value in performance.json.
+    def fault(row, key):
+        value = row.get(key, 0)
+        return value & 0xC00001FE if key in ("GPU.CB0", "GPU.CB1") else value
+
+    faults = [r["ms"] for r in samples if any(fault(r, k) for k in fields)]
     consecutive = best = 0
     advancing = []
     previous = None
@@ -154,8 +161,9 @@ def desktop_evidence(samples, events, summary):
             and r.get("GPU.opens", 0) > 0
             and r.get("GPU.selectors", 0) > 0
             and r.get("GPU.submitted", 0) >= r.get("GPU.completed", 0) > 2
-            and r.get("GPU.submit", [0, 0])[0] > r.get("GPU.submit", [0, 0])[1]
-            and all(r.get(k) == 0 for k in fields)
+            and isinstance(r.get("GPU.submit"), list)
+            and r["GPU.submit"][0] > r["GPU.submit"][1]
+            and all(k in r and not fault(r, k) for k in fields)
             and r.get("GOP.rejected") == 0
         )
         if (
@@ -163,8 +171,9 @@ def desktop_evidence(samples, events, summary):
             and valid
             and 0 < r["ms"] - previous["ms"] <= 6000
             and previous["GPU.WS"] == r["GPU.WS"]
+            and r["GPU.submit"][0] > previous["GPU.submit"][0]
             and all(
-                r[k] > previous[k]
+                k in r and k in previous and r[k] > previous[k]
                 for k in (
                     "GPU.submitted",
                     "GPU.completed",

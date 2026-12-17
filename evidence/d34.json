@@ -30,12 +30,302 @@
     "NativeAdrenoMetal": "aee752a098556b8e2a14813529b68266a0e61523",
     "libvulkan_freedreno.dylib": "e1451ee22a53318b3438613faeb9a5245f39dfed"
   },
-  "desktop_hardware_verified": false,
-  "boot_tested": false,
+  "desktop_hardware_verified": true,
+  "boot_tested": true,
   "display": [
     2560,
     1600
   ],
   "rotation": "CPU",
-  "unit_scale": 2
+  "unit_scale": 2,
+  "boot_observation": "Owner observed an early reset and then a responsive desktop with intermittent window flicker and washed-out colours. Boot 3378 is the only new journal header. The early reset cannot be localized.",
+  "physical": {
+    "boot": 3378,
+    "sha256": "d97f15f9bda62d56fe41c5b9a198b33ba4b2151559cfc12a68b4d1656ea80203",
+    "records": 134,
+    "missing_records": 0,
+    "invalid_slots": [],
+    "panics": 0,
+    "first_finder_ms": 40951,
+    "last_ms": 192687,
+    "same_desktop_pids_observed_ms": 151736,
+    "a690_verified": true,
+    "a690_trust": "TrustCleared",
+    "a690_events": [
+      "GK3GPU provider attached, starting DRV2 claim",
+      "GK3GPU irq claim=0",
+      "GK3GPU RSC id=20400 cfg=800c8104",
+      "GK3GPU RSC v2.4 active=2 total=8 commands=16 en=1 pending=0",
+      "GK3GPU TCS0 idle=1 cmd=0 ctl=0 wait=0 irq=1/0",
+      "GK3GPU TCS1 idle=1 cmd=0 ctl=0 wait=0 irq=1/0",
+      "GK3GPU handoff CX=5ff4 GX=222001",
+      "GK3GPU acquire rc=0",
+      "GK3GPU command database verified=1",
+      "GK3GPU allocating DMA heap and command ring",
+      "GK3GPU firmware verified, DMA pages=1028/8 tables=4/4",
+      "GK3GPU PAS isolated NC page low=0 dma32=0 bytes=6708",
+      "GK3GPU DRV2 phase=0 rc=0 ack=3 irq=0 status=10101/10101/10101",
+      "GK3GPU DRV2 phase=1 rc=0 ack=9 irq=0 status=10101/10101/10101",
+      "GK3GPU IRQ phase=7 lines=78 rc=0",
+      "GK3GPU pre-MMU CM3=1 HFI=0 busy=0 GX=222001",
+      "GK3GPU MMU ID=7c017e0a/3000000a/5511 CR0=230406 FSR=0",
+      "GK3GPU SMR9 preserve smr=8c000003 s2cr=3000007",
+      "GK3GPU MMU slots=0,1,2 mask=c00 CB=0,1 asid=1,2 PA=36 CR0=230406",
+      "GK3GPU CB0 dynamic rc=0 tables=3 leaves=21",
+      "GK3GPU IRQ phase=8 lines=7e rc=0",
+      "GK3GPU GMU HFI ack=c6 GX=1",
+      "GK3GPU IRQ phase=11 lines=7f rc=0",
+      "GK3GPU CP init submitted=1 completed=1, SECVID_TRUST_CNTL 1->0",
+      "GK3GPU GMU version=3001000a init=100 hfi=1 ready=1 ack=c6",
+      "GK3GPU status=0 step=17 detail=0 RSC=9/0 HFI=c6 load=8 PAS=6 smc=0 svc=0 irq=0",
+      "GK3GPU submitted=2 completed=2 init=1 trial=2 seen=2 errors=0/0/0 verified=1",
+      "GK3GPU WC pool MiB=768 rc=0",
+      "GK3GPU NativeAdrenoGPU registered chip=6090000 gmem=4194304",
+      "GK3GPU AGXAccelerator registered id=1000001c4 plugin=NativeAdrenoMetal",
+      "GK3GPU desktop publish=0",
+      "GK3GPU provider result=0"
+    ],
+    "desktop_gpu": {
+      "registered": true,
+      "client_samples": 70,
+      "fault_ms": [],
+      "advancing_ms_submitted_completed_copies": [
+        [
+          33863,
+          39,
+          39,
+          37
+        ],
+        [
+          66978,
+          1031,
+          1029,
+          545
+        ],
+        [
+          68980,
+          1072,
+          1072,
+          574
+        ],
+        [
+          70982,
+          1151,
+          1151,
+          616
+        ],
+        [
+          72983,
+          1191,
+          1190,
+          641
+        ],
+        [
+          74985,
+          1240,
+          1238,
+          679
+        ],
+        [
+          81043,
+          1410,
+          1410,
+          806
+        ],
+        [
+          83045,
+          1455,
+          1455,
+          845
+        ],
+        [
+          85047,
+          1464,
+          1464,
+          851
+        ],
+        [
+          88598,
+          1469,
+          1469,
+          853
+        ],
+        [
+          92601,
+          1471,
+          1471,
+          855
+        ],
+        [
+          122624,
+          1497,
+          1497,
+          881
+        ],
+        [
+          124625,
+          1508,
+          1507,
+          892
+        ],
+        [
+          126627,
+          1544,
+          1541,
+          922
+        ],
+        [
+          128629,
+          1580,
+          1580,
+          941
+        ],
+        [
+          132633,
+          1584,
+          1584,
+          945
+        ],
+        [
+          140640,
+          1585,
+          1585,
+          946
+        ],
+        [
+          142642,
+          1589,
+          1589,
+          947
+        ],
+        [
+          172669,
+          1611,
+          1611,
+          959
+        ],
+        [
+          174671,
+          1630,
+          1630,
+          974
+        ],
+        [
+          176672,
+          1676,
+          1676,
+          998
+        ],
+        [
+          178674,
+          1681,
+          1681,
+          1003
+        ],
+        [
+          182678,
+          1688,
+          1687,
+          1010
+        ],
+        [
+          184680,
+          1692,
+          1692,
+          1014
+        ]
+      ],
+      "consecutive_intervals": 5,
+      "verified": true
+    },
+    "last_performance_sample": {
+      "ms": 192687,
+      "session_pid": 182,
+      "GOP.accepted": 1014,
+      "GOP.rejected": 0,
+      "GOP.transfer": 1014,
+      "GOP.result": 0,
+      "GOP.copies": 1014,
+      "EPSS.mode": 3,
+      "EPSS.per": 3,
+      "EPSS.req": [
+        2112000,
+        2400000
+      ],
+      "EPSS.state": [
+        2112000,
+        2400000
+      ],
+      "EPSS.L3": 1689600,
+      "EPSS.temp_dC": 370,
+      "FRAME.n": 1014,
+      "FRAME.flushUs": 5317,
+      "FRAME.copyUs": 10661,
+      "FRAME.gapUs": 66305,
+      "COST.flushSumUs": 5100951,
+      "COST.copySumUs": 8544142,
+      "COST.inputN": 531,
+      "COST.nextUs": 35510,
+      "TP.ready": 1,
+      "TP.match": 1,
+      "TP.irq": 2307,
+      "TP.pkt": 2307,
+      "TP.tip": 2261,
+      "TP.hid": 2084,
+      "TP.down": 46,
+      "TP.up": 46,
+      "TPERR.bus": 0,
+      "TPERR.len": 0,
+      "TPERR.id": 0,
+      "TPERR.hid": 0,
+      "TPERR.last": 0,
+      "CONTACT.press": 46,
+      "CONTACT.tap": 15,
+      "CONTACT.drag": 31,
+      "CONTACT.cancel": 0,
+      "CONTACT.two": 0,
+      "CONTACT.lastMs": 169,
+      "GPU.WS": 182,
+      "GPU.images": 6,
+      "GPU.submitted": 1692,
+      "GPU.completed": 1692,
+      "GPU.irq": 0,
+      "GPU.alloc": [
+        324,
+        0
+      ],
+      "GPU.map": [
+        371,
+        0
+      ],
+      "GPU.import": [
+        47,
+        0
+      ],
+      "GPU.submit": [
+        1690,
+        0
+      ],
+      "GPU.wait": [
+        570864,
+        567447
+      ],
+      "GPU.opens": 2,
+      "GPU.closes": 1,
+      "GPU.selectors": 16511,
+      "GPU.op": 0,
+      "GPU.rc": 3758097095,
+      "GPU.call": 0,
+      "GPU.mark": 26627,
+      "GPU.global": 0,
+      "GPU.CB0": 1024,
+      "GPU.CB1": 1024
+    }
+  },
+  "active_intervals_after_finder": {
+    "count": 24,
+    "ms": 62112,
+    "presents": 946,
+    "best_interval_fps": 25.3
+  }
 }
