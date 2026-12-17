@@ -100,6 +100,8 @@ D34 的 `GPU.wait=570864/567447` 汇总内部零超时 fence 查询及非零返�
 
 两个 imported ownership 开关仍为零。macOS 27 的 NativeBridgeMetalFrontend 把 kSurfaceFlush 设成 false，内核不能假设所有只读导入都已由客户端清理。GPU 写入的导入还可能被 CPU 和其他进程读取，不能仅凭单一提交者推导独占权。
 
+D34.1 已由机主实测，色彩和窗口闪烁均有改善。本轮同时改变颜色查表、显示节拍、提交等待和呈现同步，无法单独确定各改动对闪烁的贡献。原生启动日志暂缓回读。后续从 p12 提取时只看 #3378 之后的新启动，核对版本、`desktop_gpu` 和 `presentation`。若记录里有多次启动，使用 `python3 -B tools/journal.py 日志文件 --d31 --boot 启动号` 单独分析。回退到已通过硬件渲染验收的 D34 可用 `make restore-d34`。
+
 ### 后续 GPU 旋转条件
 
 `fb-gpu=1` 目前没有打开。横屏分支跳过 native_legacy_gpu_offer，现有 GpuScanoutPresenter 要求输入输出等宽高。预编译插件只带同方向拷贝及颜色转换，D34 的接口也不允许映射 GOP。要接入 2560×1600 到 1600×2560 的旋转，先在受限的目标缓冲上用分块计算核完成 `(x,y) -> (1599-y,x)`、kEncoded 和 stride 校验，再验证四角、边界及写完成 fence，最后再交还 IOSurface。直接写单缓冲仍可能撕裂。需独立验证扫描同步或可安全切换的显示缓冲。优先复用 Metal 前端现有计算管线，不改变 Mesa/Rust 版本。
