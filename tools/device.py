@@ -14,7 +14,7 @@ import native_volumes
 import rebuild
 from d30 import R, digest, require
 from device_abi import bindings, make_transport
-from native_releases import VARIANTS
+from native_releases import ORDERED_SMP, USB_SURVEYS, VARIANTS
 from stack import M, X, ensure_source, read, run
 
 BOARD = R / "board/gaokun3"
@@ -28,10 +28,10 @@ def modules(tree, out, cc):
     """Build all physical components using the current XNU compilation database."""
     kind = os.environ.get("GK3_BUILD_KIND", "stable")
     digitizer = kind in ("digitizer", "spi")
-    usb = kind in ("usb-survey", "usb-ordered", "cover", "usb-c1")
+    usb = kind in USB_SURVEYS
     includes = [
         f"-DGK3_USB={int(usb)}",
-        f"-DGK3_USB_HOST={int(kind in ('cover', 'usb-c1'))}",
+        "-DGK3_USB_HOST=0",
         f'-DGK3_RELEASE="{VARIANTS[kind]}"',
         f"-DGK3_NATIVE_TOUCH={int(digitizer)}",
         f"-DGK3_SPI={int(kind == 'spi')}",
@@ -148,7 +148,7 @@ def configure():
             "scanout.patch",
         ):
             f.write(name + "\n")
-        if os.environ.get("GK3_BUILD_KIND") in ("usb-ordered", "cover", "usb-c1"):
+        if os.environ.get("GK3_BUILD_KIND") in ORDERED_SMP:
             f.write("ordered-online.patch\n")
     rebuild.Z = STAGE
     rebuild.OS = tomllib.loads(

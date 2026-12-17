@@ -6,7 +6,7 @@ import tomllib
 from d30 import MENU, R, digest, require
 from device import OUT
 from device_package import D31, package
-from native_releases import VARIANTS
+from native_releases import ORDERED_SMP, USB_SURVEYS, VARIANTS
 from stack import read
 
 
@@ -31,8 +31,7 @@ def check():
         extra = {
             "display-irq": ["gaokun-display-irq=1"],
             "triple": ["ca-triple-buffer=1"],
-            "usb-survey": ["gaokun-usb-survey=1"],
-            "usb-ordered": ["gaokun-usb-survey=1"],
+            **{profile: ["gaokun-usb-survey=1"] for profile in USB_SURVEYS},
         }.get(name, [])
         require(boot == args + extra, "unexpected argument change " + name)
         for ext in [".vroot", ".gpuaddon", ".trustcache"]:
@@ -42,7 +41,9 @@ def check():
             (b"GK3Touch: bus=", name in ("spi", "digitizer")),
             (b"GK3Touch: SPI probe=", name == "spi"),
             (b"panelArms=", name == "display-irq"),
-            (b"GK3USB ", name.startswith("usb-") or name == "cover"),
+            (b"GK3USB ", name in USB_SURVEYS),
+            (b"GK3SMP: cpu=%u online", name in ORDERED_SMP),
+            (b"WC budget sharedMiB=", name == "usb-budget"),
         ]:
             require(
                 (marker in contents) == present, "unexpected kernel feature " + name

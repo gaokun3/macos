@@ -28,6 +28,7 @@ p5 单项 **macOS 27.3 - D36.1 USB Survey** 已[更新并回读](evidence/d36.1.
 | `make native` | 构建原生内核并打包，核验 118 个导入地址与 334 个 HID 虚函数槽、固件、卷校验表及 ADT，不访问平板 |
 | `make local-digitizer local-spi local-display-irq local-triple local-rotate` | 分别编译候选和旋转对象，保留默认部署指针 |
 | `make local-usb-survey local-usb-ordered` | 本地分别构建 D36 和 D36.1 |
+| `make local-usb-budget` | 在 D36.1 基础上构建 D36.2，单独限制 A690 启动预留量，保留默认部署指针 |
 | `make check-candidates` | 本地核对各个包及各自开关，检查转屏对象架构 |
 | `make package` | 校验已有本地包，不部署 |
 | `make verify` | 用已部署版本的本地清单只读核对 p5 |

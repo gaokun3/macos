@@ -45,7 +45,7 @@ logs:
 	$(PYTHON) -B tools/device_install.py "$(HOST)" logs
 
 
-PROFILES := local-digitizer local-spi local-display-irq local-triple local-usb-survey local-usb-ordered
+PROFILES := local-digitizer local-spi local-display-irq local-triple local-usb-survey local-usb-ordered local-usb-budget
 .PHONY: $(PROFILES) local-rotate
 $(PROFILES):
 	$(PYTHON) -B tools/device.py --variant $(@:local-%=%)

@@ -150,3 +150,9 @@ D35.1 的 [Linux 驱动](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c
 - 若出现 `ubc_upl_map kr=0x3`，单独核对共享内核地址区与 WC 池。#4333 记录的共享区为 1061 MiB，GPU 预留 768 MiB。随后 decmpfs 失败、cs_blob 报 85，PID 1 无法载入 libSystem。#4378 共享区为 1328 MiB，未见该错误。两次均有六个副核就绪标记。该差异还不能确定 D36 复位原因。
 - [USB 采集](native/GaokunUsb.cpp) 需要 WindowServer、Finder、Dock、Data 就绪和首帧拷贝。检查三路的 `clocks`、`role`、`cmd`、`sts`、`used`、`legacy` 与端口状态。`complete` 只表示各路都有判定。`released` 仅表示当前寄存器符合静止条件，无法证明 DMA 路由可用。时钟不全时不读取控制器，未触碰 APPS SMMU。
 - Ubuntu p12 的内置 MP 控制器在 0x0a400000，SID 0x800，GIC INTID 165。磁吸盖 12d1:10b8 位于 USB2 端口 3，PORTSC=0x603。另两路 C0、C1 分别为 0x0a600000 和 0x0a800000，SID 0x820、0x860，INTID 835、842。历史 D28 的 PORTSC3=0x80 缺端口电源标记，No-Op 命令也无完成事件。判定位见 [Gaokun3 Linux xHCI 端口定义](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci-port.h#L15-L30)。三路的供电、角色和 DMA 归属需分开验证。
+
+### D36.2 本地候选
+
+#4333 的 `ubc_upl_map` 返回 3，即 `KERN_NO_SPACE`。XNU 12377 的 `bsd/kern/ubc_subr.c` 经 `vm_upl_map(kernel_map, ...)` 进入 `osfmk/vm/vm_pageout.c` 的非向量 UPL 映射，使用 `VM_MAP_KERNEL_FLAGS_DATA_SHARED_ANYWHERE`。A690 预留走 `IOBufferMemoryDescriptor` → `IOKernelAllocateWithPhysicalRestrict` → `kmem_alloc_contig`，同样使用共享数据区。共享区大小是地址空间容量，不能从中直接得到剩余内存。
+
+`make local-usb-budget` 仅在 D36.1 基础上改变 [A690 启动预留](../../gpu/native/GaokunDesktop.cpp)。将原定 768 MiB 限制为共享区总量减 512 MiB，最少为零。512 MiB 是这次实验的余量目标，已存在的内核映射也占用该余量。#4333 的布局将请求 549 MiB，#4378 仍请求 768 MiB。沿用原生分散页分配，保留 36 位 DMA 和原有 CB0 空间。日志 `shared_va` 记录预留请求、实际容量、状态、池用量峰值、分散分配数和 UPL 映射错误次数。重点比较 `upl_no_space`、`first_finder_ms`、`desktop_gpu.verified` 与 GPU 分配错误。此候选未部署，不能用它判断副核启动期间的故障。

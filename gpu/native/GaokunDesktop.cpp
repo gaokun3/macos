@@ -13,6 +13,11 @@
 #include <IOKit/IOService.h>
 #include <mach/kmod.h>
 #include <libkern/c++/OSSymbol.h>
+#if GK3_WC_BUDGET
+#include <mach/vm_statistics.h>
+#include <vm/vm_kern_xnu.h>
+extern "C" volatile uint32_t native_adreno_pool_stats[8];
+#endif
 
 extern "C" {
 void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
@@ -136,8 +141,20 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
     s.platform=&p;
     const NativeAdrenoTimeIo time{&p,read};
     if(s.submit.attach(&s.vm,s.ring) || s.timer.attach(&time,NativeAdrenoTimeCp))return -210;
-    // A failed contiguous reservation leaves the standard scattered BO path.
-    auto pool=NativeAdrenoMemory::reservePool(36,768ULL<<20);
+    // IOBufferMemoryDescriptor and vm_map_enter_upl_range both allocate in
+    // KMEM_RANGE_ID_DATA_SHARED. Its size changes on every physical boot.
+    // Bound only the up-front reservation, not the user VA or the CB0 lease.
+    size_t poolMiB=768;
+#if GK3_WC_BUDGET
+    const size_t sharedMiB=kmem_range_id_size(KMEM_RANGE_ID_DATA_SHARED)>>20;
+    constexpr size_t nonPoolMiB=512;
+    const size_t budget=sharedMiB>nonPoolMiB ? sharedMiB-nonPoolMiB : 0;
+    if(poolMiB>budget)poolMiB=budget;
+    gaokun_gpu_log("WC budget sharedMiB=%lu nonPoolMiB=%lu requestMiB=%lu",
+        (unsigned long)sharedMiB,(unsigned long)nonPoolMiB,(unsigned long)poolMiB);
+#endif
+    // The ordinary scattered BO allocator also works without a pool.
+    auto pool=poolMiB ? NativeAdrenoMemory::reservePool(36,poolMiB<<20) : kIOReturnNoSpace;
     if(!pool)pool=NativeAdrenoMemory::writeCombinePool();
     gaokun_gpu_log("WC pool MiB=%lu rc=%x",(unsigned long)(NativeAdrenoMemory::poolBytes()>>20),unsigned(pool));
     OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily");
@@ -194,6 +211,12 @@ extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
     auto &io=s->platform->io[5];
     uint32_t a=~0u,b=~0u,c=~0u;
     if(!io.read32(io.cookie,0x48,&a) && !io.read32(io.cookie,0x10058,&b) &&
-       !io.read32(io.cookie,0x11058,&c) && !io.barrier(io.cookie))
+       !io.read32(io.cookie,0x11058,&c) && !io.barrier(io.cookie)) {
+#if GK3_WC_BUDGET
+        snprintf(rows[3],96,"GPU FSR global=%x CB0=%x CB1=%x poolPeak=%u scattered=%u",
+                 a,b,c,native_adreno_pool_stats[4],native_adreno_pool_stats[5]);
+#else
         snprintf(rows[3],96,"GPU FSR global=%x CB0=%x CB1=%x",a,b,c);
+#endif
+    }
 }

@@ -12,6 +12,7 @@ import tomllib
 from pathlib import Path
 
 from d30 import HASH, PROFILE, digest, require
+from native_releases import ORDERED_SMP
 from stack import R, U, X, ensure_source, link, read, run
 
 Z = R / "board/gaokun3"
@@ -105,8 +106,7 @@ def armcpu():
     suffix = "-" + digest(startup)[:12] if physical else ""
     ordered = (
         Z / "patches/armcpu/ordered-online.patch"
-        if physical
-        and os.environ.get("GK3_BUILD_KIND") in ("usb-ordered", "cover", "usb-c1")
+        if physical and os.environ.get("GK3_BUILD_KIND") in ORDERED_SMP
         else None
     )
     if ordered:

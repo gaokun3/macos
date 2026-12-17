@@ -14,7 +14,7 @@ from pathlib import Path
 import desktop_addon
 from d30 import HASH, KERNEL, MENU, B, R, digest, require
 from device import LLVM, OUT
-from native_releases import RELEASES, STABLE, STARTS, VARIANTS
+from native_releases import ORDERED_SMP, RELEASES, STABLE, STARTS, USB_SURVEYS, VARIANTS
 from rebuild import OS, C, U, Z, props
 from stack import read
 
@@ -23,6 +23,8 @@ EXTRA = ("", ".adt", ".trustcache", ".vroot")
 BACKUP = "EFI/UniXNU/unixnu.pre-D31.bak"
 TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
+SURVEY_RELEASES = {VARIANTS[k] for k in USB_SURVEYS}
+ORDERED_RELEASES = {VARIANTS[k] for k in ORDERED_SMP}
 
 
 def menu(release=STABLE, *, single=False):
@@ -69,7 +71,7 @@ def menu(release=STABLE, *, single=False):
             require("vsync-fixed=1" in args, "unrecognized display timing")
             args[args.index("vsync=120")] = "vsync=60"
             args.extend(["fb-half=2", "gaokun-present-fence=1"])
-        if release.startswith("D36"):
+        if release in SURVEY_RELEASES:
             args.append("gaokun-usb-survey=1")
         if release == "D34.5":
             args.append("ca-triple-buffer=1")
@@ -106,7 +108,7 @@ args = "{" ".join(args)}"
             new = new.replace(b"Native / Log", b"A690 Metal / Touch")
         if release.startswith("D32"):
             new = new.replace(b"Native / Log", b"A690 Cold / Log")
-        if release in ("D36", "D36.1"):
+        if release in SURVEY_RELEASES:
             new = new.replace(b"A690 Metal / Touch", b"USB Survey")
         before = new.split(b"[[entry]]", 1)[0].replace(
             b'default = "macos-27-nvme"', f'default = "{ENTRY}"'.encode()
@@ -248,23 +250,27 @@ def abi(folder):
             and b"hardware display wake unavailable" not in contents,
             "incomplete display IRQ path",
         )
-    if release.startswith("D36"):
+    if release in SURVEY_RELEASES:
         require(
             "_gaokun_usb_start" in nm
             and b"GK3USB " in contents
             and b"portsc=%x" in contents,
             "USB survey not linked",
         )
-        if release in ("D36", "D36.1"):
-            require(
-                "_gaokun_cover_start" not in nm and "GaokunCoverHost" not in nm,
-                "survey has an active host",
-            )
-    if release == "D36.1":
+        require(
+            "_gaokun_cover_start" not in nm and "GaokunCoverHost" not in nm,
+            "survey has an active host",
+        )
+    if release in ORDERED_RELEASES:
         require(
             "_gaokun_wait_for_cpu_online" in nm
             and b"GK3SMP: cpu=%u online" in contents,
             "ordered startup not linked",
+        )
+    if release == VARIANTS["usb-budget"]:
+        require(
+            b"WC budget sharedMiB=" in contents and b"poolPeak=" in contents,
+            "shared VA budget or pool telemetry missing",
         )
     if release.startswith("D35"):
         require(

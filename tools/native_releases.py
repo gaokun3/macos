@@ -20,6 +20,7 @@ RELEASES = (
     "D35.1",
     "D36",
     "D36.1",
+    "D36.2",
 )
 STABLE = "D34.3"
 STARTS = {f"Gaokun3 {v} macOS 27.3 26C5035r".encode(): v for v in RELEASES}
@@ -34,4 +35,7 @@ VARIANTS = {
     "spi": "D35.1",
     "usb-survey": "D36",
     "usb-ordered": "D36.1",
+    "usb-budget": "D36.2",
 }
+ORDERED_SMP = {"usb-ordered", "usb-budget"}
+USB_SURVEYS = {"usb-survey", *ORDERED_SMP}

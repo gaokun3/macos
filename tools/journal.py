@@ -259,6 +259,30 @@ def presentation_summary(summary, perf):
     }
 
 
+def shared_va_evidence(console, events, samples):
+    """Report the shared VA claim and pool separately from available RAM."""
+    claim = re.search(
+        rb"kmem_data_shared_range\s*: (0x[0-9a-f]+) - (0x[0-9a-f]+)", console
+    )
+    size = (int(claim[2], 16) - int(claim[1], 16)) >> 20 if claim else None
+    text = "\n".join(events)
+    budget = re.search(
+        r"WC budget sharedMiB=(\d+) nonPoolMiB=(\d+) requestMiB=(\d+)", text
+    )
+    pool = re.search(r"WC pool MiB=(\d+) rc=([0-9a-f]+)", text)
+    last = samples[-1] if samples else {}
+    return {
+        "range_mib": size,
+        "non_pool_target_mib": int(budget[2]) if budget else None,
+        "pool_requested_mib": int(budget[3]) if budget else None,
+        "pool_mib": int(pool[1]) if pool else None,
+        "pool_status": int(pool[2], 16) if pool else None,
+        "pool_peak_mib": last.get("GPU.poolPeak"),
+        "scattered_allocations": last.get("GPU.scattered"),
+        "upl_no_space": len(re.findall(rb"ubc_upl_map kr=0x0*3\b", console)),
+    }
+
+
 def usb_evidence(console, hud):
     # A successful Apple start() is not enumeration. Never export reports.
     trace = list(
@@ -574,12 +598,17 @@ def decode(path, after=0, d31=False, selected=None):
         gpu["verified"] = gpu["rendering_observed"] and not critical
         summary["desktop_gpu"] = gpu
         summary["presentation"] = presentation_summary(summary, perf)
+        summary["shared_va"] = shared_va_evidence(console, events, samples)
     if release.startswith("D36"):
         summary["usb"] = usb_evidence(console, hud)
         summary["smp_online"] = [
             int(n)
-            for n in re.findall(rb"GK3SMP: cpu=(\d+) online step=7 psci=0", console)
+            for n in re.findall(rb"GK3SMP: cpu=(\d+) online step=7 psci=0\b", console)
         ]
+        summary["all_secondaries_observed"] = (
+            summary["smp_online"] == list(range(1, 7))
+            and b"GK3SMP: scheduler ready, secondary init count=6" in console
+        )
     if release.startswith("D35"):
         last = summary["last_performance_sample"] or {}
         bound = last.get("DIGIT.bound") == 1 and last.get("TP.match") == 1
@@ -697,6 +726,7 @@ def main():
             len(gpu["fault_ms"]),
         )
         print("Presentation", summary["presentation"])
+        print("Shared kernel VA", summary["shared_va"])
     if "usb" in summary:
         print(
             "SMP online markers",

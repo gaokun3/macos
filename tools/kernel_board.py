@@ -135,6 +135,8 @@ def entry(tree):
             "-I" + str(p)
             for p in (gen, ring, pm4, a690.GPU, a690.KIT, a690.MMU, a690.QCOM)
         ]
+        if physical and os.environ.get("GK3_BUILD_KIND") == "usb-budget":
+            inc.append("-DGK3_WC_BUDGET=1")
         for name, sources in [
             ("Platform", platform),
             (
