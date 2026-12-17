@@ -99,13 +99,14 @@ def armcpu():
     require(
         not read("git", "-C", src, "status", "--porcelain"), "dirty upstream ArmCpu"
     )
-    dest = C / ("ArmCpu-" + rev[:9] + "-" + digest(patch)[:12])
+    irq = Z / "patches/armcpu/gpu-exclusive.patch"
+    dest = C / ("ArmCpu-" + rev[:9] + "-" + digest(patch)[:12] + "-" + digest(irq)[:12])
     with tempfile.TemporaryDirectory(dir=C) as temp:
         stage = Path(temp) / "ArmCpu"
         shutil.copytree(
             src, stage, ignore=shutil.ignore_patterns(".git", "__pycache__")
         )
-        run("git", "apply", "--no-index", patch, cwd=stage)
+        run("git", "apply", "--no-index", patch, irq, cwd=stage)
         if not dest.exists():
             stage.rename(dest)
         else:

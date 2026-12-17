@@ -61,20 +61,22 @@ struct Inputs {
 };
 // Admission is independent of slot ordering. No register access is needed
 // to reject malformed leases before mapping any device windows.
-inline bool validLease(const unsigned (&slots)[12], const unsigned (&asids)[2]) {
+inline bool validLease(const unsigned (&slots)[3], const unsigned (&asids)[2]) {
     if (!asids[0] || !asids[1] || asids[0]>255 || asids[1]>255 || asids[0]==asids[1])
         return false;
-    for (unsigned i=0;i<12;++i) {
-        if (slots[i]>=128) return false;
+    for (unsigned i=0;i<3;++i) {
+        if (slots[i]>=10) return false;
         for (unsigned j=0;j<i;++j) if (slots[j]==slots[i]) return false;
     }
     return true;
 }
+struct Device;
 struct Lease {
-    unsigned slots[12]; // 8 graphics streams + 4 GMU streams, assigned by the platform
+    unsigned slots[3]; // SMR patterns 0/0xc00, 1/0xc00 and 5/0xc00
     unsigned asids[2];
     ArmSmmu4KIo io;
     Image cmdDb; // bounded, immutable copy from the platform
+    int (*resolve)(Device &); // only after CX and the SMMU clocks are running
 };
 // Minimum per-client request only. Never overwrite shared votes with it.
 // BCM y is a peak requirement for MC0/SH0 and a bit mask for ACV.

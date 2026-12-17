@@ -14,7 +14,7 @@ bool gpuPasCall(uint32_t op,uint32_t args,uint64_t pas,uint64_t b,uint64_t c,
     const auto *dev=p.device;
     if (!dev || !dev->claimed || !dev->retain || dev->poisoned ||
         dev->step!=Step::CpZap || !p.held || !p.clocksAllowed ||
-        p.rsc.stage!=Rsc::Ready || p.rsc.confirmed!=6 ||
+        p.rsc.stage!=Rsc::Ready || p.rsc.confirmed!=9 ||
         !owner.g.provider->isOpen(owner.g.client) || health(&owner) || faulted(p.events))
         return false;
     const auto &cmd=dev->in.command;

@@ -1,4 +1,4 @@
-"""Recover D30/D31 GK3LOG01 records with CRC, boot and console-offset checks."""
+"""Recover Gaokun3 GK3LOG01 records with CRC, boot and console-offset checks."""
 
 import argparse
 import collections
@@ -58,14 +58,22 @@ def decode(path, after=0, d31=False):
             boot: rows
             for boot, rows in boots.items()
             if any(
-                (kind == 1 and body.startswith((b"Gaokun3 D31 ", b"Gaokun3 D31.1 ")))
-                or (kind == 5 and body.startswith((b"D31 root=", b"D31.1 root=")))
+                (
+                    kind == 1
+                    and body.startswith(
+                        (b"Gaokun3 D31 ", b"Gaokun3 D31.1 ", b"Gaokun3 D32 ")
+                    )
+                )
+                or (
+                    kind == 5
+                    and body.startswith((b"D31 root=", b"D31.1 root=", b"D32 root="))
+                )
                 for _, _, _, kind, body in rows
             )
         }
         require(
             boots,
-            "No D31 boot record in GK3LOG. An early failure before NVMe registration would leave no record.",
+            "No native test boot record in GK3LOG. An early failure before NVMe registration would leave no record.",
         )
     boot = max(boots)
     rows = boots[boot]
@@ -131,7 +139,54 @@ def decode(path, after=0, d31=False):
         ),
         None,
     )
+    # Dedicated GPU records and the kernel console carry the same messages.
+    # Keep them separate from the desktop sampling interval.
+    events = list(
+        dict.fromkeys(
+            s
+            for s in [
+                *re.findall(r"GK3GPU [^\r\n]+", console.decode(errors="replace")),
+                *(line.strip() for _, line in hud if line.startswith("GK3GPU ")),
+            ]
+        )
+    )
+    submitted = completed = None
+    verified = False
+    ack = False
+    for line in events:
+        if re.fullmatch(
+            r"GK3GPU status=0 step=16 detail=0 RSC=9/0 HFI=c6 load=\d+ PAS=5 smc=0 svc=0 irq=0",
+            line,
+        ):
+            ack = True
+        match = re.fullmatch(
+            r"GK3GPU submitted=(\d+) completed=(\d+) init=(\d+) trial=(\d+) seen=(\d+) errors=(\d+)/(\d+)/(\d+) verified=([01])",
+            line,
+        )
+        if match:
+            submitted, completed, init, trial, seen, src, dst, guard, ok = map(
+                int, match.groups()
+            )
+            verified = bool(
+                ok
+                and submitted > 0
+                and completed == trial == seen
+                and trial > init > 0
+                and not (src or dst or guard)
+            )
     summary = {
+        "a690_events": events,
+        "a690_submitted": submitted,
+        "a690_completed": completed,
+        "a690_verified": bool(
+            ack
+            and verified
+            and not critical
+            and not discontinuities
+            and rows[-1][0] - boot + 1 == len(rows)
+            and rows[0][3] == 1
+            and rows[0][4].startswith(b"Gaokun3 D32 ")
+        ),
         "panic_mount_state": mount_failure,
         "root_device_seen": b"Got boot device =" in console,
         "apfs_systemos_checkpoint_seen": b"disk0s7 stable checkpoint" in console,
@@ -188,7 +243,9 @@ def main():
     p.add_argument("file", nargs="?", type=Path)
     p.add_argument("--after", type=int, default=0)
     p.add_argument(
-        "--d31", action="store_true", help="Require a D31 boot, even after booting D30"
+        "--d31",
+        action="store_true",
+        help="Require a boot of the rebuilt physical kernel",
     )
     a = p.parse_args()
     file = a.file or max((R / ".local/backups").glob("D30-Screen-*/GK3LOG.BIN"))
@@ -213,7 +270,9 @@ def main():
     )
     print("First observed Finder", summary["first_finder_ms"], "ms")
     if summary["latest_boot"] != summary["boot"]:
-        print("Warning: selected older D31 record. Latest boot", summary["latest_boot"])
+        print(
+            "Warning: selected older native record. Latest boot", summary["latest_boot"]
+        )
     if summary["last_session_pids"]:
         print(
             "WindowServer/login/Finder/Dock",
@@ -228,6 +287,10 @@ def main():
             "completed CPU copies",
             summary["last_completed_cpu_copies"],
         )
+    for event in summary["a690_events"]:
+        print(event)
+    if summary["a690_events"]:
+        print("A690 confirmed", summary["a690_verified"])
     if critical:
         print("First panic or reset", critical[0][3][:320])
 

@@ -4,6 +4,9 @@
 #include "GaokunKit.h"
 #include "GaokunCp.h"
 
+#if GK3_DEVICE
+extern "C" void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
+#endif
 namespace gaokun {
 namespace {
 Platform &board(void *ctx) { return *static_cast<Platform *>(ctx); }
@@ -86,6 +89,9 @@ int confirm(void *ctx, const Device &d) {
 int zap(void *ctx, const Device &d, NativeAdrenoRing &ring) {
     auto &p = board(ctx);
     if (p.device != &d || observe(p)) return -91;
+#if GK3_DEVICE
+    gaokun_gpu_log("CP init submitted=%u completed=%u, starting signed PAS",d.cpSubmissions,d.cpCompleted);
+#endif
     if (int rc = authenticate(d, p.zap)) return rc;
     // Linux a6xx_hw_init, only following successful signed GPU PAS auth.
     uint32_t cmd[2] = {}, fence = 0, seen = 0;
@@ -104,6 +110,9 @@ Failure startHardware(Device &d, Platform &p, Cp &cp) {
         !p.confirmIdle || !p.zap.pas || !p.zap.stageAndUnmap) return Failure::NoOwner;
     p.device = &d;
     if (auto rc = startKit(d, p); rc != Failure::None) return rc;
+#if GK3_DEVICE
+    gaokun_gpu_log("GMU HFI ack=%x GX=%u",unsigned(d.start.protocol.acknowledged_stages),unsigned(d.gx.gx_on));
+#endif
     const CpPlatform ops{{&p, writeReg, readReg, synchronize, &p, fenceStatus},
                          {&p, publish, acquire}, timer(p), confirm, zap};
     if (auto rc = startCp(d, cp, ops); rc != Failure::None) {

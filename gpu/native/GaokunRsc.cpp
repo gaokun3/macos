@@ -41,13 +41,14 @@ int send(Rsc &r, const uint32_t (&addr)[3], const uint32_t (&data)[3]) {
     if (!((major == 2 && minor == 7) || major == 3) ||
         ((cfg >> 12) & 63) < 2 || (cfg >> 27) < 3 || (r.drvId && r.drvId != id))
         return -43;
+    if (r.lease.drvId && r.lease.drvId!=id) return -56;
     r.drvId = id;
     const QcomRscLayout layout = qcom_rsc_layout(id);
     const unsigned slot = r.lease.tcs, mask = 1u << slot;
     // The two active slots share one address space. Never erase stale events
     // or interfere with commands left in flight by another client.
     uint32_t enabled = 0;
-    if (!read(tcsBase, enabled) || !(enabled & mask) ||
+    if (!read(tcsBase, enabled) ||
         !read(tcsBase + layout.irq_status, r.irq) || (r.irq & 3)) return -44;
     for (unsigned t = 0; t < 2; t++) {
         size_t base = tcsBase + t * layout.tcs_stride;
@@ -56,6 +57,9 @@ int send(Rsc &r, const uint32_t (&addr)[3], const uint32_t (&data)[3]) {
             !read(base + layout.cmd_enable, commands) || commands ||
             !read(base + layout.control, ctrl) || (t == slot && ctrl)) return -45;
     }
+    // Unmask only this active TCS in the RSC. The distributor line
+    // remains reserved and disabled, so the completion is consumed here.
+    if (!(enabled&mask) && !write(tcsBase,enabled|mask,true)) return -57;
     QcomRpmhWrite words[15]{};
     const unsigned n = qcom_rpmh_active_request(&layout, slot, addr, data, 3, words, 15);
     if (n != 15) return -46;
@@ -90,6 +94,7 @@ int send(Rsc &r, const uint32_t (&addr)[3], const uint32_t (&data)[3]) {
     uint32_t idle = 0;
     if (!read(tcsBase + layout.irq_status, r.irq) || (r.irq & mask) ||
         !read(base + layout.status, idle) || !idle || r.healthy(r.cookie)) return -55;
+    if (!(enabled&mask) && !write(tcsBase,enabled,true)) return -58;
     r.confirmed += 3;
     return 0;
 }
@@ -123,6 +128,14 @@ int voteRsc(Rsc &r, Vote phase, const Power &p, Grant &g) {
     }
     r.stage = Rsc::Sending;
     r.error = send(r, addresses, values);
+    if (!r.error && phase==Vote::Bandwidth && l.drvId) {
+        // SCM PAS uses MASTER_CRYPTO -> qns_a2noc_snoc -> qns_gemnoc_sf
+        // -> LLCC -> EBI. MC0/SH0/ACV are already held. SN0 and SN4
+        // share VCD 3, so only the second command commits that domain.
+        const uint32_t scmAddr[]={SN0,SN4,CE0};
+        const uint32_t scmValues[]={0x2fffffffu,0x6fffffffu,0x6fffffffu};
+        r.error=send(r,scmAddr,scmValues);
+    }
     if (r.error) {
         r.stage = Rsc::Failed;
         return r.error;

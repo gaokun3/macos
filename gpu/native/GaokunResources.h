@@ -23,7 +23,8 @@ inline constexpr WindowInfo zapRegion{0x8bf00000,0x2000,0x1000};
 // exclusive, and SCM bandwidth live, through shutdown or a hardware reset.
 // Never synthesize these fields from a previous Linux boot.
 struct BoardAuthority {
-    unsigned slots[12], asids[2];
+    unsigned slots[3], asids[2];
+    int (*resolve)(Device &);
     RscLease rails;
     decltype(Zap::pas) pas;
     // Nonblocking lifetime and cold-reset checks receive the provider holding
@@ -37,11 +38,13 @@ struct BoardAuthority {
 // for this boot. The resources remain pinned until the platform shuts down.
 // There is intentionally no representation of these capabilities in boot args.
 struct ColdHandoff {
-    int (*acquire)(IOService *, unsigned (&)[12], unsigned (&)[2], RscLease &);
+    int (*acquire)(IOService *, RscLease &);
+    int (*resolve)(Device &);
     int (*health)(IOService *);
     int (*quiescent)(IOService *);
 };
 Failure startColdProvider(IOService &, const ColdHandoff &);
+void launchNativeGpu();
 
 struct BoardGrant : BoardAuthority {
     IOService *provider, *client;

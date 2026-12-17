@@ -8,6 +8,9 @@
 extern "C" IOReturn armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 extern "C" IOReturn armcpu_spi_mask(uint32_t, bool);
 
+#if GK3_DEVICE
+extern "C" void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
+#endif
 namespace gaokun {
 namespace {
 int micros(void *, uint64_t *);
@@ -20,7 +23,11 @@ int arm(void *cookie, Step step) {
     auto &p = *static_cast<Platform *>(cookie);
     if (check(cookie) || !p.device || p.device->step != step ||
         !p.clocksAllowed || p.rsc.stage != Rsc::Ready) return -100;
-    return armEvents(p.events, step);
+    int rc=armEvents(p.events,step);
+#if GK3_DEVICE
+    gaokun_gpu_log("IRQ phase=%u lines=%x rc=%d",unsigned(step),p.events.installed,rc);
+#endif
+    return rc;
 }
 int acquire(void *cookie, const Inputs *inputs, Lease *out) {
     auto &p = *static_cast<Platform *>(cookie);
@@ -54,8 +61,12 @@ int vote(void *cookie, Vote phase, const Power *power, Grant *grant) {
     auto &p = *static_cast<Platform *>(cookie);
     if (check(cookie) || p.clocksAllowed != unsigned(phase == Vote::Bandwidth))
         return -1;
-    if (int rc = voteRsc(p.rsc, phase, *power, *grant))
-        return rc;
+    const int rc=voteRsc(p.rsc, phase, *power, *grant);
+#if GK3_DEVICE
+    gaokun_gpu_log("DRV2 phase=%u rc=%d ack=%u irq=%x status=%x/%x/%x",
+                   unsigned(phase),rc,p.rsc.confirmed,p.rsc.irq,p.rsc.status[0],p.rsc.status[1],p.rsc.status[2]);
+#endif
+    if (rc) return rc;
     if (check(cookie))
         return -2;
     p.clocksAllowed = 1;

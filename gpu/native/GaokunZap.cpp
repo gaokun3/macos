@@ -15,7 +15,7 @@ int authenticate(const Device &d, Zap &z) {
     if (d.step != Step::CpZap || !d.retain || d.poisoned || !d.claimed ||
         !owner.publish || !owner.healthy || !owner.barrier || !z.pas || !z.stageAndUnmap ||
         z.stage != Zap::Empty || !cmd.cpu || !cmd.pa || cmd.bytes != commandBytes ||
-        (cmd.pa & 0x3fff) || cmd.pa > (1ULL << 40) - commandBytes ||
+        (cmd.pa & 0x3fff) || cmd.pa > (1ULL << 36) - commandBytes ||
         !d.in.zap.data || d.in.zap.bytes != 14392 || !d.zap.relocatable ||
         d.zap.count != 3 || d.segments != 1 || d.metadataBytes != 6708 ||
         qcom_mdt_span(&d.zap) != extent) return -80;

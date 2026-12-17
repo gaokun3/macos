@@ -211,7 +211,7 @@ const char *startLog(GaokunNvme::Queue<Bus> &q) {
     journal = {next, next, q.r.dma[15], q.r.nsid, 0, q.pages + 13 * 1024,
                q.pages + 14 * 1024, reinterpret_cast<Log::Record *>(q.pages + 15 * 1024)};
     LogIO io{LogIO::ms() + 500};
-    constexpr char title[] = "Gaokun3 D31.1 macOS 27.3 26C5035r";
+    constexpr char title[] = "Gaokun3 D32 macOS 27.3 26C5035r";
     memcpy(journal.out->text, title, sizeof title - 1);
     if (!journal.commit(io, Log::Start, sizeof title - 1)) {
         setLogState("start-error");
@@ -282,6 +282,23 @@ extern "C" void gaokun_log_panic(const char *format, va_list *args, unsigned lon
     // cannot overwrite it or submit another command on a busy queue.
     endLog(journal.commit(io, Log::Panic, static_cast<unsigned>(strlen(text))) &&
            journal.drain(io, consoleStream));
+}
+
+// GPU startup runs in its own thread after desktop publication. Use
+// journal pages independent of the filesystem, including on failed claims.
+extern "C" void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
+extern "C" void gaokun_gpu_log(const char *format,...) {
+    char text[384]={};
+    va_list args;
+    va_start(args,format);
+    vsnprintf(text,sizeof(text),format,args);
+    va_end(args);
+    IOLog("GK3GPU %s\n",text);
+    if (!beginLog()) return;
+    LogIO io{LogIO::ms()+150};
+    auto *line=journal.out->text;
+    snprintf(line,sizeof(journal.out->text),"GK3GPU %s\n",text);
+    endLog(journal.commit(io,Log::Hud,static_cast<unsigned>(strlen(line))));
 }
 
 extern "C" void gaokun_log_reset(void) {

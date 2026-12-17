@@ -1,4 +1,4 @@
-"""Prepare a second boot entry. Keep the complete D30 entry and all D30 payloads."""
+"""Build the native single-entry test package, verifying the historical D30 reference."""
 
 import hashlib
 import json
@@ -23,8 +23,8 @@ TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
 
 
-def menu(release="D31.1"):
-    require(release in {"D31", "D31.1"}, "unknown release")
+def menu(release="D32", *, single=False):
+    require(release in {"D31", "D31.1", "D32"}, "unknown release")
     text = (B / "D30-Screen.toml").read_bytes()
     require(hashlib.sha256(text).hexdigest() == HASH[MENU], "invalid D30 menu")
     old = tomllib.loads(text.decode())
@@ -47,6 +47,8 @@ def menu(release="D31.1"):
         a for a in old["entry"][0]["args"].split() if a.partition("=")[0] not in skip
     ]
     args.extend(["gaokun-native=1", "gaokun-cpu-metal=1", "gaokun-timer-check=1"])
+    if release == "D32":
+        args.append("gaokun-a690-cold=1")
     require(
         len(" ".join(args)) < 1024
         and len({a.partition("=")[0] for a in args}) == len(args),
@@ -71,6 +73,19 @@ args = "{" ".join(args)}"
         and cfg == old,
         "D30 changed",
     )
+    if single or release == "D32":
+        if release == "D32":
+            new = new.replace(b"D32 Native / Log", b"D32 A690 Cold / Log")
+        before = new.split(b"[[entry]]", 1)[0].replace(
+            b'default = "macos-27-nvme"', f'default = "{ENTRY}"'.encode()
+        )
+        new = before + b"[[entry]]" + new.rsplit(b"[[entry]]", 1)[1]
+        one = tomllib.loads(new.decode())
+        require(
+            len(one["entry"]) == 1
+            and one["entry"][0]["id"] == one["boot"]["default"] == ENTRY,
+            "single entry",
+        )
     return new
 
 
@@ -144,7 +159,27 @@ def abi(folder):
     ):
         require(symbol in nm, "no " + symbol)
     contents = binary.read_bytes()
-    if b"Gaokun3 D31.1 macOS 27.3 26C5035r" in contents:
+    if b"Gaokun3 D32 macOS 27.3 26C5035r" in contents:
+        for symbol in (
+            "_gaokun_mount_summary",
+            "_gaokun_wait_boot_media",
+            "_gaokun_gpu_launch",
+            "armcpu_gaokun_gpu_reserve",
+            "_gaokun_gpu_log",
+            "startHardware",
+            "voteRsc",
+            "ArmSmmu4KAttachStreams",
+            "A690GmuColdStart",
+            "startCp",
+        ):
+            require(symbol in nm, "missing cold start dependency " + symbol)
+        require(
+            b"gaokun-a690-cold" in contents
+            and b"submitted=%u completed=%u init=" in contents,
+            "no physical reporting",
+        )
+        release = "D32"
+    elif b"Gaokun3 D31.1 macOS 27.3 26C5035r" in contents:
         for symbol in ("_gaokun_mount_summary", "_gaokun_wait_boot_media"):
             require(symbol in nm, "missing boot volume dependency " + symbol)
         release = "D31.1"
@@ -168,9 +203,12 @@ def abi(folder):
     return release
 
 
-def package(*, installed=False):
+def package(*, installed=False, reference=None):
     os.umask(0o077)
-    name = (OUT / ("installed" if installed else "candidate")).read_text().strip()
+    name = (
+        reference
+        or (OUT / ("installed" if installed else "candidate")).read_text().strip()
+    )
     require(re.fullmatch("[a-f0-9]{64}", name), "invalid build ID")
     folder = OUT / name
     release = abi(folder)
@@ -208,7 +246,7 @@ def package(*, installed=False):
     for d in (expected, got):
         require(len(d["/device-tree/chosen"].pop("random-seed")) == 256, "random seed")
     require(expected == got, "changed ADT")
-    print("D30 default +", release, "selective", dest)
+    print("Validated", release, "package", dest)
     return dest, manifest
 
 

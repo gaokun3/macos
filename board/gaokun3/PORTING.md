@@ -4,6 +4,8 @@
 
 [部署记录](../../evidence/d31.json) 对应 p5 的 `kernel-d31.macho`。D30 的启动参数、七核 MPIDR、11.5 GiB 内存窗口和原有 EFI 文件均保留。D31 继承 D30 的设备身份，重新生成随机种子，把 ADT 的 `GpuAddon` 槽换成 `RootPolicies`。D31 不安装插件，使用 p9 上已有的 GaokunCpuMetal26。应用级 GPU 用户客户端、触屏、实体键盘和触摸板均不在这次验收范围内。
 
+[D31.1 实机记录](../../evidence/d31.1.json) 的启动编号为 2493。首次观测到 Finder 和 Dock 的计数器是 72139 ms。相同桌面 PID 连续观测 115819 ms，距 120 秒观察目标还差约 4 秒。七核定时器均响应。90 次拷贝、零拒绝、零 panic，App cryptex 仍报告 4/2。p7 本次只等待 69 微秒，p9 等待 87108 微秒，上一轮故障不能仅由这一次成功完全归因。
+
 ### D31 的实机故障与 D31.1
 
 [第 2485 号记录](../../evidence/d31.1.json) 共 8 条，CRC 全部有效。日志从计数器 18896 ms 开始，18970 ms 写入 `offline owner SystemOS mount failed: 80`，两者相隔 74 ms。这个数字不代表从按下电源键到崩溃的时间。XNU 在 `load_init_program` 的 SystemOS 挂载入口中止，当时还没有执行 launchd。D30 成功启动时也出现过 `hfs_mountroot failed: 13`，之后由 APFS 接手。
@@ -31,13 +33,20 @@ D31.1 的 [挂载入口](patches/xnu/boot-media.patch) 在首次使用 SystemOS�
 
 ## 2　A690 原生冷启动
 
-[GaokunProvider](package/GaokunProvider.cpp) 需要来自本次启动的内核资源提供者。[startColdProvider](package/GaokunResources.cpp) 已能把收到的租约转换为 BoardAuthority，检查独占、设备状态、TCS、12 个流槽和两个 ASID。**目前仍缺真实的板级资源持有者与 ColdHandoff 回调实现。** D31 桌面项不调用该入口，不向 GPU 投票或提交命令。
+[原生服务](native/GaokunCold.cpp) 由会话线程在根卷、SystemOS、Data 已就绪，且 Finder、Dock、WindowServer 与一次成功呈现同时可见后触发一次。启动参数是 `gaokun-a690-cold=1`。该流程只测试离屏命令，界面保持原有软件合成。记录由独立 NVMe 队列写入 p5，同步保留控制台输出。
 
-1. 按[实机设备树](../a690-live.json)保留八个 MMIO 窗口、命令数据库和 ZAP 区。由内核平台服务在同一所有权锁下取得 DRV2、SCM 带宽、IRQ 和 GPU MMU-500 的租约。验证固件交接、复位、无在途命令、上下文停止和中断归属。无法证明时保持设备原状，不能从 Linux 上次运行的槽号推断。
-2. [RSC](../../gpu/native/GaokunRsc.cpp) 采用 DRV2 基址 `0x18220000` 和 TCS 偏移 `0xd00`。从当前投票管理器取得其他客户的有效聚合值，独占一个 active TCS，检查另一槽无在途工作。先确认 MX、CX、GFX，再打开所需时钟并提交 MC0、SH0、ACV。逐项核对 ISSUED、COMPL 和本次 IRQ，保留其他客户平均带宽及峰值。寄存器定义参考 [Linux RPMh RSC](https://github.com/torvalds/linux/blob/master/drivers/soc/qcom/rpmh-rsc.c)。
-3. [SMMU](../../gpu/native/GaokunStart.cpp) 核对显卡 SID 0、1 与 GMU SID 5，掩码 `0xc00` 展开为 12 条路由。按硬件实际的 SMR、S2CR 和上下文状态匹配，选择两个独立 ASID。设备停止且故障中断已接管后才能更改映射。不要复用 NVMe 的 SMMUv3 表。
-4. [ZAP](../../gpu/native/GaokunZap.cpp) 在 GMU 应答且电源、时钟、带宽均已确认后，走 [GPU PAS 13](native/GaokunPas.inc) 的 INIT_IMAGE、MEM_SETUP、签名镜像装载、AUTH_AND_RESET。保留区 `0x8bf00000` 长 8 KiB，仅使用该签名固件要求的 4 KiB。按 [Linux SCM SMCCC](https://github.com/torvalds/linux/blob/master/drivers/firmware/qcom/qcom_scm-smc.c) 保留中断返回的 x6 会话，监控器与服务返回值都必须成功。禁止认证失败后回退到未签名加载。
-5. 只有真机 XNU 日志包含 GMU/HFI 应答、ZAP Verified、非零提交、匹配的 CP fence 和 PM4 目标页回读一致，才将这一阶段标为通过。任何异常保留诊断，停止提交，保留仍可能被 DMA 使用的资源。
+### 本机约束与执行顺序
+
+1. [设备树与命令数据库](../a690-live.json) 确定八个 MMIO 窗口、命令数据库、ZAP 保留区和资源名。D32 在本次启动创建内核 IOService 提供者。[GaokunProvider](package/GaokunProvider.cpp) 独占打开提供者，[BoardAuthority](package/GaokunResources.cpp) 管理存活、静止确认、地址范围和 PAS。ArmCpu 在同一注册锁下检查占用、使能、挂起和活动位，预留 DRV2、SMMU、GMU 与 GPU 的中断。已有使用者、活跃引擎或异常读回会阻止启动。
+2. [RSC](../../gpu/native/GaokunRsc.cpp) 读 DRV2 `0x18220000` 和 TCS 偏移 `0xd00`，只使用空闲的 active TCS。先确认 MX、CX、GFX，再按实机命令库提交 MC0、SH0、ACV 和 SCM 路径上的 SN0、SN4、CE0。SN0 和 SN4 共用时钟域 3。九条命令均需 ISSUED、COMPL 及新产生的 IRQ。参考 [Linux RPMh RSC](https://github.com/torvalds/linux/blob/master/drivers/soc/qcom/rpmh-rsc.c) 和 [SCM 带宽路径](https://github.com/torvalds/linux/blob/master/drivers/firmware/qcom/qcom_scm.c)。
+3. 电源管理基于本内核是退出 UEFI 后唯一 HLOS 投票方的假设。启动阶段按 [Linux rpmhpd](https://github.com/torvalds/linux/blob/master/drivers/pmdomain/qcom/rpmhpd.c) 和 [互联框架](https://github.com/torvalds/linux/blob/master/drivers/interconnect/core.c) 的同步前策略，CX 和 MX 取命令库上限，MC0 和 SH0 保持较高带宽，GFX 请求最低工作点。未从上一轮 Linux 的寄存器残值推导本次投票。尚未实现共享客户动态汇总、撤票、温控和正常关停，只供短测。
+4. 真机 Linux 记录为 10 组流匹配寄存器、10 个上下文、36 位物理输出。旧方案需要 12 组流匹配寄存器，且页表指定了 40 位输出。现在用 [三组掩码匹配](../../gpu/native/sc8280xp-streams.patch)，GPU 两条 SID 0、1，GMU 一条 SID 5，掩码均为 `0xc00`。在电源、时钟及错误中断准备好后，检查 CM3 复位、RSCC 空闲、HFI、全局状态、每个上下文和全部流槽，选择未占用的槽和两个 ASID。只将已确认无效的目标槽置 FAULT，再按 CB0 和 CB1 分别安装映射。实时读回匹配值和屏蔽位。PCIe NVMe 所在 SMMUv3 与此隔离。
+5. [冷启动](../../gpu/native/GaokunStart.cpp) 要求 GMU 四条 HFI 应答，再打开 GX，确认 SQE 停止且读写指针为空。先提交 CP 初始化并验证 fence，再进行 [GPU PAS 13](native/GaokunPas.inc) 的 INIT_IMAGE、MEM_SETUP、签名镜像装载、AUTH_AND_RESET。保留区 `0x8bf00000` 长 8 KiB，仅使用签名镜像所需的 4 KiB。中断返回保留 x6 会话，监控器和服务返回值都要成功，认证失败停止。
+6. [命令环](../../gpu/native/GaokunCp.cpp) 使用私有页。成功要求 `status=0 step=16`、九条投票确认、HFI 应答位图 `c6`、PAS 阶段 5、实际提交大于零、非零 trial fence 与完成值相等，以及 8×8 像素源区、旋转目标和保护区零错误。仅有 `submitted` 可能只是初始化。未完成的硬件事务不会重试或复用 DMA 缓冲。
+
+### 如何判断停止位置
+
+查看 `summary.json` 内 `a690_events` 并对照 `critical.json`。没有事件时先确认本次是否进入桌面。出现 `irq claim` 表示开始检查 GIC，`TCS` 表示已读取 DRV2，`DMA` 表示已检查页属性，`MMU ID` 表示已访问通电后的 GPU SMMU。随后是 HFI、GX、CP、PAS 和像素回读。只有 `a690_verified=true` 且本次日志无缺失才作为通过证据。
 
 ## 3　用户态与性能
 

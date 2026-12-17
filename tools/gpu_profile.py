@@ -40,12 +40,12 @@ print(json.dumps(out))
 SELECT = r"""import json,re
 out={}
 for line in open('/sys/kernel/debug/cmd-db'):
-    m=re.search(r'0x([a-fA-F0-9]+):\s+(cx\.lvl|mx\.lvl|gmxc\.lvl|gfx\.lvl|SH0|MC0|ACV|CN0)\s+\[([0-9a-fA-F ]*)\]', line)
+    m=re.search(r'0x([a-fA-F0-9]+):\s+(cx\.lvl|mx\.lvl|gmxc\.lvl|gfx\.lvl|SH0|MC0|ACV|CN0|SN0|SN4|CE0)\s+\[([0-9a-fA-F ]*)\]', line)
     if m:
         name=m[2]
         if name in out:raise RuntimeError('ambiguous entry')
         out[name]={'address':int(m[1],16),'aux_hex':bytes.fromhex(m[3]).hex()}
-if not {'cx.lvl','mx.lvl','gfx.lvl','ACV','SH0','MC0','CN0'}.issubset(out):raise SystemExit('incomplete cmd-db selection: '+str(sorted(out)))
+if not {'cx.lvl','mx.lvl','gfx.lvl','ACV','SH0','MC0','CN0','SN0','SN4','CE0'}.issubset(out):raise SystemExit('incomplete cmd-db selection: '+str(sorted(out)))
 print(json.dumps(out))
 """
 

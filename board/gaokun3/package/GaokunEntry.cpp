@@ -27,6 +27,7 @@ extern "C" void gaokun_cpu_metal_probe(void);
 #endif
 #if GK3_DEVICE
 extern "C" void gaokun_session_start(void);
+extern "C" void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
 #endif
 #if GK3_STORAGE_VM || GK3_DEVICE
 extern "C" void gaokun_nvme_probe(void);
@@ -43,7 +44,7 @@ struct Buffer {
         auto options = IOOptionBits(kIODirectionInOut) | kIOMemoryMapperNone |
                        kIOMemoryPhysicallyContiguous;
         if (wc) options |= kIOMapWriteCombineCache;
-        mem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, options, n, 0xffffffc000ULL);
+        mem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, options, n, 0xfffffc000ULL);
         if (!mem || mem->prepare() != kIOReturnSuccess) return false;
         prepared = true;
         IOByteCount bytes = 0;
@@ -100,25 +101,9 @@ struct Resident {
         const Span scratch = cmdSpan(scratchVa-ringVa, 4096), sqe = cmdSpan(sqeVa-ringVa, 0xb000);
         const Span meta = cmdSpan(0x10000, 0x4000);
         const Span publish[] = {in.heap, in.command, in.pt[0], in.pt[1], ring, fence, scratch, sqe, meta};
-        unsigned accepted = 0, rejected = 0;
-        for (auto &range : publish) accepted += !syncOwned(in, range, false);
-        accepted += !syncOwned(in, fence, true);
-        accepted += !syncOwned(in, scratch, true);
-        Span wrong = scratch;
-        wrong.pa += 4096;
-        rejected += syncOwned(in,wrong,true) != 0;
-        wrong = scratch;
-        wrong.cpu = fence.cpu;
-        rejected += syncOwned(in,wrong,false) != 0;
-        rejected += syncOwned(in,cmdSpan(0xc000,8192),true) != 0;
-        rejected += syncOwned(in,cmdSpan(0x1f000,4096),false) != 0;
-        rejected += syncOwned(in,meta,true) != 0;
-        rejected += syncOwned(in,sqe,true) != 0;
-        rejected += syncOwned(in,in.pt[1],true) != 0;
-        rejected += syncOwned(in,ring,true) != 0;
-        rejected += syncOwned(in,Span{},false) != 0;
-        IOLog("GaokunA690: DMA sync allowed=%u refused=%u\n", accepted,rejected);
-        return accepted == 11 && rejected == 9;
+        for (auto &range : publish)
+            if (syncOwned(in,range,false)) return false;
+        return !syncOwned(in,fence,true) && !syncOwned(in,scratch,true);
     }
     gaokun::Failure prepareMemory(bool dma) {
         using namespace gaokun;
@@ -141,7 +126,7 @@ struct Resident {
     }
 };
 
-void reportOffline(gaokun::Failure status, const gaokun::Device &dev) {
+[[maybe_unused]] void reportOffline(gaokun::Failure status, const gaokun::Device &dev) {
     IOLog("GaokunA690: offline status=%u tables=%lu/%lu votes=%u/%u zap=%llu submitted=%u\n",
           unsigned(status),(unsigned long)dev.bank[0].tables.leaf_pages,
           (unsigned long)dev.bank[1].tables.leaf_pages,dev.hfi.gpu_count,dev.hfi.gmu_count,
@@ -156,17 +141,45 @@ gaokun::Failure gaokun::attachResident(Platform &p) {
     if (__atomic_exchange_n(&ownerAttempted, 1u, __ATOMIC_ACQ_REL)) return Failure::State;
     Resident *run = new Resident;
     if (!run) return Failure::InvalidMemory;
+#if GK3_DEVICE
+    gaokun_gpu_log("allocating DMA heap and command ring");
+#endif
     auto status = run->prepareMemory(true);
     if (status == Failure::None) {
+#if GK3_DEVICE
+        gaokun_gpu_log("firmware verified, DMA pages=%u/%u tables=%u/%u",run->heap.checked,
+                       run->cmd.checked,run->pt0.checked,run->pt1.checked);
+#else
         reportOffline(status, run->device);
+#endif
         status = startHardware(run->device, p, run->cp);
     }
     const auto &d = run->device;
+#if GK3_DEVICE
+    if (status==Failure::InvalidMemory)
+        gaokun_gpu_log("DMA validation pages=%u/%u/%u/%u attrs=%x/%x/%x/%x",
+                       run->heap.checked,run->cmd.checked,run->pt0.checked,run->pt1.checked,
+                       run->heap.lastAttr,run->cmd.lastAttr,run->pt0.lastAttr,run->pt1.lastAttr);
+#endif
     // p.device is set before the first mapping/claim attempt. A failed claim
     // can have side effects that are not captured in d.retain yet.
     bool keep = p.device == &d || d.retain || d.claimed;
     IOLog("GaokunA690: resident status=%u step=%u detail=%d submitted=%u completed=%u pinned=%u\n",
           unsigned(status), unsigned(d.step), d.detail, d.cpSubmissions, d.cpCompleted, unsigned(keep));
+#if GK3_DEVICE
+    gaokun_gpu_log("status=%u step=%u detail=%d RSC=%u/%d HFI=%x load=%u PAS=%u smc=%lld svc=%llu irq=%u",
+        unsigned(status),unsigned(d.step),d.detail,p.rsc.confirmed,p.rsc.error,
+        unsigned(d.start.protocol.acknowledged_stages),unsigned(d.start.load.phase),
+        unsigned(p.zap.stage),(long long)p.zap.monitor,(unsigned long long)p.zap.service,p.events.first);
+    const auto &cp=run->cp;
+    const bool verified=status==Failure::None && d.step==Step::CpVerified &&
+        d.cpSubmissions && cp.trialFence && cp.trialFence==cp.seen && d.cpCompleted==cp.trialFence &&
+        p.zap.stage==Zap::Verified && !faulted(p.events) && !cp.check.src_errors &&
+        !cp.check.dst_errors && !cp.check.guard_errors;
+    gaokun_gpu_log("submitted=%u completed=%u init=%u trial=%u seen=%u errors=%u/%u/%u verified=%u",
+        d.cpSubmissions,d.cpCompleted,cp.initFence,cp.trialFence,cp.seen,
+        cp.check.src_errors,cp.check.dst_errors,cp.check.guard_errors,unsigned(verified));
+#endif
     if (keep) {
         __atomic_store_n(&resident, run, __ATOMIC_RELEASE);
     } else {

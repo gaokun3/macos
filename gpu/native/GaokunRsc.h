@@ -9,6 +9,7 @@ namespace gaokun {
 struct RscLease {
     bool exclusive, known;
     unsigned tcs;
+    uint32_t drvId;
     uint32_t gfx, cx, mx;
     uint32_t average[3], peak[3]; // MC0, SH0, ACV
 };

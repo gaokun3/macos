@@ -27,7 +27,7 @@
   },
   "current": {
     "version": "D31.1",
-    "boot_tested": false,
+    "boot_tested": true,
     "default": "macos-27-nvme",
     "second": "macos-27-d31",
     "changed": [
@@ -53,5 +53,26 @@
     },
     "p5_free_bytes": 13619200,
     "expected_minimum_boot": 2486
+  },
+  "observations": {
+    "boot": 2493,
+    "sha256": "783878f17ea45d149a3a8b8f0806e8b3c9f349a35feaa21488178c7fc3ca00a5",
+    "panics": 0,
+    "last_ms": 187958,
+    "records": 46,
+    "invalid_slots": [],
+    "missing_records": 0,
+    "first_finder_ms": 72139,
+    "first_dock_ms": 72139,
+    "same_desktop_pids_observed_ms": 115819,
+    "last_swap_accepted": 90,
+    "last_swap_rejected": 0,
+    "last_completed_cpu_copies": 90,
+    "last_hud": "D31.1 root=1 storage=1 cache=6/0 Data=5/0 App=4/2\nWS 181 login 188 Finder 444 Dock 441 SecurityAgent 0 Setup 0\ndirectory 151 audiomxd 366 authd 228 coreauthd 382\nclock=6 renderer=5 JIT=913/913 deny=0\nSMP timer=7f wrong=0\nGOP accepted=90 rejected=0 transfer=90 result=0 copies=90\n",
+    "boot_media_events": [
+      "GK3Media: p7 state=2 wait_us=69",
+      "GK3Media: p9 state=2 wait_us=87108",
+      "GK3Media: p8 state=2 wait_us=113"
+    ]
   }
 }

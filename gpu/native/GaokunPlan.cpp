@@ -29,7 +29,7 @@ static bool memory(const Device &d, const Inputs &in) {
         const auto &s = spans[i];
         const auto va = uintptr_t(s.cpu);
         if (!va || !s.pa || ((va | s.pa) & 0x3fff) || s.bytes != sizes[i] || va > UINTPTR_MAX - s.bytes ||
-            s.pa > (1ULL << 40) - s.bytes || overlap(s.pa, s.bytes, 0x8bf00000, 0x2000) ||
+            s.pa > (1ULL << 36) - s.bytes || overlap(s.pa, s.bytes, 0x8bf00000, 0x2000) ||
             overlap(va, s.bytes, uintptr_t(&d), sizeof(d)) ||
             overlap(va, s.bytes, uintptr_t(&in), sizeof(in)))
             return false;
@@ -199,7 +199,7 @@ static bool planTables(Device &d) {
     static_assert(gmuPages == 4111);
     for (unsigned n = 0; n < 2; n++) {
         Bank &b = d.bank[n];
-        b.cfg = {n ? 32u : 34u, 40, v.pt[n].pa, n ? gmuPages : 21u};
+        b.cfg = {n ? 32u : 34u, 36, v.pt[n].pa, n ? gmuPages : 21u};
         if (ArmSmmu4KBuild(&b.cfg, n ? gmu : cp, n ? 5 : 4, static_cast<uint64_t *>(v.pt[n].cpu),
                            v.pt[n].bytes / 4096, &b.tables) ||
             b.tables.leaf_pages != b.cfg.leaf_budget)
@@ -207,9 +207,9 @@ static bool planTables(Device &d) {
         b.ctx.lower = &b.cfg;
         b.ctx.lower_tables = &b.tables;
         b.ctx.coherent_walk = 1;
-        b.count = n ? 4 : 8;
+        b.count = n ? 1 : 2;
         for (unsigned j = 0; j < b.count; j++)
-            b.routes[j].sid = uint16_t((n ? 5 : j / 4) | ((j % 4) << 10));
+            b.routes[j].sid = uint16_t(n ? 5 : j);
     }
     auto *p = static_cast<uint8_t *>(v.heap.cpu);
     auto &cfg = d.conf;

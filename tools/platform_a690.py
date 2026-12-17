@@ -78,6 +78,7 @@ def profile(target):
         "gfx.lvl": 0x30050,
         "mx.lvl": 0x30010,
         "cx.lvl": 0x30000,
+        "SN0":0x50010, "SN4":0x5001c,"CE0":0x50054,
         "SH0": 0x50004,
         "MC0": 0x50000,
         "ACV": 0x500AC,
@@ -122,7 +123,7 @@ def profile(target):
             raw = bytes.fromhex(db[name]["aux_hex"])
             require(
                 len(raw) == 8
-                and raw[6] == {"MC0": 0, "SH0": 1, "CN0": 5, "ACV": 15}[name],
+                and raw[6] == {"MC0": 0, "SH0": 1, "SN0":3, "SN4":3, "CE0":6,"CN0": 5, "ACV": 15}[name],
                 name + " domain",
             )
             levels = "aux_" + name

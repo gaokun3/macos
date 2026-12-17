@@ -1,4 +1,4 @@
-"""Install D31 alongside D30 on the identified p5. Default mode verifies only."""
+"""Maintain one verified native boot entry on the identified p5. No automatic reboot."""
 
 import argparse
 import getpass
@@ -6,15 +6,17 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess as sp
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 from collect import READ
-from d30 import HASH, MENU, R, digest, require
+from d30 import HASH, KERNEL, MENU, R, digest, require
 from device import OUT
-from device_package import BACKUP, D31, TARGETS, package
+from device_package import BACKUP, D31, TARGETS, menu, package
 from journal import MARK, records
 from probe import GUARD, ssh
 
@@ -23,7 +25,7 @@ from probe import GUARD, ssh
 REMOTE = r"""
 import hashlib,json,os,shutil,stat,struct,subprocess as sp,sys,tempfile
 from pathlib import Path
-mode,stage,old,new,menu,backup,extra,log,mark,prior=json.loads(sys.argv[1])
+mode,stage,old,new,menu,extra,log,mark,retired=json.loads(sys.argv[1])
 device="/dev/nvme0n1p5"
 def check(v,label):
     if not v:
@@ -65,160 +67,88 @@ def layout():
 def verify_files(root,values):
     for name,value in values.items():
         check(digest(root/name)==value,'digest '+name)
-def verify(root,installed,expected=None):
-    values=dict(old)
-    if installed:
-        values.update(new if expected is None else expected)
-        values[backup]=old[menu]
-    else:
-        for name in [backup,*targets]:
-            check(not (root/name).exists(),'existing '+name)
-    check(not (root/extra).exists(),'unexpected GPU addon')
-    verify_files(root,values)
+def verify(root,expected):
+    verify_files(root,expected)
+    check(not (root/extra).exists(),'unexpected addon')
     check(digest(root/'GK3LOG.BIN')==log,'journal changed')
-    print('readback',len(values),'files verified, journal identical, free',shutil.disk_usage(root).free,flush=True)
-def write(root):
-    stagepath=Path(stage)
+    print('verified',len(expected),'files, journal identical, free',shutil.disk_usage(root).free,flush=True)
+def switch(root):
+    uploads=[n for n in new if n not in old]+[menu]
+    check(all(n==menu or n not in old or old[n]==h for n,h in new.items()),'overlapping payload')
+    check(set(old)-set(new)==set(retired),'retirement set')
+    temp=menu+'.incoming'
+    check(not (root/temp).exists(),'pending menu')
+    held=Path(stage)
     owner=int(os.environ.get('SUDO_UID','-1'))
-    info=stagepath.lstat()
-    check(stat.S_ISDIR(info.st_mode) and info.st_uid==owner and not info.st_mode & 0o077,'stage owner')
-    files={}
+    st=held.lstat()
+    check(stat.S_ISDIR(st.st_mode) and st.st_uid==owner and not st.st_mode & 0o077,'stage owner')
     created=[]
-    switched=False
-    part=menu+'.d31.tmp'
-    repair=menu+'.d30.tmp'
+    files={}
     saved=(root/menu).read_bytes()
-    def put(name,source,expected):
-        path=root/name
-        with path.open('xb') as f:
-            created.append(name)
-            if isinstance(source,bytes): f.write(source)
-            else: shutil.copyfileobj(source,f,1024*1024)
-            f.flush()
-            os.fsync(f.fileno())
-        check(digest(path)==expected,'write verification '+name)
+    def put(n,src,h):
+        path=root/n
+        with path.open('xb') as out:
+            created.append(path)
+            if isinstance(src,bytes): out.write(src)
+            else: shutil.copyfileobj(src,out,1<<20)
+            out.flush()
+            os.fsync(out.fileno())
+        check(digest(path)==h,'write verification '+n)
     try:
-        for i,name in enumerate(new):
-            fd=os.open(stagepath/str(i),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-            info=os.fstat(fd)
-            check(stat.S_ISREG(info.st_mode) and info.st_uid==owner and 0<info.st_size<200*1024**2,'stage file')
-            f=files[name]=os.fdopen(fd,'rb')
-            check(hashlib.file_digest(f,'sha256').hexdigest()==new[name],'transfer '+name)
+        for i,n in enumerate(uploads):
+            fd=os.open(held/str(i),os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+            f=files[n]=os.fdopen(fd,'rb')
+            st=os.fstat(fd)
+            check(stat.S_ISREG(st.st_mode) and st.st_uid==owner and 0<st.st_size<=200*1024**2,'bad transfer')
+            check(hashlib.file_digest(f,'sha256').hexdigest()==new[n],'transfer '+n)
             f.seek(0)
-        required=sum(os.fstat(f.fileno()).st_size for f in files.values())
-        check(shutil.disk_usage(root).free>required+8*1024**2,'insufficient space')
-        check(not (root/repair).exists() and not (root/part).exists(),'unfinished update')
-        put(backup,saved,old[menu])
-        for name in targets:
-            put(name,files[name],new[name])
-        put(part,files[menu],new[menu])
+        check(shutil.disk_usage(root).free>sum(os.fstat(f.fileno()).st_size for f in files.values())+1048576,'space')
+        for n in uploads[:-1]:
+            put(n,files[n],new[n])
+        put(temp,files[menu],new[menu])
         os.sync()
-        check(digest(root/menu)==old[menu],'original menu changed')
-        os.replace(root/part,root/menu)
-        switched=True
+        check(digest(root/menu)==old[menu],'old menu changed')
+        os.replace(root/temp,root/menu)
         os.sync()
-        verify(root,True)
+        verify(root,new)
     except BaseException:
-        if switched:
-            put(repair,saved,old[menu])
-            os.replace(root/repair,root/menu)
+        if digest(root/menu)!=old[menu]:
+            put(temp,saved,old[menu])
+            os.replace(root/temp,root/menu)
             os.sync()
-        check(digest(root/menu)==old[menu],'manual D30 recovery needed')
-        for name in reversed(created):
-            (root/name).unlink(missing_ok=True)
+        check(digest(root/menu)==old[menu],'rollback')
+        for path in created: path.unlink(missing_ok=True)
         os.sync()
         raise
     finally:
         for f in files.values(): f.close()
-# p5 cannot stage a second 136 MiB kernel. Retain checked copies in
-# private tmpfs, expose only D30 while overwriting equal-sized D31 files.
-def update(root,shadow):
-    check(prior and set(prior)==set(new),'missing rollback manifest')
-    check(read('findmnt','-T',str(shadow),'-no','FSTYPE')=='tmpfs','backup not in memory')
-    changed=[n for n in targets if prior[n]!=new[n]]
-    check(changed==[targets[0],targets[0]+'.adt'],'unexpected file changes')
-    stagepath=Path(stage)
-    owner=int(os.environ.get('SUDO_UID','-1'))
-    info=stagepath.lstat()
-    check(stat.S_ISDIR(info.st_mode) and info.st_uid==owner and not info.st_mode & 0o077,'stage owner')
-    check(shutil.disk_usage(shadow).free>3*sum((root/n).stat().st_size for n in changed),'tmpfs full')
-    previous={}
-    pending={}
-    for i,name in enumerate(new):
-        if name not in changed and name!=menu: continue
-        previous[name]=shadow/('old'+str(i))
-        pending[name]=shadow/('new'+str(i))
-        shutil.copyfile(root/name,previous[name])
-        check(digest(previous[name])==prior[name],'rollback copy '+name)
-        fd=os.open(stagepath/str(i),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-        with os.fdopen(fd,'rb') as src, pending[name].open('xb') as dest:
-            info=os.fstat(src.fileno())
-            check(stat.S_ISREG(info.st_mode) and info.st_uid==owner,'invalid transfer')
-            if name!=menu:
-                check(info.st_size==previous[name].stat().st_size,'size change '+name)
-            else:
-                check(0<info.st_size<8192,'menu size')
-            shutil.copyfileobj(src,dest,1<<20)
-        check(digest(pending[name])==new[name],'transfer '+name)
-    temp=root/(menu+'.staged')
-    check(not temp.exists(),'incomplete earlier update')
-    def select(src,h):
-        try:
-            with temp.open('xb') as f:
-                f.write(src.read_bytes())
-                f.flush()
-                os.fsync(f.fileno())
-            check(digest(temp)==h,'staged menu')
-            os.replace(temp,root/menu)
-            os.sync()
-            check(digest(root/menu)==h,'active menu')
-        finally:
-            temp.unlink(missing_ok=True)
-    def copy(name,src,h):
-        with src.open('rb') as source, (root/name).open('r+b') as out:
-            check(os.fstat(out.fileno()).st_size==src.stat().st_size,'payload size')
-            shutil.copyfileobj(source,out,1<<20)
-            out.flush()
-            os.fsync(out.fileno())
-        check(digest(root/name)==h,'readback '+name)
-    select(root/backup,old[menu])
-    print('Verified D31 backup. D30 active alone during payload write.',flush=True)
-    try:
-        for n in changed:
-            copy(n,pending[n],new[n])
-        verify_files(root,{n:new[n] for n in targets})
-        select(pending[menu],new[menu])
-        verify(root,True)
-    except BaseException:
-        select(root/backup,old[menu])
-        for n in changed:
-            copy(n,previous[n],prior[n])
-        select(previous[menu],prior[menu])
-        verify(root,True,prior)
-        raise
-targets=[n for n in new if n!=menu]
-check(mode in ['install','preflight','verify','update'],'mode')
+check(mode in ['preflight','single','verify','update'],'mode')
 layout()
-with tempfile.TemporaryDirectory(dir='/tmp') as td, tempfile.TemporaryDirectory(dir='/tmp') as shadow:
+with tempfile.TemporaryDirectory(dir='/tmp') as td:
     root=Path(td)
-    def visit(rw,installed,expected=None):
-        opts=('rw' if rw else 'ro')+',nosuid,nodev,noexec,umask=0077'
+    def visit(action):
+        opts=('rw' if action in ('switch','retire') else 'ro')+',nosuid,nodev,noexec,umask=0077'
         sp.run(['mount','-t','vfat','-o',opts,device,td],check=True)
         try:
-            check(read('findmnt','-no','SOURCE','-M',td)==device,'bad mount')
-            verify(root,installed,expected)
-            if rw:
-                if mode=='update':
-                    update(root,Path(shadow))
-                else:
-                    write(root)
+            check(read('findmnt','-no','SOURCE','-M',td)==device,'mount')
+            verify(root,old if action in ('before','switch') else new)
+            if action=='switch': switch(root)
+            if action=='retire':
+                verify_files(root,{n:old[n] for n in retired})
+                for n in retired:
+                    check(n not in new and n!=menu,'live file')
+                    (root/n).unlink()
+                os.sync()
+            if action=='after':
+                check(all(not (root/n).exists() for n in retired),'old payload remains')
         finally:
             sp.run(['umount',td],check=True)
-    visit(False,mode in ('verify','update'),prior)
-    if mode in ('install','update'):
-        visit(True,mode=='update',prior)
-        layout()
-        visit(False,True)
+    visit('before')
+    if mode in ('single','update'):
+        visit('switch')
+        visit('readback')
+        visit('retire')
+        visit('after')
 layout()
 print('p5 unmounted. No reboot.')
 """
@@ -264,112 +194,171 @@ def pull(ip, password):
         return dest
 
 
+ALT = D31.replace("kernel-d31", "kernel-d32")
+SLOT = OUT / "installed-slot"
+COMMON = {p: h for p, h in HASH.items() if p != MENU and not p.startswith(KERNEL)}
+
+
+def deployment(slot, *, installed, reference=None):
+    require(slot in (D31, ALT), "unknown boot slot")
+    root, m = package(installed=installed, reference=reference)
+    prior = tomllib.loads((root / MENU).read_text())["entry"][-1]
+    release = prior["title"].split(" - ")[1].split()[0]
+    body = menu(release, single=True).replace(
+        D31.split("/")[-1].encode(), slot.split("/")[-1].encode()
+    )
+    cfg = tomllib.loads(body.decode())
+    require(
+        len(cfg["entry"]) == 1
+        and cfg["entry"][0]["args"] == prior["args"]
+        and "EFI/UniXNU/" + cfg["entry"][0]["path"] == slot
+        and cfg["boot"]["default"] == prior["id"],
+        "bad boot target",
+    )
+    sources = {p.replace(D31, slot): root / p for p in TARGETS if p != MENU}
+    backup = (
+        R / ".local/backups" / ("Native-" + m[D31][:16] + "-" + slot.split("/")[-1])
+    )
+    backup.mkdir(parents=True, exist_ok=True)
+    for name, path in sources.items():
+        dst = backup / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.exists():
+            shutil.copyfile(path, dst)
+        require(digest(dst) == m[name.replace(slot, D31)], "native backup mismatch")
+    if not (backup / MENU).exists():
+        (backup / MENU).write_bytes(body)
+    require((backup / MENU).read_bytes() == body, "menu backup mismatch")
+    sources[MENU] = backup / MENU
+    hashes = {**COMMON, **{n: digest(path) for n, path in sources.items()}}
+    return hashes, sources
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ip")
     parser.add_argument(
+        "--restore-desktop",
+        action="store_true",
+        help="Install the verified D31.1 desktop in the single slot",
+    )
+    parser.add_argument(
         "mode",
-        choices=("preflight", "install", "verify", "logs", "update"),
+        choices=("preflight", "single", "verify", "logs", "update"),
         default="preflight",
         nargs="?",
     )
     args = parser.parse_args()
     ip = args.ip
+    require(
+        not args.restore_desktop or args.mode == "update",
+        "restoration requires update mode",
+    )
     sp.run(
         ssh(ip) + [GUARD + 'test -z "$(lsblk -ndo MOUNTPOINTS /dev/nvme0n1p5)"'],
         check=True,
         timeout=18,
     )
-    prior = None
+    if args.mode == "logs":
+        password = (getpass.getpass("Ubuntu sudo: ") + "\n").encode()
+        journal = pull(ip, password)
+        boundary = OUT / "journal-before"
+        raise SystemExit(
+            sp.call(
+                [
+                    sys.executable,
+                    "-B",
+                    str(R / "tools/journal.py"),
+                    str(journal),
+                    "--d31",
+                    "--after",
+                    boundary.read_text().strip() if boundary.is_file() else "2280",
+                ]
+            )
+        )
+    slot = SLOT.read_text().strip() if SLOT.exists() else D31
+    current, files = deployment(slot, installed=True)
+    if not SLOT.exists():
+        _, m = package(installed=True)
+        old = {**HASH, **m, BACKUP: HASH[MENU]}
+        require(args.mode != "update", "convert menu first")
+    else:
+        old = current
+        require(args.mode != "single", "already a single entry")
+    new = old
+    if args.mode == "single":
+        new = current
+        require(
+            set(old) - set(new) == {p for p in HASH if p.startswith(KERNEL)} | {BACKUP},
+            "unexpected D30 files",
+        )
     if args.mode == "update":
-        _, prior = package(installed=True)
-    if args.mode != "logs":
-        dest, manifest = package(installed=args.mode == "verify")
-    if prior:
-        require(prior[D31] != manifest[D31], "kernel already installed")
+        slot = ALT if slot == D31 else D31
+        ref = None
+        if args.restore_desktop:
+            ref = json.loads((R / "evidence/d31.1.json").read_text())["current"][
+                "installed_readback"
+            ][D31]
+        new, files = deployment(slot, installed=False, reference=ref)
         require(
-            [n for n in TARGETS if manifest[n] != prior[n]]
-            == [D31, D31 + ".adt", MENU],
-            "requires an equal-layout D31 update",
+            new[slot] != (OUT / "installed").read_text().strip(), "already installed"
         )
-        require(
-            (dest / MENU)
-            .read_bytes()
-            .startswith((R / "board/D30-Screen.toml").read_bytes()),
-            "D30 changed",
-        )
+    retired = sorted(set(old) - set(new))
+    uploads = (
+        [p for p in new if p not in old] + [MENU]
+        if args.mode in ("single", "update")
+        else []
+    )
     password = (getpass.getpass("Ubuntu sudo: ") + "\n").encode()
     journal = pull(ip, password)
-    if args.mode == "logs":
-        sp.run(
-            [
-                sys.executable,
-                "-B",
-                str(R / "tools/journal.py"),
-                str(journal),
-                "--d31",
-                "--after",
-                (OUT / "journal-before").read_text().strip()
-                if (OUT / "journal-before").is_file()
-                else "2280",
-            ],
-            check=True,
-        )
-        return
     stage = ""
     try:
-        if args.mode in ("install", "update"):
+        if uploads:
             cmd = (
                 GUARD
-                + """test "$(findmnt -T /tmp -no FSTYPE)" = tmpfs
-umask 077
-mktemp -d /tmp/gaokun.XXXXXXXXXXXX"""
+                + 'test "$(findmnt -T /tmp -no FSTYPE)" = tmpfs\numask 077\nmktemp -d /tmp/gaokun.XXXXXXXXXXXX'
             )
             name = sp.check_output(ssh(ip) + [cmd], timeout=20, text=True).strip()
-            require(
-                re.fullmatch("/tmp/gaokun[.][A-Za-z0-9]{12}", name),
-                "wrong staging path",
-            )
+            require(re.fullmatch("/tmp/gaokun[.][A-Za-z0-9]{12}", name), "staging path")
             stage = name
-            for i, path in enumerate(TARGETS):
-                if prior and manifest[path] == prior[path]:
-                    continue
-                with (dest / path).open("rb") as source:
+            for i, n in enumerate(uploads):
+                with files[n].open("rb") as f:
                     sp.run(
                         ssh(ip) + [GUARD + f"umask 077; set -C; cat > {stage}/{i}"],
-                        stdin=source,
-                        timeout=200,
+                        stdin=f,
+                        timeout=240,
                         check=True,
                     )
-        setup = json.dumps(
+        settings = json.dumps(
             [
                 args.mode,
                 stage,
-                HASH,
-                {p: manifest[p] for p in TARGETS},
+                old,
+                new,
                 MENU,
-                BACKUP,
-                D31 + ".gpuaddon",
+                slot + ".gpuaddon",
                 digest(journal),
                 MARK.hex(),
-                prior,
+                retired,
             ]
         )
-        privileged(ip, ["/usr/bin/python3", "-I", "-c", REMOTE], password, setup)
-        if args.mode in ("install", "update"):
-            tmp = OUT / "installed.new"
-            tmp.write_text(manifest[D31] + "\n")
-            tmp.replace(OUT / "installed")
-            (OUT / "journal-before").write_text(
-                str(max(records(journal.read_bytes())[0])) + "\n"
-            )
+        privileged(ip, ["/usr/bin/python3", "-I", "-c", REMOTE], password, settings)
+        if uploads:
+            for dest, value in [(OUT / "installed", new[slot]), (SLOT, slot)]:
+                tmp = dest.with_suffix(".new")
+                tmp.write_text(value + "\n")
+                tmp.replace(dest)
+            if args.mode == "update":
+                (OUT / "journal-before").write_text(
+                    str(max(records(journal.read_bytes())[0])) + "\n"
+                )
     finally:
         if stage:
-            paths = [f"{stage}/{i}" for i in range(len(TARGETS))]
+            names = [f"{stage}/{i}" for i in range(len(uploads))]
             sp.run(
                 ssh(ip)
-                + [GUARD + shlex.join(["rm", "-f", "--", *paths]) + "\nrmdir " + stage],
+                + [GUARD + shlex.join(["rm", "-f", "--", *names]) + "\nrmdir " + stage],
                 timeout=30,
                 check=True,
             )

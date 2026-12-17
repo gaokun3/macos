@@ -1,0 +1,34 @@
+{
+  "version": "D32",
+  "test_entry": "D32 A690 Cold / Log",
+  "verified_efi_files": {
+    "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
+    "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
+    "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
+    "EFI/UniXNU/Payloads/kernel-d32.macho": "72cf90031a199156f0cacc2c15474cb5dda927aaf0de7bea7c1fb4f7f2487976",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "78ad1ee2808d19997c38c3bdcffee3354c47258eb63377135570421ec94e11d9",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "802515121d27ab8811a0b6eb1d0ba11886dcdaf60f305ad09f82c2dccc8b54d1",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/unixnu.toml": "f0e2e93b78123d5aad0176b35f04b0ce119648c44a1202a11dd4f122018f67fc"
+  },
+  "free_bytes": 195207168,
+  "journal_before": 2493,
+  "runtime_qualified": false,
+  "submitted": null,
+  "native_pm4_verified": false,
+  "p12_mmuv2": {
+    "context_banks": 10,
+    "stage2_only": 0,
+    "smr_count": 10,
+    "preserved_boot_mappings": 0,
+    "pa_bits": 36,
+    "va_bits": 48
+  },
+  "sids": [
+    0,
+    1,
+    5
+  ],
+  "mask": "0xc00",
+  "physical_profile": "board/a690-live.json"
+}

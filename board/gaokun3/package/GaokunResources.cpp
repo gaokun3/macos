@@ -7,6 +7,7 @@
 #include "GaokunResources.h"
 #if GK3_DEVICE
 #include "QcomScm.h"
+extern "C" void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
 #include <kern/thread.h>
 #endif
 
@@ -22,7 +23,7 @@ bool exact(const Span &alloc, const Span &s, size_t off, size_t n) {
            s.cpu==static_cast<uint8_t *>(alloc.cpu)+off;
 }
 bool attributes(const Span &s, unsigned expected) {
-    if (!s.cpu || !s.pa || !s.bytes || s.pa >= (1ULL<<40) || s.bytes > (1ULL<<40)-s.pa ||
+    if (!s.cpu || !s.pa || !s.bytes || s.pa >= (1ULL<<36) || s.bytes > (1ULL<<36)-s.pa ||
         ((uintptr_t(s.cpu)|s.pa|s.bytes)&4095) || PAGE_SHIFT!=14) return false;
     const uint64_t last = s.pa+s.bytes;
     for (uint64_t pa=s.pa & ~uint64_t(granule-1);pa<last;pa+=granule) {
@@ -77,13 +78,29 @@ int health(void *cookie) {
 }
 int quiet(void *cookie) {
     auto &b=*static_cast<Board *>(cookie);
-    return health(cookie) || b.g.quiescent(b.g.provider);
+    if (health(cookie) || b.g.quiescent(b.g.provider)) return -1;
+    // At claim time GX is off. The second check runs after GMU GX-on and
+    // before enabling GPU interrupts or writing any CP registers.
+    auto *dev=b.p.device;
+    if (!dev || dev->step==Step::Claim) return 0;
+    if (dev->step!=Step::CpPrepare || !dev->gx.gx_on || !b.p.held ||
+        faulted(b.p.events) || b.p.rsc.stage!=Rsc::Ready) return -2;
+    auto get=[&](unsigned window,unsigned reg,uint32_t &v) {
+        auto &io=b.p.io[window];
+        return !io.read32(io.cookie,reg*4,&v) && !io.barrier(io.cookie) && v!=UINT32_MAX;
+    };
+    uint32_t fenced=0,sqe=0,rptr=0,wptr=0,status=0;
+    if (!get(2,0x9310,fenced) || fenced || !get(7,0x808,sqe) ||
+        !get(7,0x806,rptr) || !get(7,0x807,wptr) || !get(7,0x210,status)) return -3;
+    IOLog("GaokunA690: SQE=%x RPTR=%x WPTR=%x RBBM=%x\n",sqe,rptr,wptr,status);
+    return ((sqe&1) && !(sqe&2)) || rptr || wptr || (status&~1u) ? -4 : 0;
 }
 int reserve(void *cookie,const Inputs *in,Lease *out,RscLease *rails) {
     auto &b=*static_cast<Board *>(cookie);
     if (!b.p.device || in!=&b.p.device->in || !b.db || quiet(cookie) ||
         !b.g.provider->isOpen(b.g.client) || !b.g.rails.exclusive || !b.g.rails.known) return -110;
-    for (unsigned i=0;i<12;++i) out->slots[i]=b.g.slots[i];
+    out->resolve=b.g.resolve;
+    for (unsigned i=0;i<3;++i) out->slots[i]=b.g.slots[i];
     out->asids[0]=b.g.asids[0]; out->asids[1]=b.g.asids[1];
     out->cmdDb={b.db,commandDb.size};
     *rails=b.g.rails;
@@ -132,16 +149,32 @@ bool mapBoard(Board &b) {
     if (!g.provider || !g.client || !g.pas || !g.quiescent || !g.health ||
         !g.rails.known || !g.rails.exclusive || g.rails.tcs>1 ||
         !g.provider->isOpen(g.client) || g.health(g.provider) || g.quiescent(g.provider) ||
-        !matches(g.db,commandDb) || !matches(g.zap,zapRegion)) return false;
+        !matches(g.db,commandDb) || !matches(g.zap,zapRegion)) {
+#if GK3_DEVICE
+        gaokun_gpu_log("resource preflight db=%d zap=%d open=%d",matches(g.db,commandDb),
+                       matches(g.zap,zapRegion),g.provider && g.provider->isOpen(g.client));
+#endif
+        return false;
+    }
     for (unsigned i=0;i<8;++i)
-        if (!matches(g.regions[i],windows[i])) return false;
+        if (!matches(g.regions[i],windows[i])) {
+#if GK3_DEVICE
+            gaokun_gpu_log("region %u overlaps RAM or mismatches device tree",i);
+#endif
+            return false;
+        }
     g.provider->retain(); g.client->retain(); g.zap->retain();
     b.held=true;
     for (unsigned i=0;i<8;++i) {
         b.p.map[i]=map(g.regions[i],windows[i],kIOMapInhibitCache);
-        if (!b.p.map[i]) return false;
+        if (!b.p.map[i]) {
+#if GK3_DEVICE
+            gaokun_gpu_log("map failed window=%u",i);
+#endif
+            return false;
+        }
     }
-    // Copy the always-on, read-only command database before any RSC access.
+    // Verify the live database before the first RSC write.
     b.db=static_cast<uint8_t *>(IOMalloc(commandDb.size));
     if (!b.db) return false;
     auto *m=map(g.db,commandDb,kIOMapInhibitCache | kIOMapReadOnly);
@@ -152,7 +185,11 @@ bool mapBoard(Board &b) {
         __builtin_memcpy(b.db+4*i,&word,4);
     }
     m->release();
-    if (!verifyCmdDb(b.db,commandDb.size)) return false;
+    const bool verified=verifyCmdDb(b.db,commandDb.size);
+#if GK3_DEVICE
+    gaokun_gpu_log("command database verified=%u",unsigned(verified));
+#endif
+    if (!verified) return false;
     b.p.cookie=&b;
     b.p.reserve=reserve;
     b.p.healthy=health;
@@ -184,7 +221,7 @@ Failure attachBoard(const BoardGrant &g, bool &pinned) {
     // A missing contract cannot consume the one-shot hardware startup.
     if (!g.provider || !g.client || !g.pas || !g.health || !g.quiescent ||
         !g.rails.exclusive || !g.rails.known || g.rails.tcs>1 ||
-        !validLease(g.slots,g.asids)) return Failure::NoOwner;
+        (!g.resolve && !validLease(g.slots,g.asids))) return Failure::NoOwner;
     if (__atomic_exchange_n(&attempt,1u,__ATOMIC_ACQ_REL)) return Failure::State;
     Board *b=new Board;
     if (!b) return Failure::InvalidMemory;
@@ -221,13 +258,16 @@ Failure startColdProvider(IOService &service,const ColdHandoff &handoff) {
     static unsigned started;
     if (__atomic_exchange_n(&started,1u,__ATOMIC_ACQ_REL)) return Failure::State;
     BoardAuthority authority{};
-    if (handoff.acquire(&service,authority.slots,authority.asids,authority.rails) ||
-        !validLease(authority.slots,authority.asids) ||
+    if (!handoff.resolve) return Failure::NoOwner;
+    const int acquired=handoff.acquire(&service,authority.rails);
+    gaokun_gpu_log("acquire rc=%d",acquired);
+    if (acquired ||
         !authority.rails.exclusive || !authority.rails.known || authority.rails.tcs>1 ||
         handoff.health(&service) || handoff.quiescent(&service)) return Failure::Ownership;
     authority.health=handoff.health;
     authority.quiescent=handoff.quiescent;
     authority.pas=gpuPasCall;
+    authority.resolve=handoff.resolve;
     return startProvider(service,authority);
 }
 #endif

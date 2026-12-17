@@ -92,8 +92,11 @@ def entry(tree):
                 "AdrenoHfiVotes",
             )
         ]
+        streams = gen / "ArmSmmu4KStreams.c"
+        shutil.copyfile(a690.MMU / streams.name, streams)
+        run("git", "apply", "--no-index", a690.GPU / "sc8280xp-streams.patch", cwd=gen)
         platform += [
-            a690.MMU / ("ArmSmmu4K" + k + ".c")
+            streams if k == "Streams" else a690.MMU / ("ArmSmmu4K" + k + ".c")
             for k in (
                 "",
                 "Context",
@@ -116,6 +119,8 @@ def entry(tree):
             a690.GPU / "GaokunZap.cpp",
             a690.GPU / "GaokunKit.cpp",
         ]
+        if physical:
+            platform.append(Z / "native/GaokunCold.cpp")
         inc = [
             "-I" + str(p)
             for p in (gen, ring, pm4, a690.GPU, a690.KIT, a690.MMU, a690.QCOM)
@@ -142,7 +147,12 @@ def entry(tree):
                     tree,
                     src,
                     obj,
-                    [*inc, "-mgeneral-regs-only", "-Wframe-larger-than=4096"],
+                    [
+                        *inc,
+                        "-mgeneral-regs-only",
+                        "-Wframe-larger-than=4096",
+                        f"-DGK3_DEVICE={int(physical)}",
+                    ],
                 )
                 objs.append(obj)
             lib = gen / ("libGaokunA690" + name + ".a")
