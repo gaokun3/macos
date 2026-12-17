@@ -12,6 +12,9 @@
 #include <unistd.h>
 #include "msm_drm.h"
 #include "GaokunScratch.h"
+#if GK_RELAY_TEST
+#include "pm4_relay.h"
+#endif
 
 static int fd;
 
@@ -75,6 +78,18 @@ static void *allocate(struct drm_msm_gem_submit_bo *bo, int scratch, size_t size
 
 int main(void) {
     setbuf(stdout, NULL);
+#if GK_RELAY_TEST
+    // Strictly one known program plus a per-boot RGB tag. Reject anything
+    // else before opening DRM. No custom addresses, shaders or opcodes.
+    uint32_t rgb = 0;
+    GkBatch received;
+    require(fread(&rgb, sizeof(rgb), 1, stdin)==1 &&
+            fread(&received, sizeof(received), 1, stdin)==1 &&
+            fgetc(stdin)==EOF && !ferror(stdin) && relay_matches(&received,rgb),
+            "unexpected XNU diagnostic");
+    uint32_t returned[GkPageWords];
+    printf("verified XNU program words=%u rgb=%06x\n",GkWords,rgb);
+#endif
     fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
     require(fd >= 0 && getuid() != 0, "unprivileged render access required");
     char name[16] = {0};
@@ -100,7 +115,11 @@ int main(void) {
     gk_seed(scratch);
     end(bos[1].handle);
     begin(bos[0].handle, MSM_PREP_WRITE);
+#if GK_RELAY_TEST
+    memcpy(batch,&received,sizeof received);
+#else
     require(gk_encode(batch) == 0, "encode");
+#endif
     end(bos[0].handle);
     struct drm_msm_gem_submit_cmd cmd = {
         .type = MSM_SUBMIT_CMD_BUF, .submit_idx = 0, .size = sizeof(*batch)
@@ -115,7 +134,12 @@ int main(void) {
     checked(DRM_IOCTL_MSM_WAIT_FENCE, &w, "WAIT_FENCE");
     begin(bos[1].handle, MSM_PREP_READ);
     GkCheck c;
+#if GK_RELAY_TEST
+    for (unsigned i=0; i<GkPageWords; ++i) returned[i]=scratch[i];
+    int bad = relay_verify(returned,rgb,&c);
+#else
     int bad = gk_verify(scratch, &c);
+#endif
     end(bos[1].handle);
     const uint64_t now = param(MSM_PARAM_FAULTS);
     printf("wait=ok src_errors=%u dst_errors=%u guard_errors=%u faults_after=%" PRIu64 "\n",
@@ -125,5 +149,8 @@ int main(void) {
     munmap(batch, size);
     close(fd);
     puts("PASS A690 PM4 fill + clockwise copy + DRM fence + guarded readback");
+#if GK_RELAY_TEST
+    require(fwrite(returned,sizeof returned,1,stdout)==1,"result transfer");
+#endif
     return 0;
 }

@@ -11,6 +11,9 @@ extern "C" boolean_t pmap_valid_address(uint64_t);
 #include "GaokunCp.h"
 #include "Firmware.h"
 
+#if GK3_RELAY_VM
+namespace gaokun { void relayVm(const Device &); }
+#endif
 extern "C" void gaokun_platform_probe(void);
 extern "C" void gaokun_check_timers(void);
 #if GK3_IRQ_VM
@@ -185,10 +188,19 @@ void inspect() {
     }
     Resident *run = new Resident;
     if (!run) return;
+#if GK3_RELAY_VM
+    const auto status = run->prepareMemory(true);
+    reportOffline(status, run->device);
+    if (status == Failure::None) relayVm(run->device);
+    // Keep the WC mapping live until this one-shot virtual machine exits,
+    // even if the host or network fails with a request in flight.
+    __atomic_store_n(&resident, run, __ATOMIC_RELEASE);
+#else
     const auto status = run->prepareMemory(false);
     const auto &dev = run->device;
     reportOffline(status, dev);
     delete run;
+#endif
 }
 void worker(void *, wait_result_t) {
     unsigned check = 0;

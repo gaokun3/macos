@@ -12,9 +12,10 @@ from stack import R, X, run
 
 PM4 = X / "kits/AdrenoPM4"
 BIN = X / "gk-msm-scratch"
+RELAY_BIN = X / "gk-msm-relay"
 
 
-def kernel(irq_vm=False, provider_vm=False):
+def kernel(irq_vm=False, provider_vm=False, relay_vm=False):
     """Link a private GPU experiment, then restore the previously validated kernel."""
     import json
 
@@ -23,6 +24,8 @@ def kernel(irq_vm=False, provider_vm=False):
 
     if any(k.startswith("GK3_") and v == "1" for k, v in os.environ.items()):
         raise SystemExit("Use a base build without VM overrides")
+    if relay_vm:
+        os.environ["GK3_RELAY_VM"] = "1"
     if provider_vm:
         os.environ["GK3_PROVIDER_VM"] = "1"
     if irq_vm:
@@ -60,6 +63,8 @@ def kernel(irq_vm=False, provider_vm=False):
             "authenticate",
             "startCp",
         ]
+        data["relay_vm"] = "gaokun_relay_state" in table
+        require(data["relay_vm"] == relay_vm, "unexpected relay test code")
         data["provider_vm"] = "gaokun::exerciseProvider(" in table
         require(data["provider_vm"] == provider_vm, "unexpected provider test code")
         data["irq_vm"] = "gaokun_irq_sample" in table
@@ -128,7 +133,7 @@ def xnu():
         print("PASS arm64e.kernel CP objects, no kernel install or startup")
 
 
-def build():
+def build(relay=False):
     inc = ["-I", PM4, "-I", R / "gpu/native", "-std=c11", "-Wall", "-Wextra", "-Werror"]
     pm4 = PM4 / "AdrenoPM4.c"
     test = X / "check-scratch"
@@ -154,10 +159,11 @@ def build():
         "-O2",
         "-isystem",
         X / ".cache/mesa-work/include/drm-uapi",
+        "-I", R / "tests", f"-DGK_RELAY_TEST={int(relay)}",
         R / "gpu/msm_scratch.c",
         pm4,
         "-o",
-        BIN,
+        RELAY_BIN if relay else BIN,
         env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(X / "zig-cache")},
     )
 
@@ -203,16 +209,16 @@ echo 'p12 boot unchanged, p5 unmounted'
 if __name__ == "__main__":
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["build", "run", "xnu", "kernel", "irq-kernel", "provider-kernel"])
+    p.add_argument("action", choices=["build", "relay-build", "run", "xnu", "kernel", "irq-kernel", "provider-kernel", "relay-kernel"])
     p.add_argument("ip", nargs="?")
     a = p.parse_args()
     if (a.action == "run") != bool(a.ip):
-        p.error("use build, xnu, kernel or run IP")
-    if a.action in ("kernel", "irq-kernel", "provider-kernel"):
-        kernel(irq_vm=a.action == "irq-kernel", provider_vm=a.action == "provider-kernel")
+        p.error("only run takes a required IP address")
+    if a.action in ("kernel", "irq-kernel", "provider-kernel", "relay-kernel"):
+        kernel(irq_vm=a.action == "irq-kernel", provider_vm=a.action == "provider-kernel", relay_vm=a.action=="relay-kernel")
     elif a.action == "xnu":
         xnu()
     else:
-        build()
+        build(relay=a.action=="relay-build")
         if a.ip:
             test(a.ip)

@@ -1,0 +1,94 @@
+{
+  "scope": "One-shot relay. No native graphics claim. The XNU guest generates the batch and verifies the result. p12 Linux owns the hardware. A virtual GIC delivers the notification.",
+  "kernel": "8f33e450ef341060ed717000c2d621330e3eced676fb333387771dae093b060c",
+  "preserved_kernel": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+  "helper": "dbfa1ab53aec59c94116b1ce92f34201a1093fc867f0198c547488e6a62510a6",
+  "samples": [
+    {
+      "gpu_relay": {
+        "scope": "HVF XNU encoded and checked. Linux MSM ran one A690 program. QTest copied the page and asserted a virtual SPI.",
+        "rgb": "332571",
+        "program_bytes": 1812,
+        "program_sha256": "63e0573432f98ad67f7d03d3df466d4cb60ae5d60ce07cf2aa67d0d70c452e8a",
+        "helper_sha256": "dbfa1ab53aec59c94116b1ce92f34201a1093fc867f0198c547488e6a62510a6",
+        "linux": [
+          "verified XNU program words=453 rgb=332571",
+          "driver=msm chip=0xffff06090000 page=4096 faults_before=0",
+          "iova=0x10400c000 words=453 fence=1",
+          "wait=ok src_errors=0 dst_errors=0 guard_errors=0 faults_after=0",
+          "PASS A690 PM4 fill + clockwise copy + DRM fence + guarded readback"
+        ],
+        "page_sha256": "046976bc70cdf7976e1989c2e6415911146a91882e8af575828fa1405fd7aec5",
+        "returned_bytes": 4096,
+        "xnu_irq": 1,
+        "xnu_mismatches": [
+          0,
+          0,
+          0
+        ],
+        "first_rotated_pixel": "ff5b5dc9"
+      },
+      "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+      "panic_bytes": 0,
+      "processor_avail_count": 7,
+      "sample_seconds": 40,
+      "root_wait": true,
+      "timer_test": {
+        "armed": 127,
+        "fired": 127,
+        "wrong": 0
+      },
+      "guest_log": [
+        "GaokunA690: dma pass=1 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+        "GaokunA690: dma pass=2 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+        "GaokunA690: DMA sync allowed=11 refused=9",
+        "GaokunA690: private descriptors=1536/6656 leaves=21/4111",
+        "GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+        "GaokunA690: relay tag=332571 words=453 errors=0/0/0 first=ff5b5dc9"
+      ]
+    },
+    {
+      "gpu_relay": {
+        "scope": "HVF XNU encoded and checked. Linux MSM ran one A690 program. QTest copied the page and asserted a virtual SPI.",
+        "rgb": "680421",
+        "program_bytes": 1812,
+        "program_sha256": "afb61464eb243141603e82c95bdfc97d3f0deca16928f0bdd6587698cce4309a",
+        "helper_sha256": "dbfa1ab53aec59c94116b1ce92f34201a1093fc867f0198c547488e6a62510a6",
+        "linux": [
+          "verified XNU program words=453 rgb=680421",
+          "driver=msm chip=0xffff06090000 page=4096 faults_before=0",
+          "iova=0x10400c000 words=453 fence=1",
+          "wait=ok src_errors=0 dst_errors=0 guard_errors=0 faults_after=0",
+          "PASS A690 PM4 fill + clockwise copy + DRM fence + guarded readback"
+        ],
+        "page_sha256": "ac1c82f58de8f7aafb4bf7bcc183fac6bbe73bccae19d0ecfe48fc78ed1f56b9",
+        "returned_bytes": 4096,
+        "xnu_irq": 1,
+        "xnu_mismatches": [
+          0,
+          0,
+          0
+        ],
+        "first_rotated_pixel": "ff007c99"
+      },
+      "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+      "panic_bytes": 0,
+      "processor_avail_count": 7,
+      "sample_seconds": 40,
+      "root_wait": true,
+      "timer_test": {
+        "armed": 127,
+        "fired": 127,
+        "wrong": 0
+      },
+      "guest_log": [
+        "GaokunA690: dma pass=1 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+        "GaokunA690: dma pass=2 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+        "GaokunA690: DMA sync allowed=11 refused=9",
+        "GaokunA690: private descriptors=1536/6656 leaves=21/4111",
+        "GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+        "GaokunA690: relay tag=680421 words=453 errors=0/0/0 first=ff007c99"
+      ]
+    }
+  ]
+}

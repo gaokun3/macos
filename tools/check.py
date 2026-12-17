@@ -116,6 +116,10 @@ def main():
             raise ValueError("scratch bounds check missing")
         results["scratch"] = output.splitlines()
         inventory["gk-msm-scratch"] = d30.digest(X / "gk-msm-scratch")
+        relay = execute("relay-build", sys.executable, "-B", "tools/scratch.py", "relay-build")
+        if "PASS 453 single-word mutations" not in relay:
+            raise ValueError("relay command admission test missing")
+        inventory["gk-msm-relay"] = d30.digest(X / "gk-msm-relay")
     pins = json.loads((S / "data/adreno-compiler-inputs.json").read_text())["mesa"]
     if read("git", "-C", X / ".cache/mesa-work", "rev-parse", "HEAD") != pins["commit"]:
         raise ValueError("Mesa source mismatch")

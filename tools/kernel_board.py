@@ -141,6 +141,7 @@ def entry(tree):
         import storage
 
         extras = storage.build(tree, out, kernel_cpp)
+    relay_vm = os.environ.get("GK3_RELAY_VM") == "1"
     provider_vm = os.environ.get("GK3_PROVIDER_VM") == "1"
     irq_vm = os.environ.get("GK3_IRQ_VM") == "1"
     require(not provider_vm or (not irq_vm and not extras), "provider test needs a standalone kernel")
@@ -151,6 +152,13 @@ def entry(tree):
             "-I"+str(p) for p in (a690.GPU,a690.KIT,a690.MMU,a690.QCOM,out)
         ] + ["-mgeneral-regs-only"])
         extras.append(extra)
+    if relay_vm:
+        require(not extras and not provider_vm, "relay test must be isolated")
+        extra = out / "GaokunRelayVm.o"
+        kernel_cpp(tree, R / "tests/relay_vm.cpp", extra,
+                   ["-I"+str(p) for p in (a690.GPU,a690.KIT,a690.MMU,a690.QCOM,out,pm4)]
+                   + ["-mgeneral-regs-only","-Wframe-larger-than=4096"])
+        extras.append(extra)
     obj = out / "GaokunEntry.o"
     kernel_cpp(
         tree,
@@ -159,8 +167,9 @@ def entry(tree):
         ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out, pm4)]
         + [
             "-mgeneral-regs-only",
-            f"-DGK3_STORAGE_VM={int(bool(extras) and not irq_vm)}",
+            f"-DGK3_STORAGE_VM={int(bool(extras) and not irq_vm and not relay_vm)}",
             f"-DGK3_IRQ_VM={int(irq_vm)}",
+            f"-DGK3_RELAY_VM={int(relay_vm)}",
             f"-DGK3_PROVIDER_VM={int(provider_vm)}",
             "-DGK3_CPU_METAL=" + str(int(os.environ.get("GK3_CPU_METAL") == "1")),
             "-DGK3_CLOCK_VM=" + str(int(os.environ.get("GK3_CLOCK_VM") == "1")),

@@ -1,4 +1,4 @@
-"""Run a local virtual boot from a synthetic FAT drive, no target device access."""
+"""Boot a local synthetic FAT image. Only --gpu-relay IP also contacts p12."""
 
 import argparse
 import bisect
@@ -617,6 +617,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cpus", type=int, choices=[1, 2, 7], default=2)
     ap.add_argument("--seconds", type=int, default=40)
+    ap.add_argument("--gpu-relay", metavar="IP", help="relay one fixed PM4 test to p12 under Linux MSM")
     ap.add_argument("--gpu-irq", action="store_true", help="drive virtual GIC lines in an IRQ-only kernel")
     ap.add_argument("--gpu-dma", action="store_true", help="check physical pages and WIMG in a private GPU build")
     ap.add_argument("--gpu-build", help="SHA-256 of a locally prelinked offline GPU build")
@@ -779,6 +780,8 @@ def main():
     if a.display_only:
         work = work.with_name(work.name + "-notrace")
     kernel = WORK / "kernel/kernel.macho"
+    if a.gpu_relay and (not a.gpu_build or a.gpu_irq or a.gpu_dma or a.seconds < 40):
+        ap.error("--gpu-relay requires a dedicated relay-kernel with at least 40 seconds")
     if a.gpu_irq and (not a.gpu_build or a.gpu_dma or a.seconds < 25):
         ap.error("--gpu-irq requires the standalone irq-kernel, no DMA control and >=25 seconds")
     if a.gpu_dma and not a.gpu_build:
@@ -793,7 +796,11 @@ def main():
                 and not report["missing"] and not report["prelink_stubs"]
                 and "startHardware" in report["gpu_functions"], "unverified GPU build")
         require(bool(report.get("irq_vm")) == a.gpu_irq, "select the matching kernel variant")
-        work = folder / (work.name + ("-dma" if a.gpu_dma else "-irq" if a.gpu_irq else ""))
+        require(bool(report.get("relay_vm")) == bool(a.gpu_relay), "select the matching relay kernel")
+        if a.gpu_relay:
+            import gpu_relay
+            gpu_relay.scratch.build(relay=True)
+        work = folder / (work.name + ("-relay" if a.gpu_relay else "-dma" if a.gpu_dma else "-irq" if a.gpu_irq else ""))
     work.mkdir(exist_ok=True, parents=True)
     for name in [
         "qemu.log",
@@ -907,7 +914,7 @@ def main():
             f"unix:{sock},server=on,wait=off",
             "-no-reboot",
         ]
-        if a.gpu_irq:
+        if a.gpu_irq or a.gpu_relay:
             qtest = Path(temp) / "irq.sock"
             cmd += ["-qtest", f"unix:{qtest},server=on,wait=off", "-qtest-log", "/dev/null"]
         if a.icount:
@@ -934,13 +941,16 @@ def main():
             early = ""
             deadline = time.monotonic() + a.seconds
             try:
-                if a.gpu_irq:
+                if a.gpu_irq or a.gpu_relay:
                     if proc.poll() is not None:
                         raise RuntimeError("QEMU not running")
                     # Wait for XNU's VA space before sampling kernel symbols.
                     time.sleep(12)
                     qmp = Qmp(sock)
-                    irq_test = exercise_gpu_irq(qmp, qtest, kernel, work, deadline-1)
+                    if a.gpu_relay:
+                        relay = gpu_relay.exercise(qmp,qtest,kernel,work,a.gpu_relay,deadline-1)
+                    else:
+                        irq_test = exercise_gpu_irq(qmp, qtest, kernel, work, deadline-1)
                 if a.larger_vm and a.seconds > 20:
                     try:
                         proc.wait(timeout=13)
@@ -977,6 +987,10 @@ def main():
                         proc.wait(timeout=5)
                     except sp.TimeoutExpired:
                         proc.kill()
+    if a.gpu_relay:
+        result["gpu_relay"] = relay
+        require(f"GaokunA690: relay tag={int(relay['rgb'],16):x} words=453 errors=0/0/0" in txt,
+                "missing guest relay log")
     if a.gpu_irq:
         result["gpu_irq"] = irq_test
     serial_text = serial.read_text(errors="ignore")

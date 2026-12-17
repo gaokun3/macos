@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Independently audit every packet and destination before the p12 run.
-#include "GaokunScratch.h"
+#include "pm4_relay.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -49,5 +49,21 @@ int main(void) {
     page[GkSrc] ^= 1;
     page[GkDst+63] ^= 1;
     assert(gk_verify(page, &c) && c.src_errors == 1 && c.dst_errors == 1 && c.guard_errors == 1);
+    const uint32_t rgb=0x291763;
+    assert(!relay_encode(&b,rgb) && relay_matches(&b,rgb));
+    assert(!relay_matches(&b,rgb^1) && !relay_matches(&b,0) && !relay_matches(&b,1u<<24));
+    for (unsigned i=0;i<GkWords;++i) {
+        b.words[i]^=1;
+        assert(!relay_matches(&b,rgb));
+        b.words[i]^=1;
+    }
+    gk_seed(page);
+    assert(relay_verify(page,rgb,&c));
+    for (unsigned i=0;i<GkPixels;++i) {
+        page[GkSrc+i]=b.words[3+i];
+        page[GkDst+(i%8)*8+7-i/8]=b.words[3+i];
+    }
+    assert(!relay_verify(page,rgb,&c) && relay_verify(page,rgb^1,&c));
+    puts("PASS 453 single-word mutations and stale RGB rejected");
     puts("PASS 67 PM4 packets, 453 words, one 4 KiB page, stale/corrupt/guard rejection");
 }
