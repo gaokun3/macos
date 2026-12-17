@@ -278,7 +278,7 @@ def build(compile_only=False):
         ]
         files += [
             MMU / ("ArmSmmu4K" + suffix + ".c")
-            for suffix in ("", "Context", "Program", "Streams")
+            for suffix in ("", "Context", "Program", "Streams", "Audit", "TableMemory")
         ]
         files += [
             QCOM / "QcomMdt.c",

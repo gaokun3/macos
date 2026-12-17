@@ -1,5 +1,5 @@
 {
-  "time": "2026-12-17T16:38:00+08:00",
+  "time": "2026-12-17T16:43:03+08:00",
   "scope": "Local Mac only. IOKit and completion are simulated. No A690 pixels or macOS boot verified.",
   "mesa": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
   "platform_profile": "c7d4bc5b879919657d3c8c6055ea7930cfa753bad855a50db32be74ff32f2c54",
@@ -49,6 +49,7 @@
     ],
     "platform": [
       "PASS cmd-db raw ARC and BCM fields, including bytes after zero words",
+      "PASS SMMU walks 1536/6656 descriptors, stale permission, PA and XN rejected",
       "PASS DRV2 simulated v2.7 and v3, existing votes preserved, partial/stale/missing ACK rejected",
       "PASS host-only PAS13 ordering, 4 KiB staging, 16 KiB metadata isolation, 6 rejection paths",
       "PASS IRQ phases, ownership conflict, attach race, fenced GX, error+completion, W1C failure and CB1 fault",
@@ -76,8 +77,8 @@
     }
   },
   "artifacts": {
-    "libGaokunA690Ring.a": "403eee6d0c087f5dab041bb2ee469f3ac44dd526a81d32d3e0407257121f162a",
-    "libGaokunA690Platform.a": "6803c564b538a1b3b483489247ae6112fb411255a564c8323a316c0eb6b2d678",
+    "libGaokunA690Ring.a": "edb20b428f26fa43c6b4f359257c3a5abbe99a29fa5bf95c8cf4cee46150dc8a",
+    "libGaokunA690Platform.a": "af16d2cbebef9b19f49ebaf6431b1d8792d5c55334de41304309a474db02b19c",
     "gk-turnip": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f",
     "gk-msm-scratch": "2498a0890841f41d84e7f630e1ed4079afc852586dc27c83c0ba5acba3d4e2be"
   }

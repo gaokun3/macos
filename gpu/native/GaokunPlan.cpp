@@ -137,20 +137,62 @@ static bool firmware(Device &d) {
     }
     return d.segments == 1;
 }
-static bool planTables(Device &d) {
-    auto &v = d.in;
-    const uint64_t g = v.heap.pa, c = v.command.pa;
-    constexpr unsigned R = ArmSmmu4KRead, W = R | ArmSmmu4KWrite, P = ArmSmmu4KPrivileged;
+struct Layout {
+    const uint64_t g, c;
+    static constexpr unsigned R = ArmSmmu4KRead, W = R | ArmSmmu4KWrite, P = ArmSmmu4KPrivileged;
     // 16 KiB CPU allocations, 4 KiB GPU leaf entries. Leave debug padding unmapped.
-    const ArmSmmu4KRange gmu[] = {{0x4000, g, 0xffc000, W | ArmSmmu4KExecute, 0, 2},
+    const ArmSmmu4KRange gmu[5] = {{0x4000, g, 0xffc000, W | ArmSmmu4KExecute, 0, 2},
                                   {0x60000000, g + 0xffc000, 0x4000, W, 0, 2},
                                   {0x60004000, g + 0x1000000, 0x4000, W, 0, 2},
                                   {0x60008000, g + 0x1004000, 0x4000, W, 0, 2},
                                   {0x60400000, g + 0x1008000, 0x7000, W, 0, 2}};
-    const ArmSmmu4KRange cp[] = {{ringVa, c, 0x8000, R | P, 0, 2},
+    const ArmSmmu4KRange cp[4] = {{ringVa, c, 0x8000, R | P, 0, 2},
                                  {fenceVa, c + 0x8000, 0x1000, W | P, 0, 2},
                                  {scratchVa, c + (scratchVa - ringVa), 0x1000, W, 0, 2},
                                  {sqeVa, c + 0x14000, 0xb000, R | ArmSmmu4KExecute, 0, 2}};
+};
+
+// The SMMU uses 4 KiB descriptors inside two independent 16 KiB-aligned
+// allocations. Read the actual descriptor graph. Never rebuild it to verify it.
+int auditTables(Device &d, bool hardware) {
+    const auto &v = d.in;
+    const Layout layout{v.heap.pa, v.command.pa};
+    constexpr unsigned pages = tableBytes / 4096;
+    ArmSmmu4KTableMemory memory{};
+    memory.count = 2;
+    for (unsigned n=0;n<2;++n) {
+        if (v.pt[n].bytes != tableBytes || v.pt[n].pa != d.bank[n].cfg.table_physical)
+            return ArmSmmu4KBadRange;
+        memory.pools[n]={static_cast<const volatile uint64_t *>(v.pt[n].cpu),v.pt[n].pa,pages};
+    }
+    ArmSmmu4KAuditConfig plan{};
+    if (int rc=ArmSmmu4KBindTableMemory(&memory,&plan.io)) return rc;
+    for (unsigned n=0;n<2;++n) {
+        Bank &bank=d.bank[n];
+        if (bank.ctx.lower != &bank.cfg || bank.ctx.lower_tables != &bank.tables ||
+            bank.ctx.upper || bank.ctx.upper_tables) return ArmSmmu4KStateMismatch;
+        unsigned char visited[pages]{};
+        const ArmSmmu4KAuditRegion region{n ? layout.gmu : layout.cp,n ? 5u : 4u,
+            pages,pages*512,visited,sizeof(visited)};
+        plan.lower=&region;
+        if (hardware && (!d.claimed || d.step != Step::Translation || d.poisoned ||
+            !d.owner.healthy || d.owner.healthy(d.owner.cookie))) return ArmSmmu4KBusy;
+        int rc=hardware ?
+            ArmSmmu4KObserveAuditedContext(&d.lease.io,n,&bank.ctx,&plan,&bank.audit) :
+            ArmSmmu4KAuditDeclaredContext(&bank.ctx,&plan,&bank.audit);
+        if (rc) return rc;
+        const auto &walk=bank.audit.lower;
+        if (!bank.audit.complete || !walk.complete || walk.leaf_pages != (n ? 4111u : 21u) ||
+            walk.descriptor_reads != bank.tables.table_pages * 512) return ArmSmmu4KStateMismatch;
+    }
+    return ArmSmmu4KSuccess;
+}
+static bool planTables(Device &d) {
+    auto &v = d.in;
+    const uint64_t g = v.heap.pa;
+    const Layout layout{g, v.command.pa};
+    const auto &gmu = layout.gmu;
+    const auto &cp = layout.cp;
     // SC8280XP uses a 16 KiB dummy allocation, so there are two more
     // 4 KiB leaves than in the former 8 KiB layout.
     constexpr unsigned gmuPages = (0xffc000 + 3 * 0x4000 + 0x7000) / 4096;
@@ -196,7 +238,7 @@ Failure prepare(Device &d, const Inputs &in) {
         return d.error = Failure::Firmware;
     if (!powerPlan(d))
         return d.error = Failure::Board;
-    if (!planTables(d))
+    if (!planTables(d) || auditTables(d, false))
         return d.error = Failure::Table;
     d.step = Step::Prepared;
     return Failure::None;

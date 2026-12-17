@@ -96,8 +96,8 @@ make verified-check
 - [板上实读](board/a690-live.json) 来自 Ubuntu p12 的设备树与 cmd-db。更新时可在已授权连接下运行 `python3 tools/gpu_profile.py <平板IP>`。该命令只读，核对机型和分区，配置不同会停止，不覆盖已记录的数据。
 - [准备阶段](gpu/native/GaokunPlan.cpp) 校验本机 GMU、SQE、ZAP 的 SHA-256，解析签名固件布局，检查 8 KiB ZAP 保留区。哈希与布局验证不能替代安全固件认证。按照 [高昆 Linux 的 GMU 分配](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_gmu.c#L2381-L2448)，0x60000000 的占位区长 16 KiB。日志和 HFI 队列分别从 0x60004000 和 0x60008000 开始。CB1 共 4,111 个 4 KiB 映射，CB0 的启动区有 21 个，仅供指令环、读指针、暂存与 SQE，不含用户态图形缓冲。三个 SID 各按掩码 0xc00 展开成四条精确匹配。
 - [时钟与启动](gpu/native/GaokunStart.cpp) 复用 [EwokOS 的 SC8280XP 时钟代码](https://github.com/MisaZhu/ewokos.hardwares/blob/865484bf31789dd1777f31230aaf3727c95d2038/qcom/8gen3/system/libs/adreno/src/adreno_gpucc.c) 和 [Pipa 的 GMU 流程](https://github.com/xVanTuring/UniXNU-pipa/blob/cdb3d62771e31d48d832853ee0c90964346d78da/package/A650Gmu.c)。A690 使用 8 档 GPU 和 2 档 GMU，另各有一个关闭档。启动请求采用最低活动档 270/200 MHz，峰值带宽 1,804,000 kB/s。[GMU 带宽消息](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_hfi.c#L556-L585) 与 [系统互连请求](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/interconnect/qcom/bcm-voter.c#L80-L113) 分开。平台需合并其他客户端的请求并提供确认值。
-- [IOKit 适配](gpu/native/GaokunKit.cpp) 只接受由板级服务持有、地址和长度匹配的映射。板级服务还需提供独占资源、故障中断、共享电源投票基线、缓存同步和经过验证的 PAS 服务。之后才能验收真机 GMU 应答、签名 ZAP 认证、CP 初始化、独立提交和 IOSurface 送帧。当前不开放写入入口，不通过启动参数强行通电。
-- [主机验证](tests/platform.cpp) 用真实固件字节和模拟寄存器测试，覆盖 15 个拒绝或中断分支和一次模拟成功。测试应答仅存在于主机测试文件。对 D30 的离线符号比较仅说明同名符号存在，未验证链接、ABI 或硬件运行。
+- [IOKit 适配](gpu/native/GaokunKit.cpp) 只接受由板级服务持有、地址和长度匹配的映射。板级服务还需提供持有独占资源的 IOKit 客户端、共享电源请求的基线和可用的 PAS 服务。之后才能验收真机 GMU 应答、签名 ZAP 认证、CP 初始化、独立提交和 IOSurface 送帧。当前不开放写入入口，不通过启动参数强行通电。
+- [主机验证](tests/platform.cpp) 用真实固件字节和模拟寄存器测试，覆盖 19 个拒绝或中断分支和一次模拟成功。测试应答仅存在于主机测试文件。对 D30 的离线符号比较仅说明同名符号存在，未验证链接、ABI 或硬件运行。
 
 `make platform` 使用本地私有固件重建并执行平台测试。只有源码时先执行 `python3 tools/stack.py prepare`，再运行 `python3 tools/platform_a690.py --compile-only`。仅编译不会验证固件或执行测试。上述命令都不会访问平板。
 
@@ -123,7 +123,17 @@ make verified-check
 
 [常驻版记录](evidence/gpu-bringup.json) 的 `resident_check` 使用同一内核对照。无参数组仅做离线准备，`--gpu-dma` 组以空资源调用常驻入口。两组均为七核 HVF。后者检查 `refused=1 retained=0` 和 `submitted=0 completed=0 pinned=0`。此负向测试不能验证实际交接成功后的生命周期。
 
-真机启用前仍需落实八个窗口的独占映射、两个 SMMU 上下文的所有权、故障和完成中断、DRV2 现有共享请求、缓存同步，以及签名固件的暂存和安全服务。Linux 正在使用这些资源时不接管。保留 D30 单项启动菜单。
+[资源适配层](board/gaokun3/package/GaokunResources.cpp) 接收设备服务授予的 [BoardGrant](gpu/native/GaokunResources.h)。它检查内存描述符、限定八个 MMIO 窗口、核实电源表原始数据，并为 ZAP 创建限时的 4 KiB 映射。GMU 窗口按实际使用的前 0x26000 字节映射，避免覆盖 GPUCC。DMA 同步只允许已验证的非缓存数据和一致性页表，拒绝错误方向、地址及范围。[资源实验](evidence/board-resources.json) 在真实 XNU 分配的虚拟机内存上检查了 11 个允许和 9 个拒绝条件，未操作物理寄存器。
+
+仍缺平板端的资源提供方。它需要在设备复位且静止时交付独占窗口、SMMU 的两个上下文及 12 个流槽、DRV2 已有的共享投票和串行化的安全固件服务。Linux 的资源授予状态不能跨重启复用。当前没有让真机自动调用 `attachBoard` 的代码，D30 单项启动菜单不变。
+
+### GPU 中断与页表验证
+
+[中断模块](gpu/native/GaokunIrq.cpp) 复用 ArmCpu 的 GICv3 接口。先注册 SMMU，再接入 GMU/HFI，最后接入 GPU。处理 GPU 时按 [Linux a6xx_irq](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_gpu.c#L1972-L2054) 的顺序保持供电、检查总线、读取并清除中断。出现异常时只屏蔽已接管的线路，不代替命令环判定 fence 完成。HFI 采用轮询应答，故障处理不清除轮询需要的位。
+
+- `python3 tools/gpu_irq.py <平板IP>` 以普通用户在离屏程序前后读取 Linux 计数器。采样涵盖整机的渲染客户端。实测 GPU INTID 332 增加 174 次，336、337、704、705、712、713 均无增加。不能由此推算桌面帧率。
+- `python3 tools/scratch.py irq-kernel` 构建专用测试内核。以 `python3 tools/bootcheck.py --hvf --no-text --cpus 7 --seconds 30 --gpu-build <SHA256> --gpu-irq` 在 QEMU 里驱动 7 个外部输入。虚拟 INTID 为 192 至 198，XNU 实际处理分发，设备状态由测试提供。[中断记录](evidence/p12-irq.json) 分开保存两组结果。常规内核不编入该测试入口。
+- 普通 `kernel` 变体使用 UniXNU 的 ArmSmmu4KAudit 和 ArmSmmu4KTableMemory 读取实际描述符，检查叶子、空槽、权限和目标地址。硬件路径在写入上下文前复核，写完两个上下文后会按观察到的 TTBR 再核对一次，完成后才连接流。HVF 验证只覆盖私有内存中的页表，真实 SMMU 回读仍待上机。
 
 ### 只验证命令处理器
 

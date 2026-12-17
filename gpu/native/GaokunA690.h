@@ -2,6 +2,7 @@
 #pragma once
 #include "A690Gmu.h"
 #include "ArmSmmu4KStreams.h"
+#include "ArmSmmu4KTableMemory.h"
 #include "QcomMdt.h"
 #include "QcomRpmh.h"
 
@@ -97,6 +98,7 @@ struct Owner {
 struct Bank {
     ArmSmmu4KConfig cfg;
     ArmSmmu4KResult tables;
+    ArmSmmu4KAuditResult audit;
     ArmSmmu4KContextConfig ctx;
     ArmSmmu4KProgramResult program;
     ArmSmmu4KStream routes[8];
@@ -129,6 +131,7 @@ struct Device {
 constexpr size_t heapBytes = 0x1010000, commandBytes = 0x20000, tableBytes = 0x10000;
 constexpr uint64_t ringVa = 0x104000000ULL, fenceVa = ringVa + 0x8000;
 constexpr uint64_t scratchVa = ringVa + 0xc000, sqeVa = ringVa + 0x14000;
+int auditTables(Device &, bool hardware);
 Failure prepare(Device &, const Inputs &);
 Failure start(Device &, const Owner &);
 bool verifyCmdDb(const uint8_t *, size_t);

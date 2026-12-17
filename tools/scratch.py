@@ -45,6 +45,7 @@ def kernel(irq_vm=False):
             text=True,
         )
         funcs = [
+            "auditTables",
             "attachBoard",
             "syncOwned",
             "armEvents",

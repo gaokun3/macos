@@ -83,7 +83,7 @@ def entry(tree):
         ]
         platform += [
             a690.MMU / ("ArmSmmu4K" + k + ".c")
-            for k in ("", "Context", "Program", "Streams", "Mmio")
+            for k in ("", "Context", "Program", "Streams", "Mmio", "Audit", "TableMemory")
         ]
         platform += [
             a690.QCOM / "QcomMdt.c",

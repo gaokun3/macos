@@ -78,6 +78,7 @@ def main():
         expected.extend(
             [
                 "PASS cmd-db raw",
+                "PASS SMMU walks",
                 "PASS IRQ phases",
                 "PASS DRV2 simulated",
                 "PASS host-only PAS13",

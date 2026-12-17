@@ -1058,6 +1058,8 @@ def main():
     )
     if a.gpu_dma:
         if "syncOwned" in report["gpu_functions"]:
+            if "auditTables" in report["gpu_functions"]:
+                result["table_walk"] = "GaokunA690: private descriptors=1536/6656 leaves=21/4111" in txt
             result["dma_sync"] = "GaokunA690: DMA sync allowed=11 refused=9" in txt
         if "attachResident" in report["gpu_functions"]:
             result["owner_refused"] = "GaokunA690: absent owner refused=1 retained=0" in txt
@@ -1095,6 +1097,8 @@ def main():
     if a.gpu_dma:
         if "syncOwned" in report["gpu_functions"]:
             require(result["dma_sync"], "DMA transfer range or direction checks failed")
+            if "auditTables" in report["gpu_functions"]:
+                require(result["table_walk"], "missing or incomplete private SMMU walk")
         if "attachResident" in report["gpu_functions"]:
             require(result["owner_refused"] and not result["pinned_or_submitted"],
                     "unowned GPU startup did not fail closed")

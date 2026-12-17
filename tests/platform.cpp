@@ -107,7 +107,11 @@ static int power(void *, Vote phase, const Power *p, Grant *grant) {
         grant->acv = 1;
     return 0;
 }
-static int publish(void *, const Span *) { return 0; }
+static int publish(void *, const Span *s) {
+    if (mode == 19 && s->cpu == pt[0]) pt[0][0] ^= 1;
+    if (mode == 20 && s->cpu == pt[1]) pt[1][4096-8] ^= 1;
+    return 0;
+}
 static uint32_t &cell(Window w, size_t off) {
     assert(!(off & 3));
     if (w == Window::Gcc) {
@@ -266,13 +270,31 @@ int main(int argc, char **argv) {
             d.bank[1].tables.leaf_pages);
     assert(initial == Failure::None);
     checkPlan(d);
+    for (unsigned i = 0; i < 2; ++i) {
+        auto &b=d.bank[i];
+        assert(b.audit.complete && b.audit.lower.descriptor_reads == b.tables.table_pages*512);
+        const uint64_t pa=i ? in.heap.pa : in.command.pa;
+        auto *words=reinterpret_cast<uint64_t *>(pt[i]);
+        size_t j=0;
+        for (; j<b.tables.table_pages*512; ++j)
+            if ((words[j]&0x0000fffffffff000ULL)==pa) break;
+        assert(j < b.tables.table_pages*512);
+        for (const uint64_t bit : {1ULL, 1ULL<<7, 1ULL<<12, 1ULL<<54}) {
+            words[j]^=bit;
+            assert(auditTables(d,false)!=ArmSmmu4KSuccess);
+            words[j]^=bit;
+        }
+        assert(!auditTables(d,false));
+    }
+    printf("PASS SMMU walks %zu/%zu descriptors, stale permission, PA and XN rejected\n",
+           d.bank[0].audit.lower.descriptor_reads,d.bank[1].audit.lower.descriptor_reads);
     rscTests(d.request);
     zapTests(d);
     irqTests();
     assert(start(d, {}) == Failure::NoOwner && !writes && !d.retain);
     puts("PASS Huawei GMU/SQE/ZAP pinned, MDT span 4096, 6708 metadata bytes, 21/4111 leaves, 12 SIDs, 9/3 "
          "HFI levels");
-    for (unsigned i = 1; i <= 18; i++) {
+    for (unsigned i = 1; i <= 20; i++) {
         initialize();
         mode = i;
         Device boot{};
@@ -313,7 +335,7 @@ int main(int argc, char **argv) {
             assert(result == Failure::Clock && !writes);
         if (i == 17 || i == 18)
             assert(result == Failure::Ownership && boot.detail == -104 && doorbells == (i==17 ? 0u : 4u));
-        if (i == 4 || (i >= 14 && i <= 16))
+        if (i == 4 || (i >= 14 && i <= 16) || i >= 19)
             assert(result == Failure::Smmu && !boot.bank[0].program.writes && !boot.bank[1].program.writes);
         if (i == 5)
             assert(result == Failure::Hfi && boot.start.load.phase == 2 && !doorbells);

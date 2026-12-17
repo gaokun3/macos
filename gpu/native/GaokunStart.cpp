@@ -150,6 +150,8 @@ int activate(Device &d) {
     for (auto *s : spans)
         if (health(d) || d.owner.publish(d.owner.cookie, s))
             return -12;
+    // Publication must not have changed descriptors or introduced aliases.
+    if (int rc = auditTables(d, false)) return rc;
     for (unsigned n = 0; n < 2; n++) {
         auto &b = d.bank[n];
         if (health(d))
@@ -159,6 +161,8 @@ int activate(Device &d) {
         b.ctx.id0 = b.program.id0;
         b.ctx.id2 = b.program.id2;
     }
+    // Both banks are programmed but no bus master is routed yet.
+    if (int rc = auditTables(d, true)) return rc;
     for (unsigned n = 0; n < 2; n++) {
         auto &b = d.bank[n];
         if (health(d))

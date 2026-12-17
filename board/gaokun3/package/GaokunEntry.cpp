@@ -124,6 +124,12 @@ struct Resident {
         if (dma && status == Failure::None) {
             __asm__ volatile("dsb sy" ::: "memory");
             if (!validate(input, 2) || !verifyDma(input)) return Failure::InvalidMemory;
+            if (auditTables(device, false)) return Failure::Table;
+            const auto &graphics=device.bank[0].audit.lower;
+            const auto &gmuTable=device.bank[1].audit.lower;
+            IOLog("GaokunA690: private descriptors=%lu/%lu leaves=%lu/%lu\n",
+                  (unsigned long)graphics.descriptor_reads,(unsigned long)gmuTable.descriptor_reads,
+                  (unsigned long)graphics.leaf_pages,(unsigned long)gmuTable.leaf_pages);
         }
         return status;
     }

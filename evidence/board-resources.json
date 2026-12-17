@@ -1,10 +1,10 @@
 {
-  "scope": "Isolated XNU resource and DMA check. No physical owner. No MMIO, no PAS or actual GPU access.",
+  "scope": "Seven virtual CPUs. The guest walks the two private table pools. No physical device, stream activation, WindowServer or rendering tested in this VM.",
   "kernel": {
     "darwin": "25.5.0",
     "xnu": "12377.121.6",
     "build": "26C5035r",
-    "sha256": "85ef2db0021fa52b304c2ed8fc78f13303c2af32f13f776f57114e960ff29faf",
+    "sha256": "500b58ea6ae96b1f120525d699503f497f0b1696a2d007c88b376fd932b08912",
     "bytes": 142819328,
     "page_bytes": 16384,
     "closure_count": 88,
@@ -14,16 +14,16 @@
     "runtime_qualified": false,
     "prelink_loadable": false,
     "symbols": {
-      "_gaokun_platform_probe": "fffffff00c2267d8",
-      "_gaokun_check_timers": "fffffff00c2284a4",
+      "_gaokun_platform_probe": "fffffff00c22680c",
+      "_gaokun_check_timers": "fffffff00c2284d8",
       "_gaokun_timer_fired": "fffffff00c9932ac",
-      "_A690GmuColdStart": "fffffff00c2301ac",
-      "_A690GmuPowerGx": "fffffff00c230590",
+      "_A690GmuColdStart": "fffffff00c2310ac",
+      "_A690GmuPowerGx": "fffffff00c231490",
       "_unixnu_kernel_stack_shift": "fffffff007dd0808",
       "_native_legacy_display_late_probe": "fffffff00c2178a4",
-      "__ZN6gaokun7prepareERNS_6DeviceERKNS_6InputsE": "fffffff00c230af0",
-      "__ZN6gaokun8startKitERNS_6DeviceERNS_8PlatformE": "fffffff00c23567c",
-      "__ZN16NativeAdrenoRing11submitWordsEPKjmjbbPj": "fffffff00c238364"
+      "__ZN6gaokun7prepareERNS_6DeviceERKNS_6InputsE": "fffffff00c231e00",
+      "__ZN6gaokun8startKitERNS_6DeviceERNS_8PlatformE": "fffffff00c236934",
+      "__ZN16NativeAdrenoRing11submitWordsEPKjmjbbPj": "fffffff00c23961c"
     },
     "board_adt": {
       "nodes": 19,
@@ -41,23 +41,24 @@
     },
     "irq_vm": false,
     "gpu_functions": {
-      "attachBoard": "fffffff00c227568",
-      "syncOwned": "fffffff00c2271d0",
-      "armEvents": "fffffff00c234cb0",
+      "auditTables": "fffffff00c2319f0",
+      "attachBoard": "fffffff00c22759c",
+      "syncOwned": "fffffff00c227204",
+      "armEvents": "fffffff00c235f68",
       "attachResident": "fffffff00c226248",
-      "startHardware": "fffffff00c23b904",
-      "startKit": "fffffff00c23567c",
-      "voteRsc": "fffffff00c233fe0",
-      "configureGx": "fffffff00c23ade0",
-      "authenticate": "fffffff00c235268",
-      "startCp": "fffffff00c239c4c"
+      "startHardware": "fffffff00c23cbbc",
+      "startKit": "fffffff00c236934",
+      "voteRsc": "fffffff00c235298",
+      "configureGx": "fffffff00c23c098",
+      "authenticate": "fffffff00c236520",
+      "startCp": "fffffff00c23af04"
     },
     "preserved_kernel": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
     "scope": "Local XNU prelink only. No hardware lease, no activation, no install."
   },
-  "hvf": {
-    "sample_seconds": 35,
-    "sha256": "85ef2db0021fa52b304c2ed8fc78f13303c2af32f13f776f57114e960ff29faf",
+  "control": {
+    "sample_seconds": 29,
+    "sha256": "500b58ea6ae96b1f120525d699503f497f0b1696a2d007c88b376fd932b08912",
     "processor_avail_count": 7,
     "timer_test": {
       "armed": 127,
@@ -65,17 +66,34 @@
       "wrong": 0
     },
     "root_wait": true,
-    "dma_sync": true,
+    "panic_bytes": 0,
+    "lines": [
+      "[    5.721754]: GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0"
+    ]
+  },
+  "dma": {
+    "sample_seconds": 35,
+    "sha256": "500b58ea6ae96b1f120525d699503f497f0b1696a2d007c88b376fd932b08912",
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "root_wait": true,
+    "panic_bytes": 0,
     "owner_refused": true,
     "pinned_or_submitted": false,
-    "panic_bytes": 0
-  },
-  "lines": [
-    "[    5.730702]: GaokunA690: dma pass=1 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
-    "[    5.731190]: GaokunA690: dma pass=2 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
-    "[    5.731194]: GaokunA690: DMA sync allowed=11 refused=9",
-    "[    5.731197]: GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
-    "[    5.731198]: GaokunA690: resident status=6 step=2 detail=0 submitted=0 completed=0 pinned=0",
-    "[    5.731752]: GaokunA690: absent owner refused=1 retained=0"
-  ]
+    "table_walk": true,
+    "dma_sync": true,
+    "lines": [
+      "[    5.805036]: GaokunA690: dma pass=1 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+      "[    5.805525]: GaokunA690: dma pass=2 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+      "[    5.805528]: GaokunA690: DMA sync allowed=11 refused=9",
+      "[    5.805552]: GaokunA690: private descriptors=1536/6656 leaves=21/4111",
+      "[    5.805553]: GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+      "[    5.805555]: GaokunA690: resident status=6 step=2 detail=0 submitted=0 completed=0 pinned=0",
+      "[    5.806101]: GaokunA690: absent owner refused=1 retained=0"
+    ]
+  }
 }
