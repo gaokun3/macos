@@ -172,7 +172,11 @@ int syncOwned(const Inputs &in,const Span &s,bool cpu) {
     __asm__ volatile("dsb sy" ::: "memory");
     return 0;
 }
-Failure attachBoard(const BoardGrant &g) {
+Failure attachBoard(const BoardGrant &g, bool &pinned) {
+    pinned=false;
+    // A missing contract cannot consume the one-shot hardware startup.
+    if (!g.provider || !g.client || !g.pas || !g.health || !g.quiescent ||
+        !g.rails.exclusive || !g.rails.known || g.rails.tcs>1) return Failure::NoOwner;
     if (__atomic_exchange_n(&attempt,1u,__ATOMIC_ACQ_REL)) return Failure::State;
     Board *b=new Board;
     if (!b) return Failure::InvalidMemory;
@@ -181,7 +185,8 @@ Failure attachBoard(const BoardGrant &g) {
     const auto result=attachResident(b->p);
     // ArmCpu retains IRQ contexts until shutdown. Never unmap after the
     // first claim attempt, including partial errors.
-    if (b->p.device) __atomic_store_n(&active,b,__ATOMIC_RELEASE);
+    pinned=b->p.device != nullptr;
+    if (pinned) __atomic_store_n(&active,b,__ATOMIC_RELEASE);
     else delete b;
     return result;
 }

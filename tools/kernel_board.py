@@ -141,7 +141,9 @@ def entry(tree):
         import storage
 
         extras = storage.build(tree, out, kernel_cpp)
+    provider_vm = os.environ.get("GK3_PROVIDER_VM") == "1"
     irq_vm = os.environ.get("GK3_IRQ_VM") == "1"
+    require(not provider_vm or (not irq_vm and not extras), "provider test needs a standalone kernel")
     if irq_vm:
         require(not extras, "IRQ experiment must not include VM storage")
         extra = out / "GaokunIrqVm.o"
@@ -159,6 +161,7 @@ def entry(tree):
             "-mgeneral-regs-only",
             f"-DGK3_STORAGE_VM={int(bool(extras) and not irq_vm)}",
             f"-DGK3_IRQ_VM={int(irq_vm)}",
+            f"-DGK3_PROVIDER_VM={int(provider_vm)}",
             "-DGK3_CPU_METAL=" + str(int(os.environ.get("GK3_CPU_METAL") == "1")),
             "-DGK3_CLOCK_VM=" + str(int(os.environ.get("GK3_CLOCK_VM") == "1")),
         ],
@@ -171,6 +174,10 @@ def entry(tree):
         ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out)]
         + ["-mgeneral-regs-only", "-Wframe-larger-than=4096"],
     )
+    provider = out / "GaokunProvider.o"
+    kernel_cpp(tree, Z / "package/GaokunProvider.cpp", provider,
+        ["-I" + str(p) for p in (a690.GPU,a690.KIT,a690.MMU,a690.QCOM,out)]
+        + ["-mgeneral-regs-only","-Wframe-larger-than=4096", f"-DGK3_PROVIDER_VM={int(provider_vm)}"])
     links = out / "GaokunLinks.o"
     kernel_cpp(
         tree,
@@ -192,6 +199,7 @@ def entry(tree):
         out / "libGaokunEntry.a",
         obj,
         resources,
+        provider,
         links,
         timers,
         *extras,

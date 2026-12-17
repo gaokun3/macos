@@ -195,6 +195,9 @@ void worker(void *, wait_result_t) {
     if (PE_parse_boot_argn("gaokun-timer-check", &check, sizeof(check)) && check == 1)
         gaokun_check_timers();
     inspect();
+#if GK3_PROVIDER_VM
+    gaokun::exerciseProvider();
+#endif
 #if GK3_IRQ_VM
     unsigned irqTest = 0;
     if (PE_parse_boot_argn("gaokun-irq-vm", &irqTest, sizeof(irqTest)) && irqTest == 1)

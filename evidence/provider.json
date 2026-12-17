@@ -1,0 +1,20 @@
+{
+  "scope": "HVF, actual IOService open and close, descriptor metadata only. Absent board authority, no device mapping or physical commands.",
+  "build": "8fe41ff1bb0551686e7d3a4a6ca3fdcde754fa89f3d9999f3ea947bbea3cc91f",
+  "baseline": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+  "sample": {
+    "gpu_provider": [
+      "provider resources=10 exclusive=1 bad=3 nolease=1 released=5"
+    ],
+    "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+    "panic_bytes": 0,
+    "processor_avail_count": 7,
+    "sample_seconds": 25,
+    "root_wait": true,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    }
+  }
+}

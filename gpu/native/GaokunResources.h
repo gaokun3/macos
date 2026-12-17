@@ -22,9 +22,7 @@ inline constexpr WindowInfo zapRegion{0x8bf00000,0x2000,0x1000};
 // Provider must keep the memory, interrupt, translation and vote leases
 // exclusive, and SCM bandwidth live, through shutdown or a hardware reset.
 // Never synthesize these fields from a previous Linux boot.
-struct BoardGrant {
-    IOService *provider, *client;
-    IOMemoryDescriptor *regions[8], *db, *zap;
+struct BoardAuthority {
     unsigned slots[12], asids[2];
     RscLease rails;
     decltype(Zap::pas) pas;
@@ -34,6 +32,15 @@ struct BoardGrant {
     int (*quiescent)(IOService *);
 };
 
-Failure attachBoard(const BoardGrant &);
+struct BoardGrant : BoardAuthority {
+    IOService *provider, *client;
+    IOMemoryDescriptor *regions[8], *db, *zap;
+};
+
+Failure startProvider(IOService &, const BoardAuthority &);
+Failure attachBoard(const BoardGrant &, bool &pinned);
+#if GK3_PROVIDER_VM
+void exerciseProvider();
+#endif
 int syncOwned(const Inputs &, const Span &, bool cpu);
 } // namespace gaokun

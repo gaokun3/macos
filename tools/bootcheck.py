@@ -1056,6 +1056,8 @@ def main():
         (l.split("GaokunA690: ", 1)[1] for l in txt.splitlines() if "GaokunA690: offline" in l),
         None,
     )
+    if a.gpu_build and report.get("provider_vm"):
+        result["gpu_provider"] = re.findall(r"GaokunA690: (provider [^\r\n]+)", txt)
     if a.gpu_dma:
         if "syncOwned" in report["gpu_functions"]:
             if "auditTables" in report["gpu_functions"]:
@@ -1094,6 +1096,10 @@ def main():
         "unexpected CPU affinity or scheduler count",
     )
     require(result["software_aes"] and result["armcpu_gic_ready"] == 1, "platform services missing")
+    if a.gpu_build and report.get("provider_vm"):
+        require(result["gpu_provider"] == [
+            "provider resources=10 exclusive=1 bad=3 nolease=1 released=5"
+        ], "incomplete provider ownership check")
     if a.gpu_dma:
         if "syncOwned" in report["gpu_functions"]:
             require(result["dma_sync"], "DMA transfer range or direction checks failed")

@@ -14,7 +14,7 @@ PM4 = X / "kits/AdrenoPM4"
 BIN = X / "gk-msm-scratch"
 
 
-def kernel(irq_vm=False):
+def kernel(irq_vm=False, provider_vm=False):
     """Link a private GPU experiment, then restore the previously validated kernel."""
     import json
 
@@ -23,6 +23,8 @@ def kernel(irq_vm=False):
 
     if any(k.startswith("GK3_") and v == "1" for k, v in os.environ.items()):
         raise SystemExit("Use a base build without VM overrides")
+    if provider_vm:
+        os.environ["GK3_PROVIDER_VM"] = "1"
     if irq_vm:
         os.environ["GK3_IRQ_VM"] = "1"
     reference = rebuild.inspect_kernel()["sha256"]
@@ -46,6 +48,7 @@ def kernel(irq_vm=False):
         )
         funcs = [
             "auditTables",
+            "startProvider",
             "attachBoard",
             "syncOwned",
             "armEvents",
@@ -57,6 +60,8 @@ def kernel(irq_vm=False):
             "authenticate",
             "startCp",
         ]
+        data["provider_vm"] = "gaokun::exerciseProvider(" in table
+        require(data["provider_vm"] == provider_vm, "unexpected provider test code")
         data["irq_vm"] = "gaokun_irq_sample" in table
         require(data["irq_vm"] == irq_vm, "unexpected VM test code")
         data["gpu_functions"] = {}
@@ -198,13 +203,13 @@ echo 'p12 boot unchanged, p5 unmounted'
 if __name__ == "__main__":
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["build", "run", "xnu", "kernel", "irq-kernel"])
+    p.add_argument("action", choices=["build", "run", "xnu", "kernel", "irq-kernel", "provider-kernel"])
     p.add_argument("ip", nargs="?")
     a = p.parse_args()
     if (a.action == "run") != bool(a.ip):
         p.error("use build, xnu, kernel or run IP")
-    if a.action in ("kernel", "irq-kernel"):
-        kernel(irq_vm=a.action == "irq-kernel")
+    if a.action in ("kernel", "irq-kernel", "provider-kernel"):
+        kernel(irq_vm=a.action == "irq-kernel", provider_vm=a.action == "provider-kernel")
     elif a.action == "xnu":
         xnu()
     else:
