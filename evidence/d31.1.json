@@ -1,0 +1,57 @@
+{
+  "previous_boot": {
+    "version": "D31",
+    "journal_sha256": "670199040f082ed8444ce7a79557bcedaeecb834e723d0e1eeae62e09e40f32c",
+    "first_record": 2485,
+    "last_record": 2492,
+    "missing_records": 0,
+    "invalid_slots": [],
+    "log_open_ms": 18896,
+    "panic_ms": 18970,
+    "elapsed_since_log_open_ms": 74,
+    "panic": "PANIC caller 0xfffffff00bec06c4 offline owner SystemOS mount failed: 80 @kern_exec.c:9956",
+    "observed": [
+      "GaokunGOP: native panel 2560x1600",
+      "D31: pinned root payloads verified, 133248 chunks",
+      "[GAOKUN-NVME] registered model=\"PCIe-8 SSD 512GB\" pa=0x3de00000 blocks=1000215216(512B) parts=12 rw=1(p9:777119744+67108864)",
+      "dev_init:296: disk0s7 device accelerated crypto: 0 (compiled @ Oct 30 2026 01:13:02)",
+      "BSD root: disk2s1, major 1, minor 16",
+      "hfs_mountroot failed: 13",
+      "apfs_vfsop_mountroot:3156: apfs: mountroot called!"
+    ],
+    "systemos_checkpoint_in_recorded_console": false,
+    "failed_validation_stage": null,
+    "hypothesis": "SystemOS media publication lagged behind OS. The D31 panic did not identify the failing authorization stage.",
+    "p7_rechecked_from_p12_bytes": 2917138432,
+    "p7_sha256": "14330ed990fe7022114b10718f4defe3049d49b6e5d52fd3ac71a487541cd1f3"
+  },
+  "current": {
+    "version": "D31.1",
+    "boot_tested": false,
+    "default": "macos-27-nvme",
+    "second": "macos-27-d31",
+    "changed": [
+      "EFI/UniXNU/Payloads/kernel-d31.macho",
+      "EFI/UniXNU/Payloads/kernel-d31.macho.adt",
+      "EFI/UniXNU/unixnu.toml"
+    ],
+    "installed_readback": {
+      "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
+      "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
+      "EFI/UniXNU/unixnu.toml": "74fbec15bee8a23e7b8d3e463fcfa56273b6b9c6770c8849cac66956fe8a653d",
+      "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
+      "EFI/UniXNU/Payloads/kernel-test.macho": "16dc1ca6bd1e45d64105d6519b7c3a5ceec273428ff756561f16270f11228d13",
+      "EFI/UniXNU/Payloads/kernel-test.macho.adt": "5677ae357dcf500e0295ff10a34d2079af0013b6744e0615aed92f2001dbc4c7",
+      "EFI/UniXNU/Payloads/kernel-test.macho.gpuaddon": "98b0b384ba7de5998a2353229e6693585acb5d720249c52a12d81eee02994369",
+      "EFI/UniXNU/Payloads/kernel-test.macho.trustcache": "802515121d27ab8811a0b6eb1d0ba11886dcdaf60f305ad09f82c2dccc8b54d1",
+      "EFI/UniXNU/Payloads/kernel-d31.macho": "66b3ffda2e8ebd21e77e45d62a6e2fb871ae0f737f0894f108581633d8a7fba1",
+      "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "d8ae5f7936f7a1b0bbbcd9045bfc92c175719f292d35dd2d78a8eb92d66f15cf",
+      "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "802515121d27ab8811a0b6eb1d0ba11886dcdaf60f305ad09f82c2dccc8b54d1",
+      "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+      "EFI/UniXNU/unixnu.pre-D31.bak": "40ad0b8e9764c59257c5967477ed5627ccfc5ba0ba1202c4c7580d8250c52020",
+      "GK3LOG.BIN": "670199040f082ed8444ce7a79557bcedaeecb834e723d0e1eeae62e09e40f32c"
+    },
+    "p5_free_bytes": 13619200,
+    "expected_minimum_boot": 2486
+  }
+}

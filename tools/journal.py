@@ -58,8 +58,8 @@ def decode(path, after=0, d31=False):
             boot: rows
             for boot, rows in boots.items()
             if any(
-                (kind == 1 and body.startswith(b"Gaokun3 D31 "))
-                or (kind == 5 and body.startswith(b"D31 root="))
+                (kind == 1 and body.startswith((b"Gaokun3 D31 ", b"Gaokun3 D31.1 ")))
+                or (kind == 5 and body.startswith((b"D31 root=", b"D31.1 root=")))
                 for _, _, _, kind, body in rows
             )
         }
@@ -121,7 +121,23 @@ def decode(path, after=0, d31=False):
         if begin is not None:
             continuous = max(continuous, sample[0] - begin)
         previous = sample
+    mount_failure = next(
+        (
+            line
+            for _, _, kind, text in critical
+            if kind == 3
+            for line in text.splitlines()
+            if line.startswith("GK3Mount ")
+        ),
+        None,
+    )
     summary = {
+        "panic_mount_state": mount_failure,
+        "root_device_seen": b"Got boot device =" in console,
+        "apfs_systemos_checkpoint_seen": b"disk0s7 stable checkpoint" in console,
+        "boot_media_events": re.findall(
+            r"GK3Media: p[789] state=\d+ wait_us=\d+", console.decode(errors="replace")
+        ),
         "latest_boot": latest,
         "same_desktop_pids_observed_ms": continuous if session else None,
         "last_swap_accepted": frames[-1][1] if frames else None,

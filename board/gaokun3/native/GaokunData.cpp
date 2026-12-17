@@ -11,6 +11,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 
+extern "C" int gaokun_wait_boot_media(const char *,unsigned);
 extern "C" bool gaokun_data_provider(IOService *);
 extern "C" int native_ram_block_volume_seed(const char *,dev_t *,char *,size_t,uint64_t *,uint64_t *,uint8_t *);
 extern "C" int native_ram_block_volume_seed(const char *uuid,dev_t *device,char *path,size_t capacity,
@@ -21,6 +22,7 @@ extern "C" int native_ram_block_volume_seed(const char *uuid,dev_t *device,char 
     *base=*length=0;
     path[0]=0;
     bzero(digest,32);
+    if (gaokun_wait_boot_media(uuid,9)) return 0;
     auto *matching=IOService::serviceMatching("IOMedia");
     if (!matching) return 0;
     auto *it=IOService::getMatchingServices(matching);

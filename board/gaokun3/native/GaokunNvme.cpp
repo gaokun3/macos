@@ -211,7 +211,7 @@ const char *startLog(GaokunNvme::Queue<Bus> &q) {
     journal = {next, next, q.r.dma[15], q.r.nsid, 0, q.pages + 13 * 1024,
                q.pages + 14 * 1024, reinterpret_cast<Log::Record *>(q.pages + 15 * 1024)};
     LogIO io{LogIO::ms() + 500};
-    constexpr char title[] = "Gaokun3 D31 macOS 27.3 26C5035r";
+    constexpr char title[] = "Gaokun3 D31.1 macOS 27.3 26C5035r";
     memcpy(journal.out->text, title, sizeof title - 1);
     if (!journal.commit(io, Log::Start, sizeof title - 1)) {
         setLogState("start-error");
@@ -234,6 +234,7 @@ extern "C" void gaokun_log_putc(char c) {
     consoleStream.put(c);
 }
 
+extern "C" void gaokun_mount_summary(char *,size_t);
 extern "C" void gaokun_preempt_summary(char *,size_t);
 extern "C" void gaokun_log_tick(char (*rows)[96], unsigned count) {
     const uint64_t now = LogIO::ms();
@@ -273,7 +274,9 @@ extern "C" void gaokun_log_panic(const char *format, va_list *args, unsigned lon
     const size_t used=strnlen(text, sizeof(text));
     if (used+1 < sizeof(text)) {
         text[used]='\n';
-        gaokun_preempt_summary(text+used+1,sizeof(text)-used-1);
+        gaokun_mount_summary(text+used+1,sizeof(text)-used-1);
+        const size_t pos=strnlen(text, sizeof(text));
+        if (pos<sizeof(text)) gaokun_preempt_summary(text+pos,sizeof(text)-pos);
     }
     // Commit the first reason before draining the console. A later exception
     // cannot overwrite it or submit another command on a busy queue.

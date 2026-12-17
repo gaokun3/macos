@@ -23,7 +23,7 @@ from probe import GUARD, ssh
 REMOTE = r"""
 import hashlib,json,os,shutil,stat,struct,subprocess as sp,sys,tempfile
 from pathlib import Path
-mode,stage,old,new,menu,backup,extra,log,mark=json.loads(sys.argv[1])
+mode,stage,old,new,menu,backup,extra,log,mark,prior=json.loads(sys.argv[1])
 device="/dev/nvme0n1p5"
 def check(v,label):
     if not v:
@@ -65,10 +65,10 @@ def layout():
 def verify_files(root,values):
     for name,value in values.items():
         check(digest(root/name)==value,'digest '+name)
-def verify(root,installed):
+def verify(root,installed,expected=None):
     values=dict(old)
     if installed:
-        values.update(new)
+        values.update(new if expected is None else expected)
         values[backup]=old[menu]
     else:
         for name in [backup,*targets]:
@@ -130,23 +130,93 @@ def write(root):
         raise
     finally:
         for f in files.values(): f.close()
+# p5 cannot stage a second 136 MiB kernel. Retain checked copies in
+# private tmpfs, expose only D30 while overwriting equal-sized D31 files.
+def update(root,shadow):
+    check(prior and set(prior)==set(new),'missing rollback manifest')
+    check(read('findmnt','-T',str(shadow),'-no','FSTYPE')=='tmpfs','backup not in memory')
+    changed=[n for n in targets if prior[n]!=new[n]]
+    check(changed==[targets[0],targets[0]+'.adt'],'unexpected file changes')
+    stagepath=Path(stage)
+    owner=int(os.environ.get('SUDO_UID','-1'))
+    info=stagepath.lstat()
+    check(stat.S_ISDIR(info.st_mode) and info.st_uid==owner and not info.st_mode & 0o077,'stage owner')
+    check(shutil.disk_usage(shadow).free>3*sum((root/n).stat().st_size for n in changed),'tmpfs full')
+    previous={}
+    pending={}
+    for i,name in enumerate(new):
+        if name not in changed and name!=menu: continue
+        previous[name]=shadow/('old'+str(i))
+        pending[name]=shadow/('new'+str(i))
+        shutil.copyfile(root/name,previous[name])
+        check(digest(previous[name])==prior[name],'rollback copy '+name)
+        fd=os.open(stagepath/str(i),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as src, pending[name].open('xb') as dest:
+            info=os.fstat(src.fileno())
+            check(stat.S_ISREG(info.st_mode) and info.st_uid==owner,'invalid transfer')
+            if name!=menu:
+                check(info.st_size==previous[name].stat().st_size,'size change '+name)
+            else:
+                check(0<info.st_size<8192,'menu size')
+            shutil.copyfileobj(src,dest,1<<20)
+        check(digest(pending[name])==new[name],'transfer '+name)
+    temp=root/(menu+'.staged')
+    check(not temp.exists(),'incomplete earlier update')
+    def select(src,h):
+        try:
+            with temp.open('xb') as f:
+                f.write(src.read_bytes())
+                f.flush()
+                os.fsync(f.fileno())
+            check(digest(temp)==h,'staged menu')
+            os.replace(temp,root/menu)
+            os.sync()
+            check(digest(root/menu)==h,'active menu')
+        finally:
+            temp.unlink(missing_ok=True)
+    def copy(name,src,h):
+        with src.open('rb') as source, (root/name).open('r+b') as out:
+            check(os.fstat(out.fileno()).st_size==src.stat().st_size,'payload size')
+            shutil.copyfileobj(source,out,1<<20)
+            out.flush()
+            os.fsync(out.fileno())
+        check(digest(root/name)==h,'readback '+name)
+    select(root/backup,old[menu])
+    print('Verified D31 backup. D30 active alone during payload write.',flush=True)
+    try:
+        for n in changed:
+            copy(n,pending[n],new[n])
+        verify_files(root,{n:new[n] for n in targets})
+        select(pending[menu],new[menu])
+        verify(root,True)
+    except BaseException:
+        select(root/backup,old[menu])
+        for n in changed:
+            copy(n,previous[n],prior[n])
+        select(previous[menu],prior[menu])
+        verify(root,True,prior)
+        raise
 targets=[n for n in new if n!=menu]
-check(mode in ['install','preflight','verify'],'mode')
+check(mode in ['install','preflight','verify','update'],'mode')
 layout()
-with tempfile.TemporaryDirectory(dir='/tmp') as td:
+with tempfile.TemporaryDirectory(dir='/tmp') as td, tempfile.TemporaryDirectory(dir='/tmp') as shadow:
     root=Path(td)
-    def visit(rw,installed):
+    def visit(rw,installed,expected=None):
         opts=('rw' if rw else 'ro')+',nosuid,nodev,noexec,umask=0077'
         sp.run(['mount','-t','vfat','-o',opts,device,td],check=True)
         try:
             check(read('findmnt','-no','SOURCE','-M',td)==device,'bad mount')
-            verify(root,installed)
-            if rw: write(root)
+            verify(root,installed,expected)
+            if rw:
+                if mode=='update':
+                    update(root,Path(shadow))
+                else:
+                    write(root)
         finally:
             sp.run(['umount',td],check=True)
-    visit(False,mode=='verify')
-    if mode=='install':
-        visit(True,False)
+    visit(False,mode in ('verify','update'),prior)
+    if mode in ('install','update'):
+        visit(True,mode=='update',prior)
         layout()
         visit(False,True)
 layout()
@@ -200,7 +270,7 @@ def main():
     parser.add_argument("ip")
     parser.add_argument(
         "mode",
-        choices=("preflight", "install", "verify", "logs"),
+        choices=("preflight", "install", "verify", "logs", "update"),
         default="preflight",
         nargs="?",
     )
@@ -211,8 +281,24 @@ def main():
         check=True,
         timeout=18,
     )
+    prior = None
+    if args.mode == "update":
+        _, prior = package(installed=True)
     if args.mode != "logs":
         dest, manifest = package(installed=args.mode == "verify")
+    if prior:
+        require(prior[D31] != manifest[D31], "kernel already installed")
+        require(
+            [n for n in TARGETS if manifest[n] != prior[n]]
+            == [D31, D31 + ".adt", MENU],
+            "requires an equal-layout D31 update",
+        )
+        require(
+            (dest / MENU)
+            .read_bytes()
+            .startswith((R / "board/D30-Screen.toml").read_bytes()),
+            "D30 changed",
+        )
     password = (getpass.getpass("Ubuntu sudo: ") + "\n").encode()
     journal = pull(ip, password)
     if args.mode == "logs":
@@ -224,14 +310,16 @@ def main():
                 str(journal),
                 "--d31",
                 "--after",
-                "2280",
+                (OUT / "journal-before").read_text().strip()
+                if (OUT / "journal-before").is_file()
+                else "2280",
             ],
             check=True,
         )
         return
     stage = ""
     try:
-        if args.mode == "install":
+        if args.mode in ("install", "update"):
             cmd = (
                 GUARD
                 + """test "$(findmnt -T /tmp -no FSTYPE)" = tmpfs
@@ -245,6 +333,8 @@ mktemp -d /tmp/gaokun.XXXXXXXXXXXX"""
             )
             stage = name
             for i, path in enumerate(TARGETS):
+                if prior and manifest[path] == prior[path]:
+                    continue
                 with (dest / path).open("rb") as source:
                     sp.run(
                         ssh(ip) + [GUARD + f"umask 077; set -C; cat > {stage}/{i}"],
@@ -263,13 +353,17 @@ mktemp -d /tmp/gaokun.XXXXXXXXXXXX"""
                 D31 + ".gpuaddon",
                 digest(journal),
                 MARK.hex(),
+                prior,
             ]
         )
         privileged(ip, ["/usr/bin/python3", "-I", "-c", REMOTE], password, setup)
-        if args.mode == "install":
+        if args.mode in ("install", "update"):
             tmp = OUT / "installed.new"
             tmp.write_text(manifest[D31] + "\n")
             tmp.replace(OUT / "installed")
+            (OUT / "journal-before").write_text(
+                str(max(records(journal.read_bytes())[0])) + "\n"
+            )
     finally:
         if stage:
             paths = [f"{stage}/{i}" for i in range(len(TARGETS))]

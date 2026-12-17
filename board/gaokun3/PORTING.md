@@ -4,6 +4,16 @@
 
 [部署记录](../../evidence/d31.json) 对应 p5 的 `kernel-d31.macho`。D30 的启动参数、七核 MPIDR、11.5 GiB 内存窗口和原有 EFI 文件均保留。D31 继承 D30 的设备身份，重新生成随机种子，把 ADT 的 `GpuAddon` 槽换成 `RootPolicies`。D31 不安装插件，使用 p9 上已有的 GaokunCpuMetal26。应用级 GPU 用户客户端、触屏、实体键盘和触摸板均不在这次验收范围内。
 
+### D31 的实机故障与 D31.1
+
+[第 2485 号记录](../../evidence/d31.1.json) 共 8 条，CRC 全部有效。日志从计数器 18896 ms 开始，18970 ms 写入 `offline owner SystemOS mount failed: 80`，两者相隔 74 ms。这个数字不代表从按下电源键到崩溃的时间。XNU 在 `load_init_program` 的 SystemOS 挂载入口中止，当时还没有执行 launchd。D30 成功启动时也出现过 `hfs_mountroot failed: 13`，之后由 APFS 接手。
+
+此次记录里 p7 只打印出初始化开始，p6 已选为根设备。p12 只读核对了 p7 系统镜像的全部 2,917,138,432 字节，与固定 SHA-256 匹配。D30 旧实现的 `_native_verified_block_volume_device` 位于 `0xfffffff00c21ef80`，有查询和 IOSleep 循环。D31 改用一次性查询，可能在异步卷发布前返回失败。EAUTH 也可能来自根卷复验、挂载核对或清单发布，旧 panic 字段无法区分。记录中没有后续输出也可能受控制台缓冲影响。
+
+D31.1 的 [挂载入口](patches/xnu/boot-media.patch) 在首次使用 SystemOS、AppOS 和 Data 时，通过 [IOKit 匹配通知](native/GaokunBootMedia.cpp) 按 UUID 与 BSD 名等待 IOMedia。已就绪的卷直接返回，未就绪的卷最多等 15 秒。没有循环休眠，也不改变分页路径。通知只确认就绪，之后仍按原有逻辑核对设备唯一性、NVMe 提供者、卷校验和实际挂载结果。
+
+若再次异常，读取 `critical.json` 中的 `GK3Mount`。p7、p8、p9 的 0 至 5 依次代表未请求、等待、已发布、未匹配、属性异常和内存不足。`cache` 的首项为阶段，次项为返回码。阶段 0 为根卷检查，1 为 SystemOS 发现与绑定，2 为挂载参数，3 为 mount，4 为挂载后检查，6 为根卷复验和清单发布。`mount=-1` 代表尚未取得 mount 返回值。`manifest=-1` 代表还未执行清单发布。D31.1 的真机结果只接受第 2485 号之后的新记录。
+
 ### 81 秒的超时
 
 [原样本](../../evidence/metal.json) 为本地 120 秒观察中的七核来宾。CPU0 上的 audiomxd，PID 339，计数器从 1947267430 到 1947417111，净耗时 6.233 ms，总耗时 6.236 ms，阈值 5 ms。原内核的 `0xfffffff00beb04f4` 调用 `_kqworkloop_bound_thread_park`，`0xfffffff00beb04fc` 调用 `_lck_spin_unlock`。回溯中的 LR 为 `0xfffffff00beb0500`，即 `_kqueue_scan+0x9d8`。对应 `bsd/kern/kern_event.c` 第 8031 行。此处发现超时，单个返回地址不能分配锁等待、调度和工作循环各自的耗时。其他历史超时出现在不同调用栈。

@@ -23,7 +23,8 @@ TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
 
 
-def menu():
+def menu(release="D31.1"):
+    require(release in {"D31", "D31.1"}, "unknown release")
     text = (B / "D30-Screen.toml").read_bytes()
     require(hashlib.sha256(text).hexdigest() == HASH[MENU], "invalid D30 menu")
     old = tomllib.loads(text.decode())
@@ -56,7 +57,7 @@ def menu():
         + f'''
 [[entry]]
 id = "{ENTRY}"
-title = "macOS 27.3 - D31 Native / Log"
+title = "macOS 27.3 - {release} Native / Log"
 type = "xnu"
 path = "Payloads/kernel-d31.macho"
 args = "{" ".join(args)}"
@@ -142,10 +143,21 @@ def abi(folder):
         "gpuPasCall",
     ):
         require(symbol in nm, "no " + symbol)
+    contents = binary.read_bytes()
+    if b"Gaokun3 D31.1 macOS 27.3 26C5035r" in contents:
+        for symbol in ("_gaokun_mount_summary", "_gaokun_wait_boot_media"):
+            require(symbol in nm, "missing boot volume dependency " + symbol)
+        release = "D31.1"
+    else:
+        require(
+            b"Gaokun3 D31 macOS 27.3 26C5035r" in contents,
+            "unrecognized journal version",
+        )
+        release = "D31"
     root = (folder / "System.vroot").read_bytes()
     require(
         struct.unpack_from("<8sQQQ", root) == (b"VROOTB01", 1, 3, len(root))
-        and hashlib.sha256(root).digest() in binary.read_bytes(),
+        and hashlib.sha256(root).digest() in contents,
         "unbound root policy",
     )
     print(
@@ -153,6 +165,7 @@ def abi(folder):
         len(defs),
         "linked storage and graphics imports, root policy and physical symbols",
     )
+    return release
 
 
 def package(*, installed=False):
@@ -160,7 +173,7 @@ def package(*, installed=False):
     name = (OUT / ("installed" if installed else "candidate")).read_text().strip()
     require(re.fullmatch("[a-f0-9]{64}", name), "invalid build ID")
     folder = OUT / name
-    abi(folder)
+    release = abi(folder)
     original = max((R / ".local/backups").glob("D30-Screen-*"))
     for path, h in HASH.items():
         require(digest(original / path) == h, "invalid backup " + path)
@@ -177,7 +190,7 @@ def package(*, installed=False):
                 original / (KERNEL + ".trustcache"), tree / (D31 + ".trustcache")
             )
             (tree / (D31 + ".adt")).write_bytes(adt(original / (KERNEL + ".adt")))
-            (tree / MENU).write_bytes(menu())
+            (tree / MENU).write_bytes(menu(release))
             hashes = {path: digest(tree / path) for path in TARGETS}
             (tree / "sha256.json").write_text(json.dumps(hashes, indent=2) + "\n")
             tree.rename(dest)
@@ -187,7 +200,7 @@ def package(*, installed=False):
         and manifest[D31] == name
         and manifest[D31 + ".trustcache"] == HASH[KERNEL + ".trustcache"]
         and manifest[D31 + ".vroot"] == digest(folder / "System.vroot")
-        and (dest / MENU).read_bytes() == menu(),
+        and (dest / MENU).read_bytes() == menu(release),
         "package drift",
     )
     expected = props(adt(original / (KERNEL + ".adt")))
@@ -195,7 +208,7 @@ def package(*, installed=False):
     for d in (expected, got):
         require(len(d["/device-tree/chosen"].pop("random-seed")) == 256, "random seed")
     require(expected == got, "changed ADT")
-    print("D30 default + D31 selective", dest)
+    print("D30 default +", release, "selective", dest)
     return dest, manifest
 
 

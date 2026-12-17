@@ -3,7 +3,7 @@ HOST ?= 192.168.26.128
 
 # No SSH, installation or reboot in the default build.
 .NOTPARALLEL:
-.PHONY: native package metadata preflight install-d31 verify logs
+.PHONY: native package metadata preflight install-d31 update-d31 verify logs
 native:
 	$(PYTHON) -B tools/device.py
 	$(PYTHON) -B tools/device_package.py
@@ -19,6 +19,9 @@ preflight:
 
 install-d31:
 	$(PYTHON) -B tools/device_install.py "$(HOST)" install
+
+update-d31:
+	$(PYTHON) -B tools/device_install.py "$(HOST)" update
 
 verify:
 	$(PYTHON) -B tools/device_install.py "$(HOST)" verify

@@ -65,7 +65,12 @@ def modules(tree, out, cc):
         compile_obj(root),
         *[
             compile_obj(SOURCE / (name + ".cpp"))
-            for name in ("GaokunData", "GaokunSession", "GaokunIsaEmu")
+            for name in (
+                "GaokunData",
+                "GaokunBootMedia",
+                "GaokunSession",
+                "GaokunIsaEmu",
+            )
         ],
     ]
 
@@ -104,6 +109,7 @@ def configure():
             public,
             "native-isa.patch",
             "native-journal.patch",
+            "boot-media.patch",
             "scanout.patch",
         ):
             f.write(name + "\n")
@@ -155,6 +161,8 @@ def build():
             "gaokun::startHardware(",
             "gaokun::startColdProvider(",
             "gaokun_preempt_sample",
+            "gaokun_wait_boot_media",
+            "gaokun_mount_summary",
             "gaokun_data_provider",
             "gk_image_hashes",
             "gaokun_cpu_metal_probe",

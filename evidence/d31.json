@@ -4,7 +4,7 @@
   "observed": "2026-12-17",
   "default": "macos-27-nvme",
   "test": "macos-27-d31",
-  "boot_tested": false,
+  "boot_tested": true,
   "nvme_journal": {
     "file": "GK3LOG.BIN",
     "first_cluster": 172780,
@@ -68,5 +68,10 @@
       "0xfffffff00beb04f4": "0x940012da -> _kqworkloop_bound_thread_park",
       "0xfffffff00beb04fc": "0x97f3181d -> _lck_spin_unlock"
     }
+  },
+  "result": {
+    "boot": 2485,
+    "panic": "PANIC caller 0xfffffff00bec06c4 offline owner SystemOS mount failed: 80 @kern_exec.c:9956",
+    "follow_up": "d31.1.json"
   }
 }

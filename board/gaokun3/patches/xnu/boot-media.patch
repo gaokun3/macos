@@ -1,0 +1,22 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8202,6 +8202,9 @@
+ 	    native_verified_block_root_authorized(root_device);
+ 	if (!root_authorized) goto done;
+ 	native_owner_cache_stage = 1;
++	extern int gaokun_wait_boot_media(const char *, unsigned);
++	const int media_error = gaokun_wait_boot_media(volume, 7);
++	if (media_error) { error = media_error; goto done; }
+ 	if (!native_verified_block_volume_device(volume, &selected, device_path,
+ 	    sizeof(device_path))) goto done;
+ 	strlcpy(native_owner_cache_device_path, device_path, sizeof(native_owner_cache_device_path));
+@@ -9444,6 +9447,9 @@
+ 	if (!error) error = native_gpu_addon_parents(p, scratch, "/private/var/ngpu/preboot/Cryptexes/App/");
+ 	if (error) goto done;
+ 	native_owner_app_cryptex_stage = 1;
++	extern int gaokun_wait_boot_media(const char *, unsigned);
++	error = gaokun_wait_boot_media(XNU_OWNER_APP_VOLUME_UUID, 8);
++	if (error) goto done;
+ 	if (!native_verified_block_volume_device(XNU_OWNER_APP_VOLUME_UUID, &selected, device_path, sizeof(device_path))) {
+ 		error = ENODEV;
+ 		goto done;
