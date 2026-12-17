@@ -1,0 +1,280 @@
+{
+  "darwin": "25.5.0",
+  "xnu": "12377.121.6",
+  "build": "26C5035r",
+  "sha256": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+  "bytes": 142819328,
+  "page_bytes": 16384,
+  "closure_count": 88,
+  "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+  "missing": 0,
+  "prelink_stubs": 0,
+  "runtime_qualified": false,
+  "prelink_loadable": false,
+  "symbols": {
+    "_gaokun_platform_probe": "fffffff00c226248",
+    "_gaokun_check_timers": "fffffff00c226a10",
+    "_gaokun_timer_fired": "fffffff00c9932ac",
+    "_A690GmuColdStart": "fffffff00c22e718",
+    "_A690GmuPowerGx": "fffffff00c22eafc",
+    "_unixnu_kernel_stack_shift": "fffffff007dd0808",
+    "_native_legacy_display_late_probe": "fffffff00c2178a4",
+    "__ZN6gaokun7prepareERNS_6DeviceERKNS_6InputsE": "fffffff00c22eefc",
+    "__ZN6gaokun8startKitERNS_6DeviceERNS_8PlatformE": "fffffff00c232030",
+    "__ZN16NativeAdrenoRing11submitWordsEPKjmjbbPj": "fffffff00c234aa8"
+  },
+  "board_adt": {
+    "nodes": 19,
+    "cpu_affinity": [
+      "0x0",
+      "0x200",
+      "0x300",
+      "0x400",
+      "0x500",
+      "0x600",
+      "0x700"
+    ],
+    "owned_bytes": 12348030976,
+    "match": "all D30 properties except unique-chip-id and random-seed; not a deployment ADT"
+  },
+  "tests": [
+    {
+      "page_size": 16384,
+      "native_legacy_stage": 10,
+      "armcpu_gic_ready": 1,
+      "armcpu_smp_requested": 1,
+      "armcpu_smp_running": 1,
+      "processor_count": 2,
+      "processor_avail_count": 2,
+      "armcpu_boot_mpidr": 2147483648,
+      "armcpu_core_timer": [
+        303,
+        10,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "armcpu_core_sgi": [
+        32,
+        219,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "armcpu_smp_step": [
+        0,
+        7,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "armcpu_smp_fail": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "armcpu_smp_seen_mpidr": [
+        0,
+        2147483649,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "timer_test": {
+        "armed": 3,
+        "fired": 3,
+        "wrong": 0
+      },
+      "debug_capacity": 524063,
+      "panic_bytes": 0,
+      "sample_seconds": 42,
+      "virtual_base": "0xfffffff007004000",
+      "physical_base": "0x49004000",
+      "boot_el": 1,
+      "accelerator": "hvf",
+      "clock": "host",
+      "framebuffer_text": false,
+      "cpus": 2,
+      "sha256": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+      "root_wait": true,
+      "panic": false,
+      "hand_off": true,
+      "offline": true,
+      "logged_online_ids": [
+        1
+      ],
+      "affinities": [
+        0,
+        1
+      ],
+      "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+      "software_aes": true,
+      "log_sha256": "336224c89c13904b9957050fb52983591ad84052e83534edac255ab1e099be0a",
+      "virtual_adt_sha256": "60b4932f2f3d5ec7932be3c3b4e54c137e03e16d19d671d5148c2512a6413a3e",
+      "loader_sha256": "b8e59c5834f7202b3536a1db292ed70e5f16d83ea79101190b24d0e8862e8664",
+      "lines": [
+        "[    5.590890]: arm_cpu_init(): cpu 1 online",
+        "[    5.594672]: SoftwareAES: IOAESAccelerator registered",
+        "[    5.595557]: GK status: enabledPer file changetime scans: enabledGaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+        "[    5.596811]: Waiting on <dict ID=\"0\"><key>IOProviderClass</key><string ID=\"1\">IOMedia</string><key>IOPropertyMatch</key><dict ID=\"2\"><key>UUID</key><string ID=\"3\">84581E99-85BE-4957-AC53-2947E887B3E4</string></dict></dict>"
+      ]
+    },
+    {
+      "page_size": 16384,
+      "native_legacy_stage": 10,
+      "armcpu_gic_ready": 1,
+      "armcpu_smp_requested": 1,
+      "armcpu_smp_running": 6,
+      "processor_count": 7,
+      "processor_avail_count": 7,
+      "armcpu_boot_mpidr": 2147483648,
+      "armcpu_core_timer": [
+        14,
+        358,
+        1,
+        1,
+        1,
+        1,
+        2,
+        0
+      ],
+      "armcpu_core_sgi": [
+        251,
+        31,
+        42,
+        18,
+        18,
+        9,
+        3,
+        0
+      ],
+      "armcpu_smp_step": [
+        0,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        0
+      ],
+      "armcpu_smp_fail": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "armcpu_smp_seen_mpidr": [
+        0,
+        2147483649,
+        2147483650,
+        2147483651,
+        2147483652,
+        2147483653,
+        2147483654,
+        0
+      ],
+      "timer_test": {
+        "armed": 127,
+        "fired": 127,
+        "wrong": 0
+      },
+      "debug_capacity": 524063,
+      "panic_bytes": 0,
+      "sample_seconds": 50,
+      "virtual_base": "0xfffffff007004000",
+      "physical_base": "0x49004000",
+      "boot_el": 1,
+      "accelerator": "hvf",
+      "clock": "host",
+      "framebuffer_text": false,
+      "cpus": 7,
+      "sha256": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+      "root_wait": true,
+      "panic": false,
+      "hand_off": true,
+      "offline": true,
+      "logged_online_ids": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "affinities": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+      "software_aes": true,
+      "log_sha256": "c434130576f97b165806c9983b34ce56fd7e01fa7aed38ff9fc8640af5f8c7a4",
+      "virtual_adt_sha256": "77ae24e3a3c9c2fea52ccddc9c8d44b3ac6f6bbb285f4a55f49205f8eb00008a",
+      "loader_sha256": "b8e59c5834f7202b3536a1db292ed70e5f16d83ea79101190b24d0e8862e8664",
+      "lines": [
+        "[    5.602991]: arm_cpu_init(): cpu 1 online",
+        "[    5.603056]: arm_cpu_init(): cpu 3 online",
+        "[    5.603061]: arm_cpu_init(): cpu 2 online",
+        "[    5.603131]: arm_cpu_init(): cpu 4 online",
+        "[    5.603300]: arm_cpu_init(): cpu 5 online",
+        "[    5.603301]: arm_cpu_init(): cpu 6 online",
+        "[    5.606776]: SoftwareAES: IOAESAccelerator registered",
+        "[    5.607807]: GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+        "[    5.609231]: Waiting on <dict ID=\"0\"><key>IOProviderClass</key><string ID=\"1\">IOMedia</string><key>IOPropertyMatch</key><dict ID=\"2\"><key>UUID</key><string ID=\"3\">84581E99-85BE-4957-AC53-2947E887B3E4</string></dict></dict>"
+      ]
+    }
+  ],
+  "board_config_sha256": "78370c82a028fbe4e0bb70b7e18a39b0730b8a16355bf128aae6e96a2c34b547",
+  "lock_sha256": "c014d043bc1b83a28aa51f6cd4e8d554d0594325bb0ff79ec5536cb317babba3",
+  "qemu": "QEMU emulator version 11.1.2",
+  "darwinboot_source": "59fcf5d493a579d1a8a81b758a06686ff23f3910",
+  "darwinboot_alignment_patch": "62a8ec8ad10a32a6c5db72893cdbc7bef6b5e7ef44a10936933dbd812ee3ad1f",
+  "scope": "QEMU virt HVF on Apple Silicon at EL1, 2 GiB RAM, synthetic ADT and 1 GiB kernel window. No APFS root, hardware GPU submission or tablet boot. See kernel-controls.json for failed trials including TCG at EL2.",
+  "d30_reference_sha256": "16dc1ca6bd1e45d64105d6519b7c3a5ceec273428ff756561f16270f11228d13",
+  "d30_entry_points_not_in_candidate": [
+    "_gaokun_nvme_probe",
+    "_gaokun_smmu_map_iova32_pages",
+    "_gaokun_log_panic",
+    "_gaokun_isa_emu_sleh",
+    "_gaokun_clock_interface_probe",
+    "_gaokun_cpu_metal_probe",
+    "_gaokun_i2c_touch_probe",
+    "_gaokun_usb_probe",
+    "_gaokun_directory_seed"
+  ],
+  "device_ready": false,
+  "missing_hardware_paths": [
+    "D30 NVMe transport and protection",
+    "APFS root integration",
+    "board ISA emulation and desktop clock service",
+    "touch, panel rotation and cover",
+    "A690 platform owner and hardware scanout",
+    "p5 boot journal"
+  ]
+}

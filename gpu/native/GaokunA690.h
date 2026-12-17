@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#pragma once
+#include "A690Gmu.h"
+#include "ArmSmmu4KStreams.h"
+#include "QcomMdt.h"
+#include "QcomRpmh.h"
+
+// One zero-initialized instance per cold boot. The device, buffers, owner
+// and callbacks must remain pinned until the platform confirms full shutdown.
+namespace gaokun {
+enum class Step : unsigned {
+    Empty,
+    Preparing,
+    Prepared,
+    Claim,
+    Power,
+    Clocks,
+    Translation,
+    Gmu,
+    Gx,
+    GxReady
+};
+enum class Failure : unsigned {
+    None,
+    State,
+    InvalidMemory,
+    Firmware,
+    Board,
+    Table,
+    NoOwner,
+    Rails,
+    Clock,
+    Smmu,
+    Hfi,
+    Graphics,
+    Ownership,
+    Runtime
+};
+enum class Window : unsigned { Gcc, Gpucc, Gmu, Rscc, Pdc };
+struct Span {
+    void *cpu;
+    uint64_t pa;
+    size_t bytes;
+};
+struct Image {
+    const uint8_t *data;
+    size_t bytes;
+};
+struct Inputs {
+    Image gmu, sqe, zap;
+    Span heap, command, pt[2]; // GMU shared, dedicated CP, CB0 and CB1
+};
+struct Lease {
+    unsigned slots[12]; // 8 graphics streams + 4 GMU streams, assigned by the platform
+    unsigned asids[2];
+    ArmSmmu4KIo io;
+    Image cmdDb; // bounded, immutable copy from the platform
+};
+// Minimum per-client request only. Never overwrite shared votes with it.
+// BCM y is a peak requirement for MC0/SH0 and a bit mask for ACV.
+struct BcmDemand {
+    uint32_t address, peak;
+};
+struct Grant {
+    uint32_t gfx, cx, mx, peakKbps, mc0, sh0, acv;
+};
+struct Power {
+    uint32_t gfx_index, cx_index, mx_index, peak_kbps;
+    uint64_t gpu_hz, gmu_hz;
+    BcmDemand bcm[3];
+};
+struct Owner {
+    void *cookie;
+    // The provider must verify physical ownership, device identity, quiescence,
+    // non-cacheable DMA mappings, coherency, global lock and fault handlers.
+    int (*claim)(void *, const Inputs *, Lease *);
+    int (*healthy)(void *);
+    // Aggregate the requests with existing SoC votes and wait for actual ACKs.
+    int (*power)(void *, const Power *, Grant *);
+    int (*publish)(void *, const Span *);
+    int (*read32)(void *, Window, size_t, uint32_t *);
+    int (*write32)(void *, Window, size_t, uint32_t);
+    int (*barrier)(void *);
+    int (*nowUs)(void *, uint64_t *);
+    int (*waitUs)(void *, unsigned);
+};
+struct Bank {
+    ArmSmmu4KConfig cfg;
+    ArmSmmu4KResult tables;
+    ArmSmmu4KContextConfig ctx;
+    ArmSmmu4KProgramResult program;
+    ArmSmmu4KStream routes[8];
+    ArmSmmu4KStreamState state;
+    ArmSmmu4KStreamResult report;
+    unsigned count;
+};
+struct Device {
+    Inputs in;
+    Bank bank[2];
+    Lease lease;
+    Owner owner;
+    Power request;
+    Grant grant;
+    AdrenoHfiStartupConfig hfi;
+    A690GmuConfig conf;
+    A690GmuDevice gmu;
+    A690GmuStartupResult start;
+    A690GmuGxResult gx;
+    QcomMdtImage zap;
+    uint8_t metadata[8192];
+    uint64_t metadataBytes;
+    unsigned segments;
+    unsigned claimed, poisoned, retain;
+    Step step;
+    Failure error;
+    int detail;
+};
+constexpr size_t heapBytes = 0x1010000, commandBytes = 0x20000, tableBytes = 0x10000;
+constexpr uint64_t ringVa = 0x104000000ULL, fenceVa = ringVa + 0x8000, sqeVa = ringVa + 0x14000;
+Failure prepare(Device &, const Inputs &);
+Failure start(Device &, const Owner &);
+bool verifyCmdDb(const uint8_t *, size_t);
+} // namespace gaokun

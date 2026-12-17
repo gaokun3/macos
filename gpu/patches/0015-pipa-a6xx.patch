@@ -1,0 +1,35 @@
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index f907ed1..2f220b1 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -534,7 +533,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
+     feature!(core.shader_int16 => ShaderInt16),
+     feature!(vulkan12.shader_int8 => ShaderInt8),
+     feature!(vulkan11.storage_buffer16_bit_access => StorageBuffer16BitAccess),
+-    feature!(vulkan12.storage_buffer8_bit_access => StorageBuffer8BitAccess),
+     feature!(vulkan12.scalar_block_layout => ScalarBlockLayout),
+     feature!(vulkan12.uniform_buffer_standard_layout => UniformBufferStandardLayout),
+     feature!(vulkan12.vulkan_memory_model => VulkanMemoryModel),
+@@ -667,6 +665,9 @@ pub(crate) const PORTABILITY: &[Feature] = &[
+ /// The features the runtime uses only where the device reports them. Each answer chooses one of
+ /// two forms; no other feature does.
+ pub(crate) const OPTIONAL: &[Feature] = &[
++    // Adreno 650 (a6xx_gen3) lacks 8-bit SSBO storage access; the translator already falls back
++    // to 32-bit word accesses when `storage_buffer_8bit` is false (`memory::leaf::Units::storage_on`).
++    feature!(vulkan12.storage_buffer8_bit_access => StorageBuffer8BitAccess),
+     feature!(vulkan12.shader_float16 => ShaderFloat16),
+     feature!(core.shader_storage_image_read_without_format => ShaderStorageImageReadWithoutFormat),
+     feature!(vulkan12.shader_buffer_int64_atomics => ShaderBufferInt64Atomics),
+@@ -1549,9 +1550,11 @@ pub(crate) fn choose(
+             .find(|(index, kind)| usable & (1 << index) != 0 && kind.property_flags.contains(flags))
+             .map(|(index, _)| index)
+     };
++    let shared_fallback =
++        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+     match (
+         first(PRIVATE_MEMORY),
+-        first(SHARED_MEMORY),
++        first(SHARED_MEMORY).or_else(|| first(shared_fallback)),
+         first(RING_MEMORY),
+     ) {
+         (Some(private), Some(shared), Some(ring)) => Ok(MemoryTypes {

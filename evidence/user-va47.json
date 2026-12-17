@@ -1,0 +1,310 @@
+{
+  "scope": "Separate local HVF kernels, same verified OS and SystemOS image. No tablet I/O or writable Data volume.",
+  "device_ready": false,
+  "widths": {
+    "D30": {
+      "user_mask": "0x7fffffffffff",
+      "kernel_mask": "0x7fffffffff",
+      "separate_attributes": true,
+      "user_bits": 47,
+      "kernel_bits": 39,
+      "entries": 2048,
+      "root_bytes": 16384,
+      "sha256": "16dc1ca6bd1e45d64105d6519b7c3a5ceec273428ff756561f16270f11228d13"
+    },
+    "control": {
+      "user_mask": "0x7fffffffff",
+      "kernel_mask": "0x7fffffffff",
+      "separate_attributes": false,
+      "user_bits": 39,
+      "kernel_bits": 39,
+      "entries": 8,
+      "root_bytes": 64,
+      "sha256": "d742d971f00efbf7dd6bf31a1c610e8e39f26c550a310bfc1cc370a7c9f34b8f"
+    },
+    "candidate": {
+      "user_mask": "0x7fffffffffff",
+      "kernel_mask": "0x7fffffffff",
+      "separate_attributes": true,
+      "user_bits": 47,
+      "kernel_bits": 39,
+      "entries": 2048,
+      "root_bytes": 16384,
+      "sha256": "4d55a52d7c0fb1dae872d1b8ce9f4c931008fc56c6b3fe2b7d417c660df60354"
+    }
+  },
+  "control": {
+    "case": "cache",
+    "cpus": 7,
+    "sample_seconds": 16,
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "panic": true,
+    "panic_bytes": 14397,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "raw_volume_sha256": "40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70",
+    "storage": {
+      "verified": 1,
+      "published": 1,
+      "media": 7,
+      "requests": 1449,
+      "bytes": 36838400,
+      "event": 0,
+      "fault": 0
+    },
+    "root_wait": true,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 9037,
+      "nvme_writes": 0,
+      "translations": 27126,
+      "trace_sha256": "1e107e0d3033850ff506341b6fce76bca475cfaaa71be5d31fc63ccc3eb6420f"
+    },
+    "lines": [
+      "[    6.007657]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=5ca40000",
+      "[    6.137381]: GK3Policy: SystemOS table verified blocks=712192",
+      "[    6.137394]: GK3Policy: signed table verified blocks=3538432",
+      "[    6.137516]: GK3Storage: GPT CRC OK APFS NXSB OK reads=36",
+      "[    6.149588]: nx_mount:1533: disk0s2 stable checkpoint indices: desc 6 data 14",
+      "[    6.150463]: GK3Storage: media AppleAPFSVolume FizzSeedUpdate26C5035r.arm64eSystemCryptex content=41504653-0000-11AA-AA11-00306543ECAC uuid=6678E466-2F88-4C56-9408-DC7361BAA0BA write=0",
+      "[    6.158184]: nx_mount:1533: disk0s1 stable checkpoint indices: desc 2 data 4",
+      "[    6.158997]: GK3Storage: media AppleAPFSVolume Macintosh HD content=41504653-0000-11AA-AA11-00306543ECAC uuid=84581E99-85BE-4957-AC53-2947E887B3E4 write=0",
+      "[    6.159027]: BSD root: disk2s1, major 1, minor 6",
+      "[    6.165649]: nx_mount:1533: disk2 stable checkpoint indices: desc 2 data 4",
+      "[    6.169206]: apfs_log_op_with_proc:3290: disk2s1 mount-complete volume Macintosh HD, requested by: kernel_task (pid 0); parent: kernel_task (pid 0)",
+      "[    6.169405]: GK3Policy: read-only device and verified UUID matched 84581E99-85BE-4957-AC53-2947E887B3E4",
+      "[    6.170818]: GK3Policy: read-only device and verified UUID matched 84581E99-85BE-4957-AC53-2947E887B3E4",
+      "[    6.170836]: GK3Policy: read-only device and verified UUID matched 6678E466-2F88-4C56-9408-DC7361BAA0BA",
+      "[    6.174271]: nx_mount:1533: disk1 stable checkpoint indices: desc 6 data 14",
+      "[    6.175398]: GK3Policy: read-only device and verified UUID matched 6678E466-2F88-4C56-9408-DC7361BAA0BA"
+    ],
+    "log_sha256": "1716acd5ba2304cb22cab241335577906d3d6462639bbef3a247e34a309e6f54",
+    "pid1": {
+      "pid": 1,
+      "name": "launchd",
+      "thread_count": 1,
+      "threads": [
+        {
+          "id": 263,
+          "state": 4,
+          "block_hint": 0,
+          "continuation": null,
+          "fault": {
+            "pc": "0x1885b93ec",
+            "lr": "0x4610e01885b9608",
+            "far": "0x2481f5aa8bd8",
+            "esr": "0x92000004",
+            "slide": "0x81b0000",
+            "instruction": "680240f9",
+            "user_returns": [
+              "0x1885b9608",
+              "0x1885b95f0",
+              "0x1885b95f0",
+              "0x1885b95f0",
+              "0x1885b7ca8",
+              "0x1885b5e2c",
+              "0x1033d0d20",
+              "0x1033c11f0",
+              "0x1033ca24c",
+              "0x1033a0748",
+              "0x188615bac",
+              "0x1885b5b48",
+              "0x18d746788",
+              "0x18d77c46c",
+              "0x2d60cb358",
+              "0x1033e7c48"
+            ]
+          },
+          "resident_stack": true,
+          "frames": [
+            "_machine_switch_context+0x138"
+          ]
+        }
+      ]
+    },
+    "cache": {
+      "stage": 6,
+      "status": 0,
+      "mount_status": 0,
+      "readonly": 1,
+      "authorized": 1,
+      "root_recheck": 1,
+      "native_union": 1
+    },
+    "policy": {
+      "verified_policy": 1,
+      "verified_blocks": 9001,
+      "rejected_blocks": 0,
+      "volume_matches": 5,
+      "apple_autherr": 80,
+      "readonly": 1,
+      "decision": 1,
+      "trust_enabled": 1
+    },
+    "root": {
+      "device": "disk2s1",
+      "root_vnode": true,
+      "owner_accepted": true,
+      "init_spawned": false
+    },
+    "first_panic": "panic(cpu 0 caller 0xfffffff00c2a9db4):  initproc failed to start -- exit reason namespace 2 subcode 0xb description: none",
+    "panic_log_sha256": "7663f7ce5fa2ac9e74d222bd907e7c9d010700638cea0f5684c0899668c1f3df"
+  },
+  "analysis": {
+    "unslid_pc": "0x1804093ec",
+    "instruction": "680240f9",
+    "image": "/usr/lib/libobjc.A.dylib",
+    "function": "realizeClassWithoutSwift + 56",
+    "op": "ldr x8, [x19]",
+    "parent_isa_mask": "0x7ffffffffff8",
+    "source": "26C5035r SystemOS dyld_shared_cache_arm64e via ipsw dyld a2s / disass"
+  },
+  "candidate": {
+    "case": "cache",
+    "cpus": 7,
+    "sample_seconds": 90,
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "panic": true,
+    "panic_bytes": 14767,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "raw_volume_sha256": "40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70",
+    "storage": {
+      "verified": 1,
+      "published": 1,
+      "media": 7,
+      "requests": 2971,
+      "bytes": 94448640,
+      "event": 0,
+      "fault": 0
+    },
+    "root_wait": true,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 23102,
+      "nvme_writes": 0,
+      "translations": 69321,
+      "trace_sha256": "3fcec26a098f041821a518443d628c2a28e7abeb5e2d93092e03381c17b04a99"
+    },
+    "lines": [
+      "[    5.920176]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=5ca44000",
+      "[    6.037286]: GK3Policy: SystemOS table verified blocks=712192",
+      "[    6.037294]: GK3Policy: signed table verified blocks=3538432",
+      "[    6.037415]: GK3Storage: GPT CRC OK APFS NXSB OK reads=36",
+      "[    6.046432]: nx_mount:1533: disk0s2 stable checkpoint indices: desc 6 data 14",
+      "[    6.047044]: GK3Storage: media AppleAPFSVolume FizzSeedUpdate26C5035r.arm64eSystemCryptex content=41504653-0000-11AA-AA11-00306543ECAC uuid=6678E466-2F88-4C56-9408-DC7361BAA0BA write=0",
+      "[    6.051483]: nx_mount:1533: disk0s1 stable checkpoint indices: desc 2 data 4",
+      "[    6.051894]: GK3Storage: media AppleAPFSVolume Macintosh HD content=41504653-0000-11AA-AA11-00306543ECAC uuid=84581E99-85BE-4957-AC53-2947E887B3E4 write=0",
+      "[    6.051929]: BSD root: disk2s1, major 1, minor 6",
+      "[    6.057771]: nx_mount:1533: disk2 stable checkpoint indices: desc 2 data 4",
+      "[    6.062288]: apfs_log_op_with_proc:3290: disk2s1 mount-complete volume Macintosh HD, requested by: kernel_task (pid 0); parent: kernel_task (pid 0)",
+      "[    6.062495]: GK3Policy: read-only device and verified UUID matched 84581E99-85BE-4957-AC53-2947E887B3E4",
+      "[    6.071007]: GK3Policy: read-only device and verified UUID matched 84581E99-85BE-4957-AC53-2947E887B3E4",
+      "[    6.071028]: GK3Policy: read-only device and verified UUID matched 6678E466-2F88-4C56-9408-DC7361BAA0BA",
+      "[    6.077175]: nx_mount:1533: disk1 stable checkpoint indices: desc 6 data 14",
+      "[    6.079361]: GK3Policy: read-only device and verified UUID matched 6678E466-2F88-4C56-9408-DC7361BAA0BA"
+    ],
+    "log_sha256": "b19f5831047863bb44ad030612cd5b580426c048394b8b3b624cf44f4176016b",
+    "pid1": {
+      "pid": 1,
+      "name": "launchd",
+      "thread_count": 4,
+      "threads": [
+        {
+          "id": 267,
+          "state": 1,
+          "block_hint": 15,
+          "continuation": "_workq_unpark_continue+0x0",
+          "resident_stack": false
+        },
+        {
+          "id": 268,
+          "state": 4,
+          "block_hint": 0,
+          "continuation": null,
+          "resident_stack": true,
+          "frames": [
+            "_machine_idle+0xf4"
+          ]
+        },
+        {
+          "id": 269,
+          "state": 1,
+          "block_hint": 0,
+          "continuation": "__sleep_continue+0x0",
+          "resident_stack": false
+        },
+        {
+          "id": 285,
+          "state": 1,
+          "block_hint": 15,
+          "continuation": "_workq_unpark_continue+0x0",
+          "resident_stack": false
+        }
+      ]
+    },
+    "cache": {
+      "stage": 6,
+      "status": 0,
+      "mount_status": 0,
+      "readonly": 1,
+      "authorized": 1,
+      "root_recheck": 1,
+      "native_union": 1
+    },
+    "policy": {
+      "verified_policy": 1,
+      "verified_blocks": 23066,
+      "rejected_blocks": 0,
+      "volume_matches": 5,
+      "apple_autherr": 80,
+      "readonly": 1,
+      "decision": 1,
+      "trust_enabled": 1
+    },
+    "root": {
+      "device": "disk2s1",
+      "root_vnode": true,
+      "owner_accepted": true,
+      "init_spawned": true
+    },
+    "first_panic": "panic(cpu 0 caller 0xfffffff00c2af2dc): userspace panic: boot task failure: mount-phase-1 - exited due to SIGABRT",
+    "panic_log_sha256": "a7a40579b2fa38fbd22119600e92dcc4859ebd59d41257e4d65370dab3dfce8f"
+  }
+}

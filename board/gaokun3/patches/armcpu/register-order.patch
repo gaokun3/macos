@@ -1,0 +1,67 @@
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -692,11 +692,12 @@
+   if (gStats) { info.processor_idle = &ArmCpu::idleNotify; }
+   __atomic_fetch_or (&gCoreSeen, 1U << (logicalId & 7), __ATOMIC_RELEASE);
+   perfmon_interrupt_handler_func pmi = nullptr;
++  // Registration may invoke initCPU before it returns.
++  setCPUNumber (info.log_id);
++  __atomic_store_n (&armcpu_smp_step[logicalId], 2U, __ATOMIC_RELEASE);
++  setCPUState (kIOCPUStateUninitalized);
+   kern_return_t status = ml_processor_register (&info, &machProcessor, &ipi_handler, &pmi);
+   if (status != KERN_SUCCESS) { armcpu_smp_fail[logicalId] = 4; return false; }
+-  setCPUNumber (info.log_id);
+-  armcpu_smp_step[logicalId] = 2;
+-  setCPUState (kIOCPUStateUninitalized);
+   registerService ();
+   startSecondary ();
+   return true;
+@@ -736,7 +737,11 @@
+ void ArmCpu::startThread (void *argument, wait_result_t)
+ {
+   ArmCpu *self = static_cast<ArmCpu *> (argument);
+-  armcpu_smp_step[self->logicalId] = 3;
++  // On 12377 initCPU can already have completed during registration.
++  // The helper may claim only the registered stage, never downgrade Running.
++  uint32_t registered = 2;
++  __atomic_compare_exchange_n (&armcpu_smp_step[self->logicalId], &registered, 3U,
++                               false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+   // Kernels that leave the start to the driver block here until the new core reaches the scheduler; a core that never arrives only
+   // stalls this helper thread. Kernels that start a core when it registers return at once.
+   processor_start (self->machProcessor);
+@@ -768,22 +773,22 @@
+   if (secondary) {
+     // !boot: the core comes back from platform sleep (CPU_OFF, then CPU_ON through the reset vector) and is set up as at its first
+     // start; only the start-up counters are left alone.
+-    armcpu_smp_step[logicalId] = 5;
++    __atomic_store_n (&armcpu_smp_step[logicalId], 5U, __ATOMIC_RELEASE);
+     uint64_t mpidr;
+     __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (mpidr));
+     armcpu_smp_seen_mpidr[logicalId] = static_cast<uint32_t> (mpidr);
+     // A failure is recorded and the core parked (rather than a panic that hides the other cores' state).
+     if ((mpidr & 0xffff) != (affinity & 0xffff)) { armcpu_smp_fail[logicalId] = 1; parkCore (); }
+     if (!gRemoteGic && !wakeRedistributor (true)) { armcpu_smp_fail[logicalId] = 2; parkCore (); }
+-    armcpu_smp_step[logicalId] = 6;
++    __atomic_store_n (&armcpu_smp_step[logicalId], 6U, __ATOMIC_RELEASE);
+     enableGic ();
+     // The shared IOCPUInterruptController blocks registrations until every core is enabled, so the secondary cores
+     // install their handler directly. ml_install_interrupt_handler() records it in the calling core's cpu_data.
+     ml_install_interrupt_handler (this, static_cast<int> (logicalId), this, reinterpret_cast<IOInterruptHandler> (&ArmCpu::dispatch), nullptr);
+     enableCPUTimeBase (true);
+     setCPUState (kIOCPUStateRunning);
+-    armcpu_smp_step[logicalId] = 7;
+-    if (boot) { armcpu_smp_running = armcpu_smp_running + 1; }
++    __atomic_store_n (&armcpu_smp_step[logicalId], 7U, __ATOMIC_RELEASE);
++    if (boot) { __atomic_add_fetch (&armcpu_smp_running, 1U, __ATOMIC_RELEASE); }
+     // XNU clears SIGPdisabled for a core the first time that core takes an IPI, and cpu_signal() silently skips a core until then; Apple's
+     // CPU driver provokes it with a self-IPI from initCPU (osfmk/kern/machine.c, processor_up).
+     // Back from platform sleep the self-IPI is sent whatever armcpu-self-ipi says: processor_cpu_reinit waits for it.
+@@ -1293,7 +1298,7 @@
+   cleanToMemory (LowResetVectorBase, 0x10000);   // reset vector, start_cpu and the code up to the MMU enable
+   cleanToMemory (ResetHandlerData, 0x1000);
+   cleanToMemory (const_boot_args, 0x1000);
+-  armcpu_smp_step[logicalId] = 4;
++  __atomic_store_n (&armcpu_smp_step[logicalId], 4U, __ATOMIC_RELEASE);
+   int64_t result = psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, entry, 0);
+   armcpu_smp_psci_rc[logicalId] = static_cast<int32_t> (result);
+   return result == 0 ? KERN_SUCCESS : KERN_FAILURE;

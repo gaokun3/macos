@@ -1,0 +1,6 @@
+40ad0b8e9764c59257c5967477ed5627ccfc5ba0ba1202c4c7580d8250c52020  EFI/UniXNU/unixnu.toml
+2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d  EFI/UniXNU/Drivers/DarwinBoot.efi
+16dc1ca6bd1e45d64105d6519b7c3a5ceec273428ff756561f16270f11228d13  EFI/UniXNU/Payloads/kernel-test.macho
+5677ae357dcf500e0295ff10a34d2079af0013b6744e0615aed92f2001dbc4c7  EFI/UniXNU/Payloads/kernel-test.macho.adt
+98b0b384ba7de5998a2353229e6693585acb5d720249c52a12d81eee02994369  EFI/UniXNU/Payloads/kernel-test.macho.gpuaddon
+802515121d27ab8811a0b6eb1d0ba11886dcdaf60f305ad09f82c2dccc8b54d1  EFI/UniXNU/Payloads/kernel-test.macho.trustcache

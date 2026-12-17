@@ -1,0 +1,274 @@
+{
+  "scope": "Selected unsuccessful local VM trials during reconstruction. No tablet boot.",
+  "samples": [
+    {
+      "sha256": "be1309b79f0783642cadf1ec264752a9cafb9d7fab9915802cb04af585e5cfa7",
+      "cpus": 7,
+      "online_ids": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "armcpu_core_timer": [
+        11,
+        4,
+        28,
+        10,
+        0,
+        0,
+        0,
+        0
+      ],
+      "root_wait": false,
+      "panic": true,
+      "observation": "TCG, framebuffer text. CPU 1 reported interrupts disabled 822 us >= 500 us.",
+      "hashes": {
+        "xnu.log": "ca6718685e5dc8c3870f3f7cf82af3048f57fa8249149965a72d722eb22561ec",
+        "serial.log": "5fa40728b731cba533eababf1804856ecf2e5efefaaa949f1c3b6bc11997a15c",
+        "screen.png": "932bd6a5112fb9fae9be9dfd7503a9bdba03bba1cd1c04af0d485f10a6c873fb"
+      }
+    },
+    {
+      "sha256": "be1309b79f0783642cadf1ec264752a9cafb9d7fab9915802cb04af585e5cfa7",
+      "cpus": 7,
+      "online_ids": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "armcpu_core_timer": [
+        4,
+        32,
+        5,
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "root_wait": false,
+      "panic": true,
+      "observation": "TCG single-thread icount. CPU 2 reported ticket spinlock timeout.",
+      "hashes": {
+        "xnu.log": "d59e3e56537401dd8bcda8469a0d754561b9520dbf7bf9a3cba0af7876281bcd",
+        "serial.log": "5fa40728b731cba533eababf1804856ecf2e5efefaaa949f1c3b6bc11997a15c",
+        "screen.png": "7128daa88f489d65b2d27aa9c43cd7e2d02b4ad683cff79235161e2637a580e1"
+      }
+    },
+    {
+      "sha256": "be1309b79f0783642cadf1ec264752a9cafb9d7fab9915802cb04af585e5cfa7",
+      "cpus": 7,
+      "online_ids": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "armcpu_core_timer": [
+        29,
+        11,
+        246,
+        8,
+        2,
+        0,
+        0,
+        0
+      ],
+      "root_wait": true,
+      "panic": false,
+      "observation": "TCG without framebuffer text or local one-shots. Idle timer counters incomplete at sample.",
+      "hashes": {
+        "xnu.log": "59152b8e22e10c9274b760d854c4da385de61047545c336e3e5a2eff4b2c49ba",
+        "serial.log": "ac5eec283ac6cf54525396a6eb50e8917cfaf4324b02b482918bac1cce66780c"
+      }
+    },
+    {
+      "sha256": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+      "cpus": 2,
+      "online_ids": [
+        1
+      ],
+      "timer_test": {
+        "armed": 3,
+        "fired": 3,
+        "wrong": 0
+      },
+      "armcpu_core_timer": [
+        31,
+        239,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "root_wait": true,
+      "panic": true,
+      "observation": "TCG with local one-shots, before virtual pram reservation. Reboot after root wait, cause not captured.",
+      "hashes": {
+        "xnu.log": "efc55485fdc85192d04471de5c7eed7a7409528308945414bd73c7f10195ad1d",
+        "serial.log": "da8ecff03949adc072ef96f249ea59137d26c2d818a4ba8eb15b78178d473d25",
+        "screen.png": "73869a64a7cdc151852fcd5fc7b7f1c02cf08e9544a36b08dfd99cdbeb86678c"
+      }
+    },
+    {
+      "observation": "HVF EL1 with EL2 loader. UEFI synchronous exception, no XNU sample.",
+      "hashes": {
+        "serial.log": "4e3c060d04f0a4245143da37d69d4d40bfccac956b4e7f3d420a39be6e175cc7"
+      }
+    },
+    {
+      "page_size": 16384,
+      "native_legacy_stage": 3,
+      "armcpu_gic_ready": 1,
+      "armcpu_smp_requested": 1,
+      "armcpu_core_timer": [
+        14,
+        10,
+        2,
+        17,
+        19,
+        1,
+        1,
+        0
+      ],
+      "armcpu_core_sgi": [
+        36,
+        23,
+        31,
+        27,
+        24,
+        4,
+        3,
+        0
+      ],
+      "armcpu_smp_step": [
+        0,
+        7,
+        7,
+        7,
+        7,
+        7,
+        7,
+        0
+      ],
+      "armcpu_smp_fail": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "timer_test": {
+        "armed": 127,
+        "fired": 127,
+        "wrong": 0
+      },
+      "debug_capacity": 524063,
+      "panic_bytes": 5859,
+      "accelerator": "tcg",
+      "clock": "host",
+      "framebuffer_text": false,
+      "cpus": 7,
+      "sha256": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+      "root_wait": false,
+      "secondary_online": true,
+      "panic": true,
+      "hand_off": true,
+      "offline": true,
+      "online_ids": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+      "software_aes": true,
+      "panic_stack": [
+        "0xfffffff00b9740f0 _handle_debugger_trap+0x4f0",
+        "0xfffffff00bb8e558 _kdp_trap+0x20",
+        "0xfffffff00bb791b0 _handle_uncategorized+0x170",
+        "0xfffffff00c27ba10 _sleh_synchronous+0x2b8",
+        "0xfffffff00bb77854 _fleh_synchronous+0x14",
+        "0xfffffff00b9734c4 _DebuggerTrapWithState+0xec",
+        "0xfffffff00b97495c _panic_trap_to_debugger+0x400",
+        "0xfffffff00c23d070 _panic+0x38",
+        "0xfffffff00c24e968 _kern_timeout_try_panic+0x294",
+        "0xfffffff00bb802dc ___ml_trigger_interrupts_disabled_handle+0xd8",
+        "0xfffffff00bb7f9a8 _ml_set_interrupts_enabled_with_debug+0x114",
+        "0xfffffff00b9ed2a0 _turnstile_update_inheritor_priority_chain+0x740",
+        "0xfffffff00b98ec0c _lck_mtx_lock_contended+0x2c0",
+        "0xfffffff00c0b4860 _IORecursiveLockLock+0x30",
+        "0xfffffff00c0c9ab0 __ZL24applyToInterestNotifiersPK15IORegistryEntryPK8OSSymbolPFvP8OSObjectPvES7_+0x34",
+        "0xfffffff00c0d53b0 __ZN9IOService11_adjustBusyEib+0x278",
+        "0xfffffff00c0c66e8 __ZN9IOService13startMatchingEj+0x100",
+        "0xfffffff00c0c647c __ZN9IOService15registerServiceEj+0x130",
+        "0xfffffff00acac330 __ZN14IONetworkStack5startEP9IOService+0x228",
+        "0xfffffff00c0d1a0c __ZN9IOService14startCandidateEPS_+0x240",
+        "0xfffffff00c0d06d8 __ZN9IOService15probeCandidatesEP12OSOrderedSet+0x1428",
+        "0xfffffff00c0c6e58 __ZN9IOService14doServiceMatchEj+0x4b4",
+        "0xfffffff00c0d490c __ZN15_IOConfigThread4mainEPvi+0x27c",
+        "0xfffffff00bb7e170 _Call_continuation+0x6c"
+      ],
+      "reason": "panic(cpu 1 caller 0xfffffff00c24e968): Interrupts held disabled timed out: 616 us >= 500 us (start: 190787808, end: 190802592)",
+      "hashes": {
+        "panic.log": "481d13ee48d0c9d1a16ccf55cfe72d436a9b4f6c7cecc0a3082596f0b3d74f79",
+        "xnu.log": "b82a7ae161aa0f9966c3b00fa89f516ae21df70469f53322c3ae029be80379be",
+        "serial.log": "1763e8f7bafee3db1947f4b3eee65ff451c8eb4a2a1cb9ee55617c527e95bb0f"
+      },
+      "observation": "EL2 TCG, D30 loader. Contended IOService interest notifier lock during network stack registration. Cannot infer the cause of a tablet reboot."
+    }
+  ],
+  "el1_bootstrap": {
+    "va": "0xfffffff007004000",
+    "old_pa": "0x48004000",
+    "old_pc": "0xfffffff00bb76200",
+    "old_log_sha256": "ff68a89b31d750f6e407e69e58569cdf5fe43ccf6ece6a79a629cd90401b4c15",
+    "new_pa": "0x49004000",
+    "block_bytes": 33554432
+  },
+  "log_parser_control": {
+    "sha256": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+    "cpus": 7,
+    "online_ids": [
+      1,
+      2,
+      3,
+      4,
+      6
+    ],
+    "armcpu_smp_step": [
+      0,
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      0
+    ],
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "root_wait": true,
+    "panic_bytes": 0,
+    "observation": "CPU 5 line absent. No scheduler count captured for this sample. Original parser failed this run.",
+    "log_sha256": "e3c0f7dfff195aaea6e4ff922d93dd1a7c50aa366099f97b19c8b85461414ebe"
+  }
+}

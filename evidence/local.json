@@ -1,0 +1,72 @@
+{
+  "time": "2026-12-17T12:32:36+08:00",
+  "scope": "Local Mac only. IOKit and completion are simulated. No A690 pixels or macOS boot verified.",
+  "mesa": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
+  "platform_profile": "c7d4bc5b879919657d3c8c6055ea7930cfa753bad855a50db32be74ff32f2c54",
+  "d30_symbol_names": {
+    "kernel_sha256": "16dc1ca6bd1e45d64105d6519b7c3a5ceec273428ff756561f16270f11228d13",
+    "matching_names_only": {
+      "libGaokunA690Platform.a": [
+        "_IODelay",
+        "__ZN11IOMemoryMap18getPhysicalAddressEv",
+        "___stack_chk_fail",
+        "___stack_chk_guard",
+        "_absolutetime_to_nanoseconds",
+        "_bzero",
+        "_mach_absolute_time",
+        "_memcpy"
+      ],
+      "libGaokunA690Ring.a": [
+        "_IODelay",
+        "___stack_chk_fail",
+        "___stack_chk_guard"
+      ]
+    }
+  },
+  "patches": {
+    "gpu/native/a690-ring.patch": "af0d559a3af47d653a171c9fdde634edbb24c3f389db300c4f07b547769e21e8",
+    "gpu/native/gmu-690.patch": "8ea6b51fd562a2c4efb72c76136b31714ce4387f82054b86e5e6bb9ac07ce915",
+    "gpu/patches/0015-pipa-a6xx.patch": "258e8cb64d73fec407bd2fefc67af24a4d7c98ec947d120bf8fd1504fe6a0152",
+    "gpu/patches/0016-headless-clocks.patch": "b1421591155ba1dab6e97f104eae9fada90c7ed00b81e142a11aba1d40a59dbf"
+  },
+  "checks": {
+    "floor": [
+      "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 234 filtered out; finished in 0.00s"
+    ],
+    "native": [
+      "PASS arm64e ring and PM4 object library. No board initialization or active KMD."
+    ],
+    "host": [
+      "device: Turnip Adreno (TM) 690 (vendor 0x5143 device 0x6090000)",
+      "device destroyed, kernel objects live: 0",
+      "PASS A690 1024 framed IBs, wrap, 64-bit fences, dropped doorbell stopped without replay"
+    ],
+    "full-host": [
+      "PASS host AIR -> metal2vulkan -> Turnip Darwin -> A690 queue: 0 -> 1 -> 2. Simulated fences only. No pixel claim."
+    ],
+    "platform": [
+      "PASS Huawei GMU/SQE/ZAP pinned, MDT span 4096, 6708 metadata bytes, 21/4111 leaves, 12 SIDs, 9/3 HFI levels",
+      "PASS MC0/SH0/ACV/MX under-grant stopped before first clock write",
+      "PASS test peer only: 4 HFI startup messages + initial vote + GX handshake; firmware rejection and stale ACK stopped",
+      "PASS isolated failures: invalid lease, denied power, clock read, conflicting SID, RSCC timeout, missing HFI ACK, no replay",
+      "PASS arm64e A690 platform library. No live mappings or firmware execution."
+    ]
+  },
+  "binaries": {
+    "NativeAdrenoMetal": {
+      "arch": "arm64e",
+      "sha256": "276db0c7d31479dfdb3170483ad403724a3bd4106e276a178df83a06861e7497",
+      "cdhash": "aee752a098556b8e2a14813529b68266a0e61523"
+    },
+    "libvulkan_freedreno.dylib": {
+      "arch": "arm64e",
+      "sha256": "c86d11f25551071b7c9309302d3a94922a694b40dbbbb2ad8811692c92bcfb2f",
+      "cdhash": "e1451ee22a53318b3438613faeb9a5245f39dfed"
+    }
+  },
+  "artifacts": {
+    "libGaokunA690Ring.a": "73aaa9441fd06873f9b0a687a715212d0bed82173d6d76e7a1f6b4e2b1023b8c",
+    "libGaokunA690Platform.a": "f8c22efea105b475a0749ccf6c0a378f2efe60d9c0cba8098a818cf66feac5d1",
+    "gk-turnip": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f"
+  }
+}

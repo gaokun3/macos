@@ -1,0 +1,1503 @@
+{
+  "scope": "Local software Metal in an isolated HVF VM. No hardware Adreno submissions. A swap count alone does not prove a visible desktop.",
+  "bits": {
+    "1": "XnuCpuMetal",
+    "2": "libxnu_m2v.dylib",
+    "4": "libvulkan.1.dylib",
+    "8": "libvulkan_lvp.dylib"
+  },
+  "device_ready": false,
+  "service": {
+    "sha256": "e44d09aaf9844ab3952c0b7b5faa39ec8d75dea1a40b8c113c599c59608364e3",
+    "sample_seconds": 13,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 2147483648,
+    "screenshot_sha256": "f45ac6ed5ac991c657ed4079699b1192510eb696a55250b3fd38d6bb0c1bdff2",
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967664,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 0,
+      "map_pid": 0,
+      "jit_seen": 0,
+      "jit_denied": 0,
+      "jit_ok": 0,
+      "jit_error": 0,
+      "file_error": 0,
+      "file_bits": 0
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 0,
+      "legacy_swap_rejected_count": 0,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 42,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 1,
+      "legacy_rej_reason": 0,
+      "legacy_retired_frames": 0
+    },
+    "panic": false,
+    "panic_bytes": 0,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 107762,
+      "nvme_writes": 0,
+      "translations": 323301,
+      "trace_sha256": "a20533aef6f78e5a310bcd499832f73a914919b024aac2f0448a2d2daf5a269e"
+    },
+    "process_list_complete": true,
+    "trace_scope": "QEMU DMA transactions checked",
+    "pixel_count": 350081,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 0,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "6d280e07719b5bce07d6c8c51afb2fab943529a715d9c4cf318994d2a4625152",
+    "services": {
+      "loginwindow": 110,
+      "WindowServer": 104,
+      "logd": 31,
+      "securityd": 79,
+      "opendirectoryd": 73,
+      "notifyd": 98,
+      "configd": 45,
+      "launchd": 1
+    },
+    "records": [
+      "[    6.155879]: GK3Metal: registered stage=5 graphics=0 id=100000170 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    6.768094]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)"
+    ],
+    "deny_dynamic_code": false,
+    "main_thread": [
+      "0x180548c20",
+      "0x18055b960",
+      "0x180551a24",
+      "0x180548fa8",
+      "0x1855b0d50",
+      "0x1855b10f0",
+      "0x184bbd590",
+      "0x180be08f4",
+      "0x180bde8e4",
+      "0x180be5f50",
+      "0x180be5e84",
+      "0x23b0f7ad4",
+      "0x23b0d7550",
+      "0x23b0d69e8",
+      "0x1855af59c",
+      "0x185598620",
+      "0x23b0d69c4",
+      "0x18e1dce50",
+      "0x18e120d54",
+      "0x18e15e07c",
+      "0x18e15dbc0",
+      "0x1855af59c",
+      "0x185598620",
+      "0x18e15daa8",
+      "0x182b05dfc",
+      "0x1855af59c",
+      "0x185598620",
+      "0x182a8ffd4",
+      "0x182775d74",
+      "0x104d687c4",
+      "0x1804b8f8c",
+      "0x7ffffffffffc"
+    ],
+    "captures": {},
+    "symbols": {
+      "0x23b0f7ad4": "TimeSync TSXDaemonServiceClient getSyncEntityManagerProxy",
+      "0x18e1dce50": "QuartzCore DisplayExternalSyncObserver startObservingSSAMDevices"
+    }
+  },
+  "clock": {
+    "sha256": "e0815ca38f14c317b735e292793e0fc33951b1dfa36b58edbdd7b9617a237c89",
+    "sample_seconds": 21,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 2147483648,
+    "screenshot_sha256": "8dd2001c4e1ca90f859e882083e7c75ce3328e69014e7b357490346c51a401ee",
+    "clock_interface": {
+      "stage": 6,
+      "kext": 0
+    },
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967667,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 15,
+      "map_pid": 104,
+      "jit_seen": 1,
+      "jit_denied": 1,
+      "jit_ok": 0,
+      "jit_error": 1,
+      "file_error": 0,
+      "file_bits": 15
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 0,
+      "legacy_swap_rejected_count": 0,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 104,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 5,
+      "legacy_rej_reason": 0,
+      "legacy_retired_frames": 0
+    },
+    "panic": false,
+    "panic_bytes": 0,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 177661,
+      "nvme_writes": 0,
+      "translations": 532998,
+      "trace_sha256": "d13d310f554561c60bc28f4a970c068b847afe747422d30a9f9e582c8a0714af"
+    },
+    "process_list_complete": true,
+    "trace_scope": "QEMU DMA transactions checked",
+    "pixel_count": 350066,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 0,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "815e5b00bb8fe0570266ef7855e650421c29fef632a8b125253fc30e536ad970",
+    "services": {
+      "loginwindow": 109,
+      "WindowServer": 104,
+      "logd": 31,
+      "configd": 45,
+      "notifyd": 98,
+      "securityd": 79,
+      "opendirectoryd": 73,
+      "launchd": 1
+    },
+    "records": [
+      "[    6.075559]: GK3Clock: local Ethernet clock identity published, no uplink",
+      "[    6.075620]: GK3Metal: registered stage=5 graphics=0 id=100000173 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    6.696607]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)",
+      "[   11.773090]: System Policy: contextstored(71) deny(1) file-write-create /private/var/dbSystem Policy: contextstored(71) deny(1) file-write-create /private/varSandbox: contextstored(71) deny(1) file-write-create /",
+      "[   11.914852]: IOTimeSyncDaemonService::registerProcess 104"
+    ],
+    "deny_dynamic_code": true,
+    "main_thread": [
+      "0x180548bb4",
+      "0x1855cb364",
+      "0x185597aec",
+      "0x1828dfe58",
+      "0x1855af59c",
+      "0x185598620",
+      "0x1828382f8",
+      "0x1855af59c",
+      "0x185598620",
+      "0x182837108",
+      "0x182a8fca8",
+      "0x182775d74",
+      "0x10216c7c4",
+      "0x1804b8f8c",
+      "0x7ffffffffffc"
+    ],
+    "captures": {},
+    "symbols": {
+      "0x1828dfe58": "SkyLight WSSystemCanCompositeWithMetal"
+    }
+  },
+  "jit": {
+    "sha256": "c8b7ef04b12db9d3025d7a090668f9e04d705ca0639cd4d1fce719a041912195",
+    "sample_seconds": 21,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 2147483648,
+    "screenshot_sha256": "3e721306892d728ef458a72f4cfa25f91cbf00703f4f58814fc7f3908dc86d9e",
+    "clock_interface": {
+      "stage": 6,
+      "kext": 0
+    },
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967667,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 15,
+      "map_pid": 104,
+      "jit_seen": 197,
+      "jit_denied": 0,
+      "jit_ok": 197,
+      "jit_error": 0,
+      "file_error": 0,
+      "file_bits": 15,
+      "renderer_jit": 197
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 0,
+      "legacy_swap_rejected_count": 0,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 90,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 7,
+      "legacy_rej_reason": 0,
+      "legacy_retired_frames": 0
+    },
+    "panic": false,
+    "panic_bytes": 0,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 199140,
+      "nvme_writes": 0,
+      "translations": 597435,
+      "trace_sha256": "66612734508331911c518b6082eef4c31b6543e5caf690b258f1ca339eb09652"
+    },
+    "process_list_complete": true,
+    "trace_scope": "QEMU DMA transactions checked",
+    "pixel_count": 350012,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 0,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "b21087fcf0845a8c421b79b785368d4a6e517e3165129079f18c910fbc97d79a",
+    "services": {
+      "loginwindow": 109,
+      "WindowServer": 104,
+      "opendirectoryd": 73,
+      "configd": 45,
+      "notifyd": 98,
+      "logd": 31,
+      "securityd": 79,
+      "launchd": 1
+    },
+    "records": [
+      "[    6.100989]: GK3Clock: local Ethernet clock identity published, no uplink",
+      "[    6.101017]: GK3Metal: registered stage=5 graphics=0 id=100000173 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    6.718435]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)",
+      "[   11.739796]: IOTimeSyncDaemonService::registerProcess 132",
+      "[   11.753482]: IOTimeSyncDaemonService::registerProcess 104"
+    ],
+    "deny_dynamic_code": false,
+    "main_thread": [
+      "0x180548c20",
+      "0x18055b960",
+      "0x180551a24",
+      "0x180548fa8",
+      "0x18277553c",
+      "0x182776060",
+      "0x182775ea0",
+      "0x1049c07c4",
+      "0x1804b8f8c",
+      "0x7ffffffffffc"
+    ],
+    "captures": {}
+  },
+  "scaled": {
+    "sha256": "4175f3d59a6bec1a905c13ba11a50b81639b7dfb68a740ce246b8e72039aedae",
+    "sample_seconds": 100,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 6442450944,
+    "screenshot_sha256": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+    "clock_interface": {
+      "stage": 6,
+      "kext": 0
+    },
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967667,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 15,
+      "map_pid": 104,
+      "jit_seen": 375,
+      "jit_denied": 0,
+      "jit_ok": 375,
+      "jit_error": 0,
+      "file_error": 0,
+      "file_bits": 15,
+      "renderer_jit": 375
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 1027,
+      "legacy_swap_rejected_count": 0,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 48,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 8,
+      "legacy_rej_reason": 0,
+      "legacy_retired_frames": 1027,
+      "gop_width": 800,
+      "gop_height": 600,
+      "swap_validation_calls": 1027,
+      "transfer_calls": 1027,
+      "swap_timeouts": 0,
+      "copy_n": 1027,
+      "presented_generation": 0,
+      "retired_generation": 0,
+      "scaled_frames": 1023,
+      "last_lit_pixels": 479496
+    },
+    "refresh": {
+      "hz": 120,
+      "armed": 0,
+      "sent": 0,
+      "idle": 0,
+      "late": 0,
+      "started": 1,
+      "rate_reports": 1
+    },
+    "rejection": {
+      "rects": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "size": [
+        0,
+        0
+      ],
+      "state": [
+        0,
+        0,
+        0
+      ],
+      "options": [
+        0,
+        0,
+        0
+      ],
+      "surface": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "panic": true,
+    "panic_bytes": 6873,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 379138,
+      "nvme_writes": 0,
+      "translations": 1137429,
+      "trace_sha256": "ba2a812c324396d71f4b654059856dd820b458ab1eca23e079c7f318b528af02"
+    },
+    "process_list_complete": false,
+    "trace_scope": "QEMU DMA transactions checked",
+    "pixel_count": 479496,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 0,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "60a8fc3ca487dcafa05e7e2237249d6663436362c03ef587e83394cc4735bedd",
+    "services": {},
+    "records": [
+      "[    6.508055]: GK3Clock: local Ethernet clock identity published, no uplink",
+      "[    6.508083]: GK3Metal: registered stage=5 graphics=0 id=100000173 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    7.071112]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)",
+      "[   12.099789]: IOTimeSyncDaemonService::registerProcess 131",
+      "[   12.101695]: process_is_plugin_host: running binary \"bash\" in keys-off mode due to identity: com.apple.bashIOTimeSyncDaemonService::registerProcess 104",
+      "[   28.075791]: process_is_plugin_host: running binary \"com.apple.audio.SandboxHelper\" in keys-off mode due to entitlement: com.apple.security.cs.disable-library-validationSandbox apply: com.apple.audio.SandboxHelpe",
+      "[   36.097068]: Sandbox: mediaremoted(38) allow mach-lookup com.apple.tccdSandbox: mediaremoted(38) allow mach-lookup com.apple.tccd.systemSandbox: systemstats(345) deny(1) mach-lookup com.apple.cmio.registerassista"
+    ],
+    "deny_dynamic_code": false,
+    "reason": "panic(cpu 2 caller 0xfffffff00c25e8a8): preemption disable timeout exceeded: 10.638 ms >= 5.0 ms (start: 1623826076, end: 1624081403)",
+    "stack": [
+      "0xfffffff00c25e8a8 _kern_timeout_try_panic+0x294",
+      "0xfffffff00bb85eb8 __collect_preemption_disable_measurement+0x16c",
+      "0xfffffff00b9ed088 _turnstile_update_inheritor_priority_chain+0x45c",
+      "0xfffffff00b94dc0c _ipc_mqueue_receive_on_thread_and_unlock+0x2e0",
+      "0xfffffff00b94d830 _ipc_mqueue_receive+0x4c",
+      "0xfffffff00b9633c0 _mach_msg_trap_receive+0x1ac",
+      "0xfffffff00b963730 _mach_msg2_trap+0x320",
+      "0xfffffff00bb6a06c _mach_syscall+0x1b0"
+    ],
+    "captures": {
+      "screen-13": "58818c8fbfd9d112da8b9e4377e1b7288358a6d0e622d8116891a81105feca98",
+      "screen-70": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+      "screen-50": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+      "screen-25": "10e3bc4518423d24108c03c0bfe16350f554b77fc8a34383d5a76438cd3e1404",
+      "screen-35": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d"
+    }
+  },
+  "refresh-90": {
+    "sha256": "c8b7ef04b12db9d3025d7a090668f9e04d705ca0639cd4d1fce719a041912195",
+    "sample_seconds": 90,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 2147483648,
+    "screenshot_sha256": "c3b3d73f6bbb08ab3fa3dfa65d01f89916ba25d37a4f5fbd8cd2202edaa58077",
+    "clock_interface": {
+      "stage": 6,
+      "kext": 0
+    },
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967667,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 15,
+      "map_pid": 104,
+      "jit_seen": 363,
+      "jit_denied": 0,
+      "jit_ok": 363,
+      "jit_error": 0,
+      "file_error": 0,
+      "file_bits": 15,
+      "renderer_jit": 363
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 2,
+      "legacy_swap_rejected_count": 381,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 90,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 7,
+      "legacy_rej_reason": 3,
+      "legacy_retired_frames": 2,
+      "gop_width": 800,
+      "gop_height": 600,
+      "swap_validation_calls": 383,
+      "transfer_calls": 2,
+      "swap_timeouts": 0,
+      "copy_n": 2,
+      "presented_generation": 0,
+      "retired_generation": 0
+    },
+    "refresh": {
+      "hz": 120,
+      "armed": 0,
+      "sent": 0,
+      "idle": 0,
+      "late": 0,
+      "started": 1,
+      "rate_reports": 1
+    },
+    "panic": true,
+    "panic_bytes": 145374,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 504111,
+      "nvme_writes": 0,
+      "translations": 1512348,
+      "trace_sha256": "d61eef5edfbd228d7080d014797422ad7b3d625571e08c46e500583dd16de670"
+    },
+    "process_list_complete": false,
+    "trace_scope": "QEMU DMA transactions checked",
+    "pixel_count": 0,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 0,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "dbc3d45476f20d2f438a4bd791c79d20a3dd63b965b398a40af85ce3b16df564",
+    "services": {},
+    "records": [
+      "[    6.077262]: GK3Clock: local Ethernet clock identity published, no uplink",
+      "[    6.077298]: GK3Metal: registered stage=5 graphics=0 id=100000173 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    6.720792]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)",
+      "[   11.610400]: process_is_plugin_host: running binary \"sh\" in keys-off mode due to identity: com.apple.shSandbox apply: clocksyncd[131] <bytes>IOTimeSyncDaemonService::registerProcess 131",
+      "[   11.640155]: Sandbox apply: trustd[127] <bytes>IOTimeSyncDaemonService::registerProcess 104",
+      "[   30.720399]: process_is_plugin_host: running binary \"com.apple.audio.SandboxHelper\" in keys-off mode due to entitlement: com.apple.security.cs.disable-library-validationSandbox apply: com.apple.audio.SandboxHelpe",
+      "[   38.074413]: IOTimeSyncDaemonService::registerProcess 307"
+    ],
+    "deny_dynamic_code": false,
+    "reason": "panic(cpu 5 caller 0xfffffff00c25dfd0): preemption disable timeout exceeded: 10.418 ms >= 5.0 ms (start: 1110870377, end: 1111120426)",
+    "stack": [
+      "0xfffffff00c25dfd0 _kern_timeout_try_panic+0x294",
+      "0xfffffff00bb85eb8 __collect_preemption_disable_measurement+0x16c",
+      "0xfffffff00b9b1278 _thread_block_reason+0xf0",
+      "0xfffffff00b94d860 _ipc_mqueue_receive+0x7c",
+      "0xfffffff00b9633c0 _mach_msg_trap_receive+0x1ac",
+      "0xfffffff00b963730 _mach_msg2_trap+0x320",
+      "0xfffffff00bb6a06c _mach_syscall+0x1b0",
+      "0xfffffff00c28b3a8 _sleh_synchronous+0x680"
+    ],
+    "captures": {
+      "screen-13": "1ff8055c117f6c9dcb089bf1a1bab56f3c0313ff243171c3d1d09d069f320556",
+      "screen-70": "c3b3d73f6bbb08ab3fa3dfa65d01f89916ba25d37a4f5fbd8cd2202edaa58077",
+      "screen-50": "c3b3d73f6bbb08ab3fa3dfa65d01f89916ba25d37a4f5fbd8cd2202edaa58077",
+      "screen-25": "299723bc4f2c32b877da4398e245e55914136c34b500893d19a475cbe7045e34",
+      "screen-35": "c3b3d73f6bbb08ab3fa3dfa65d01f89916ba25d37a4f5fbd8cd2202edaa58077"
+    }
+  },
+  "geometry": {
+    "sha256": "c8b7ef04b12db9d3025d7a090668f9e04d705ca0639cd4d1fce719a041912195",
+    "sample_seconds": 43,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 2147483648,
+    "screenshot_sha256": "c3b3d73f6bbb08ab3fa3dfa65d01f89916ba25d37a4f5fbd8cd2202edaa58077",
+    "clock_interface": {
+      "stage": 6,
+      "kext": 0
+    },
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967667,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 15,
+      "map_pid": 104,
+      "jit_seen": 363,
+      "jit_denied": 0,
+      "jit_ok": 363,
+      "jit_error": 0,
+      "file_error": 0,
+      "file_bits": 15,
+      "renderer_jit": 363
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 2,
+      "legacy_swap_rejected_count": 146,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 90,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 7,
+      "legacy_rej_reason": 3,
+      "legacy_retired_frames": 2,
+      "gop_width": 800,
+      "gop_height": 600,
+      "swap_validation_calls": 148,
+      "transfer_calls": 2,
+      "swap_timeouts": 0,
+      "copy_n": 2,
+      "presented_generation": 0,
+      "retired_generation": 0
+    },
+    "refresh": {
+      "hz": 120,
+      "armed": 0,
+      "sent": 0,
+      "idle": 0,
+      "late": 0,
+      "started": 1,
+      "rate_reports": 1
+    },
+    "rejection": {
+      "rects": [
+        0,
+        0,
+        1600,
+        1200,
+        0,
+        0,
+        800,
+        600
+      ],
+      "size": [
+        800,
+        600
+      ],
+      "state": [
+        1,
+        0,
+        0
+      ],
+      "options": [
+        0,
+        0,
+        0
+      ],
+      "surface": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "panic": true,
+    "panic_bytes": 147597,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 438820,
+      "nvme_writes": 0,
+      "translations": 1316475,
+      "trace_sha256": "b26608f6cdd29ca908798a1454419d16d50ccd092f71ee8a14f787acd9fcd69b"
+    },
+    "process_list_complete": false,
+    "trace_scope": "QEMU DMA transactions checked",
+    "pixel_count": 0,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 0,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "6abaf871602c408ad9122efb6c491197f585d133bf7388956300d32b00921dcf",
+    "services": {},
+    "records": [
+      "[    6.263247]: GK3Clock: local Ethernet clock identity published, no uplink",
+      "[    6.263273]: GK3Metal: registered stage=5 graphics=0 id=100000173 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    6.907162]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)",
+      "[   12.983886]: process_is_plugin_host: running binary \"sh\" in keys-off mode due to identity: com.apple.shSandbox: usbmuxd(78) deny(1) file-map-executable /System/Library/Templates/Data/Library/Apple/System/Library/",
+      "[   13.071349]: IOTimeSyncDaemonService::registerProcess 104",
+      "[   32.927407]: process_is_plugin_host: running binary \"com.apple.audio.SandboxHelper\" in keys-off mode due to entitlement: com.apple.security.cs.disable-library-validationSandbox apply: com.apple.audio.SandboxHelpe",
+      "[   39.074532]: IOTimeSyncDaemonService::registerProcess 321"
+    ],
+    "deny_dynamic_code": false,
+    "reason": "panic(cpu 5 caller 0xfffffff00c25dfd0): preemption disable timeout exceeded: 19.460 ms >= 5.0 ms (start: 1018833965, end: 1019301023)",
+    "stack": [
+      "0xfffffff00c25dfd0 _kern_timeout_try_panic+0x294",
+      "0xfffffff00bb85eb8 __collect_preemption_disable_measurement+0x16c",
+      "0xfffffff00b9b234c _thread_invoke+0x240",
+      "0xfffffff00b9b1288 _thread_block_reason+0x100",
+      "0xfffffff00b96d1f4 _delay_for_interval+0x94",
+      "0xfffffff00c22f750 __ZN10GaokunNvme5QueueIN12_GLOBAL__N_13BusEE4readEyj+0x174",
+      "0xfffffff00c23018c __ZN15GaokunNvmeBlock5serveIN12_GLOBAL__N_13BusEEEPKcRN10GaokunNvme5QueueIT_EERjRy+0x164",
+      "0xfffffff00c22e650 __ZN12_GLOBAL__N_17publishERN10GaokunNvme6ReportEPj+0x4d0"
+    ],
+    "captures": {
+      "screen-13": "1ff8055c117f6c9dcb089bf1a1bab56f3c0313ff243171c3d1d09d069f320556",
+      "screen-25": "299723bc4f2c32b877da4398e245e55914136c34b500893d19a475cbe7045e34",
+      "screen-35": "c3b3d73f6bbb08ab3fa3dfa65d01f89916ba25d37a4f5fbd8cd2202edaa58077"
+    }
+  },
+  "native_size": {
+    "sha256": "c8b7ef04b12db9d3025d7a090668f9e04d705ca0639cd4d1fce719a041912195",
+    "sample_seconds": 65,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 2147483648,
+    "screenshot_sha256": "c3b3d73f6bbb08ab3fa3dfa65d01f89916ba25d37a4f5fbd8cd2202edaa58077",
+    "clock_interface": {
+      "stage": 6,
+      "kext": 0
+    },
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967667,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 15,
+      "map_pid": 104,
+      "jit_seen": 363,
+      "jit_denied": 0,
+      "jit_ok": 363,
+      "jit_error": 0,
+      "file_error": 0,
+      "file_bits": 15,
+      "renderer_jit": 363
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 2,
+      "legacy_swap_rejected_count": 1207,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 90,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 7,
+      "legacy_rej_reason": 3,
+      "legacy_retired_frames": 2,
+      "gop_width": 800,
+      "gop_height": 600,
+      "swap_validation_calls": 1209,
+      "transfer_calls": 2,
+      "swap_timeouts": 0,
+      "copy_n": 2,
+      "presented_generation": 0,
+      "retired_generation": 0
+    },
+    "refresh": {
+      "hz": 120,
+      "armed": 0,
+      "sent": 0,
+      "idle": 0,
+      "late": 0,
+      "started": 1,
+      "rate_reports": 1
+    },
+    "rejection": {
+      "rects": [
+        0,
+        0,
+        1600,
+        1200,
+        0,
+        0,
+        800,
+        600
+      ],
+      "size": [
+        800,
+        600
+      ],
+      "state": [
+        1,
+        0,
+        0
+      ],
+      "options": [
+        0,
+        0,
+        0
+      ],
+      "surface": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "panic": false,
+    "panic_bytes": 0,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 751008,
+      "nvme_writes": 0,
+      "translations": 2253039,
+      "trace_sha256": "f62a8bc39a302f622d171b8113b32af652d37fee02e4ad91ba690ea3adc5f7b4"
+    },
+    "process_list_complete": true,
+    "trace_scope": "QEMU DMA transactions checked",
+    "pixel_count": 0,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 446,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "7025900031d39fb39d433ec5cfdf4ea564987722ca84e6f9bc48e70d9f3efb78",
+    "services": {
+      "loginwindow": 110,
+      "WindowServer": 104,
+      "securityd": 79,
+      "opendirectoryd": 73,
+      "configd": 45,
+      "notifyd": 98,
+      "logd": 31,
+      "launchd": 1
+    },
+    "records": [
+      "[    6.050654]: GK3Clock: local Ethernet clock identity published, no uplink",
+      "[    6.050679]: GK3Metal: registered stage=5 graphics=0 id=100000173 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    6.647070]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)",
+      "[   11.186898]: process_is_plugin_host: running binary \"sh\" in keys-off mode due to identity: com.apple.shIOTimeSyncDaemonService::registerProcess 132",
+      "[   11.207010]: IOTimeSyncDaemonService::registerProcess 104"
+    ],
+    "deny_dynamic_code": false,
+    "main_thread": [
+      "0x180548c20",
+      "0x18055b960"
+    ],
+    "captures": {
+      "screen-13": "1ff8055c117f6c9dcb089bf1a1bab56f3c0313ff243171c3d1d09d069f320556",
+      "screen-50": "c3b3d73f6bbb08ab3fa3dfa65d01f89916ba25d37a4f5fbd8cd2202edaa58077",
+      "screen-25": "299723bc4f2c32b877da4398e245e55914136c34b500893d19a475cbe7045e34",
+      "screen-35": "c3b3d73f6bbb08ab3fa3dfa65d01f89916ba25d37a4f5fbd8cd2202edaa58077"
+    }
+  },
+  "scaled_2g": {
+    "sha256": "4175f3d59a6bec1a905c13ba11a50b81639b7dfb68a740ce246b8e72039aedae",
+    "sample_seconds": 90,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 2147483648,
+    "screenshot_sha256": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+    "clock_interface": {
+      "stage": 6,
+      "kext": 0
+    },
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967667,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 15,
+      "map_pid": 104,
+      "jit_seen": 371,
+      "jit_denied": 0,
+      "jit_ok": 371,
+      "jit_error": 0,
+      "file_error": 0,
+      "file_bits": 15,
+      "renderer_jit": 371
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 525,
+      "legacy_swap_rejected_count": 0,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 90,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 7,
+      "legacy_rej_reason": 0,
+      "legacy_retired_frames": 525,
+      "gop_width": 800,
+      "gop_height": 600,
+      "swap_validation_calls": 525,
+      "transfer_calls": 525,
+      "swap_timeouts": 0,
+      "copy_n": 525,
+      "presented_generation": 0,
+      "retired_generation": 0,
+      "scaled_frames": 523,
+      "last_lit_pixels": 479496
+    },
+    "refresh": {
+      "hz": 120,
+      "armed": 0,
+      "sent": 0,
+      "idle": 0,
+      "late": 0,
+      "started": 1,
+      "rate_reports": 1
+    },
+    "rejection": {
+      "rects": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "size": [
+        0,
+        0
+      ],
+      "state": [
+        0,
+        0,
+        0
+      ],
+      "options": [
+        0,
+        0,
+        0
+      ],
+      "surface": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "panic": true,
+    "panic_bytes": 34275,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 920795,
+      "nvme_writes": 0,
+      "translations": 2762400,
+      "trace_sha256": "b74389a5d57f5a7672939a79bd4e489bd2e8c0fd932c5e1929337a2a4367128c"
+    },
+    "process_list_complete": false,
+    "trace_scope": "QEMU DMA transactions checked",
+    "pixel_count": 479496,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 446,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "8c026df058492cdeee13a33c013737d3b45bea3cd1dbc74c901003eccf82c1af",
+    "services": {},
+    "records": [
+      "[    6.098575]: GK3Clock: local Ethernet clock identity published, no uplink",
+      "[    6.098605]: GK3Metal: registered stage=5 graphics=0 id=100000173 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    6.685043]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)",
+      "[   11.414146]: sandboxd rejected approval request from nehelper for kTCCServiceSystemPolicyAllFiles (/private/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/com.apple.nehelper/TemporaryItems): deniedSystem Policy:",
+      "[   11.515351]: Sandbox apply: analyticsd[123] <bytes>IOTimeSyncDaemonService::registerProcess 104"
+    ],
+    "deny_dynamic_code": false,
+    "reason": "panic(cpu 0 caller 0xfffffff00c25e8a8): preemption disable timeout exceeded: 5.4 ms >= 5.0 ms (start: 2027897166, end: 2028017274)",
+    "stack": [
+      "0xfffffff00c25e8a8 _kern_timeout_try_panic+0x294",
+      "0xfffffff00bb85eb8 __collect_preemption_disable_measurement+0x16c",
+      "0xfffffff00bad6b18 _vm_page_grab_prime+0xb0",
+      "0xfffffff00ba6d988 _vm_fault_internal+0x5e8",
+      "0xfffffff00ba70fb8 _vm_fault$XNU_INTERNAL+0x44",
+      "0xfffffff00bb792dc _handle_user_abort+0x134",
+      "0xfffffff00c28bad4 _sleh_synchronous+0x4d4",
+      "0xfffffff00bb78854 _fleh_synchronous+0x14"
+    ],
+    "captures": {
+      "screen-13": "1ff8055c117f6c9dcb089bf1a1bab56f3c0313ff243171c3d1d09d069f320556",
+      "screen-70": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+      "screen-50": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+      "screen-25": "299723bc4f2c32b877da4398e245e55914136c34b500893d19a475cbe7045e34",
+      "screen-35": "3b35bca6999b6d43c626dd755a7fe6e53a827f4bc359ea92c3be562022d6b19c"
+    }
+  },
+  "jit_early_timeout": {
+    "sha256": "c8b7ef04b12db9d3025d7a090668f9e04d705ca0639cd4d1fce719a041912195",
+    "sample_seconds": 45,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 2147483648,
+    "screenshot_sha256": "c8b8b25816927816e2f979b2ea35d1cd08a2eb080e5b8c740b31b9fec600b245",
+    "clock_interface": {
+      "stage": 6,
+      "kext": 0
+    },
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967667,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 0,
+      "map_pid": 0,
+      "jit_seen": 0,
+      "jit_denied": 0,
+      "jit_ok": 0,
+      "jit_error": 0,
+      "file_error": 0,
+      "file_bits": 0,
+      "renderer_jit": 0
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 0,
+      "legacy_swap_rejected_count": 0,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 42,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 1,
+      "legacy_rej_reason": 0,
+      "legacy_retired_frames": 0
+    },
+    "panic": true,
+    "panic_bytes": 78580,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 80652,
+      "nvme_writes": 0,
+      "translations": 241971,
+      "trace_sha256": "0dad69a7691628852ee1478863bf326737d96277f177cdc16df5b42aa1c9746f"
+    },
+    "process_list_complete": false,
+    "trace_scope": "QEMU DMA transactions checked",
+    "pixel_count": 350012,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 0,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "b5a0773ff0fa88ca4afbe9d78479b38547c03550e775da6f78029b369ae38133",
+    "services": {},
+    "records": [
+      "[    6.143258]: GK3Clock: local Ethernet clock identity published, no uplink",
+      "[    6.143284]: GK3Metal: registered stage=5 graphics=0 id=100000173 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    6.776508]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)"
+    ],
+    "deny_dynamic_code": false,
+    "reason": "panic(cpu 0 caller 0xfffffff00c25dfd0): preemption disable timeout exceeded: 20.959 ms >= 5.0 ms (start: 276013837, end: 276516866)",
+    "stack": [
+      "0xfffffff00c25dfd0 _kern_timeout_try_panic+0x294",
+      "0xfffffff00bb85eb8 __collect_preemption_disable_measurement+0x16c",
+      "0xfffffff00b9af870 _assert_wait_deadline+0x80",
+      "0xfffffff00b96d1ec _delay_for_interval+0x8c",
+      "0xfffffff00c22f750 __ZN10GaokunNvme5QueueIN12_GLOBAL__N_13BusEE4readEyj+0x174",
+      "0xfffffff00c23018c __ZN15GaokunNvmeBlock5serveIN12_GLOBAL__N_13BusEEEPKcRN10GaokunNvme5QueueIT_EERjRy+0x164",
+      "0xfffffff00c22e650 __ZN12_GLOBAL__N_17publishERN10GaokunNvme6ReportEPj+0x4d0",
+      "0xfffffff00c22ec24 __ZN10GaokunNvme8identifyIN12_GLOBAL__N_13BusEEEPKcRT_RNS_6ReportEPj+0x59c"
+    ],
+    "captures": {}
+  },
+  "login_sample": {
+    "sha256": "4175f3d59a6bec1a905c13ba11a50b81639b7dfb68a740ce246b8e72039aedae",
+    "sample_seconds": 120,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 6442450944,
+    "screenshot_sha256": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+    "clock_interface": {
+      "stage": 6,
+      "kext": 0
+    },
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967667,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 15,
+      "map_pid": 104,
+      "jit_seen": 375,
+      "jit_denied": 0,
+      "jit_ok": 375,
+      "jit_error": 0,
+      "file_error": 0,
+      "file_bits": 15,
+      "renderer_jit": 375
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 1602,
+      "legacy_swap_rejected_count": 0,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 48,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 8,
+      "legacy_rej_reason": 0,
+      "legacy_retired_frames": 1602,
+      "gop_width": 800,
+      "gop_height": 600,
+      "swap_validation_calls": 1602,
+      "transfer_calls": 1602,
+      "swap_timeouts": 0,
+      "copy_n": 1602,
+      "presented_generation": 0,
+      "retired_generation": 0,
+      "scaled_frames": 1600,
+      "last_lit_pixels": 479496
+    },
+    "refresh": {
+      "hz": 120,
+      "armed": 0,
+      "sent": 0,
+      "idle": 0,
+      "late": 0,
+      "started": 1,
+      "rate_reports": 1
+    },
+    "rejection": {
+      "rects": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "size": [
+        0,
+        0
+      ],
+      "state": [
+        0,
+        0,
+        0
+      ],
+      "options": [
+        0,
+        0,
+        0
+      ],
+      "surface": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "panic": true,
+    "panic_bytes": 6841,
+    "dma": null,
+    "process_list_complete": false,
+    "trace_scope": "Display-only sample. No independent QEMU DMA trace.",
+    "pixel_count": 479496,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 0,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "dae2c2bbd48c938d20783fd57e2c3044368483f4b150ba57c322a289626550a8",
+    "services": {},
+    "records": [
+      "[    6.510282]: GK3Clock: local Ethernet clock identity published, no uplink",
+      "[    6.510307]: GK3Metal: registered stage=5 graphics=0 id=100000173 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    7.127880]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)",
+      "[   10.531356]: Sandbox apply: usbmuxd[78] <bytes>Sandbox apply: clocksyncd[132] <bytes>IOTimeSyncDaemonService::registerProcess 132",
+      "[   10.558373]: process_is_plugin_host: running binary \"bash\" in keys-off mode due to identity: com.apple.bashIOTimeSyncDaemonService::registerProcess 104",
+      "[   28.267909]: IOTimeSyncDaemonService::registerProcess 328",
+      "[   31.521989]: Sandbox: systemstats(338) deny(1) mach-lookup com.apple.cmio.registerassistantserviceSandbox: systemstats(338) deny(1) mach-lookup com.apple.cmio.registerassistantservice.system-extensionsSandbox app"
+    ],
+    "deny_dynamic_code": false,
+    "reason": "panic(cpu 0 caller 0xfffffff00c25e8a8): preemption disable timeout exceeded: gross 6.236 ms, net 6.233 ms >= 5.0 ms (start: 1947267430, end: 1947417111)",
+    "stack": [
+      "0xfffffff00c25e8a8 _kern_timeout_try_panic+0x294",
+      "0xfffffff00bb85eb8 __collect_preemption_disable_measurement+0x16c",
+      "0xfffffff00beb0500 _kqueue_scan+0x9d8",
+      "0xfffffff00beb0d64 _kevent_modern_internal+0x22c",
+      "0xfffffff00c22823c _workq_handle_stack_events+0xa0",
+      "0xfffffff00be82d58 _workq_kernreturn+0x3dc",
+      "0xfffffff00c045a90 _unix_syscall+0x314",
+      "0xfffffff00c28baa0 _sleh_synchronous+0x4a0"
+    ],
+    "captures": {
+      "screen-13": "58818c8fbfd9d112da8b9e4377e1b7288358a6d0e622d8116891a81105feca98",
+      "screen-70": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+      "screen-50": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+      "screen-25": "10e3bc4518423d24108c03c0bfe16350f554b77fc8a34383d5a76438cd3e1404",
+      "screen-35": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d"
+    }
+  },
+  "no_trace": {
+    "sha256": "4175f3d59a6bec1a905c13ba11a50b81639b7dfb68a740ce246b8e72039aedae",
+    "sample_seconds": 100,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "window_bytes": 6442450944,
+    "screenshot_sha256": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+    "clock_interface": {
+      "stage": 6,
+      "kext": 0
+    },
+    "metal": {
+      "stage": 5,
+      "kext": 0,
+      "registry_id": 4294967667,
+      "files": 12,
+      "failed": 0,
+      "status": 0,
+      "bundle_check_stage": 5
+    },
+    "ws": {
+      "map_bits": 15,
+      "map_pid": 104,
+      "jit_seen": 375,
+      "jit_denied": 0,
+      "jit_ok": 375,
+      "jit_error": 0,
+      "file_error": 0,
+      "file_bits": 15,
+      "renderer_jit": 375
+    },
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 2142,
+      "legacy_swap_rejected_count": 0,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 48,
+      "legacy_client_status": 0,
+      "legacy_client_calls": 8,
+      "legacy_rej_reason": 0,
+      "legacy_retired_frames": 2141,
+      "gop_width": 800,
+      "gop_height": 600,
+      "swap_validation_calls": 2142,
+      "transfer_calls": 2141,
+      "swap_timeouts": 0,
+      "copy_n": 2141,
+      "presented_generation": 0,
+      "retired_generation": 0,
+      "scaled_frames": 2139,
+      "last_lit_pixels": 479496
+    },
+    "refresh": {
+      "hz": 120,
+      "armed": 0,
+      "sent": 0,
+      "idle": 0,
+      "late": 0,
+      "started": 1,
+      "rate_reports": 1
+    },
+    "rejection": {
+      "rects": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "size": [
+        0,
+        0
+      ],
+      "state": [
+        0,
+        0,
+        0
+      ],
+      "options": [
+        0,
+        0,
+        0
+      ],
+      "surface": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "panic": false,
+    "panic_bytes": 0,
+    "dma": null,
+    "process_list_complete": true,
+    "trace_scope": "Display-only sample. No independent QEMU DMA trace.",
+    "pixel_count": 479496,
+    "ramdisk_failures": 0,
+    "pressure_kills_logged": 0,
+    "seed": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b",
+    "log_sha256": "215e9c80a5f15e0e5f99f6d210dcd17b0e1f3db01107433eff91e68fc7bbcc36",
+    "services": {
+      "clocksyncd": 132,
+      "loginwindow": 109,
+      "WindowServer": 104,
+      "configd": 45,
+      "logd": 31,
+      "opendirectoryd": 73,
+      "notifyd": 98,
+      "securityd": 79,
+      "launchd": 1
+    },
+    "records": [
+      "[    6.479385]: GK3Clock: local Ethernet clock identity published, no uplink",
+      "[    6.479418]: GK3Metal: registered stage=5 graphics=0 id=100000173 plugin=GaokunCpuMetal26 class=XnuCpuMetalDevice",
+      "[    7.049051]: owner Data: GPU addon 12 files, 12 written, 0 same, 0 failed (0); GPUBundles stage 5, status 0, protected 47 (0)",
+      "[   10.481708]: process_is_plugin_host: running binary \"sh\" in keys-off mode due to identity: com.apple.shsandboxd rejected approval request from nehelper for kTCCServiceSystemPolicyAllFiles (/private/var/folders/zz",
+      "[   10.555057]: IOTimeSyncDaemonService::registerProcess 104",
+      "[   29.032325]: IOTimeSyncDaemonService::registerProcess 329",
+      "[   31.390473]: IOTimeSyncDaemonService::registerProcess 340"
+    ],
+    "deny_dynamic_code": false,
+    "main_thread": [
+      "0x180548c20",
+      "0x18055b960",
+      "0x184ebe090",
+      "0x184ebde20",
+      "0x184ebede4",
+      "0x1b5ed9a70",
+      "0x18e1e9a48",
+      "0x18e1f0834",
+      "0x18e197860",
+      "0x18e1696a8",
+      "0x182acf1ec",
+      "0x182ad4234",
+      "0x1827aa9d0",
+      "0x1827a55bc",
+      "0x18293b318",
+      "0x1827309e0",
+      "0x182730ad0",
+      "0x182776fd0",
+      "0x182775770",
+      "0x182776060",
+      "0x182775ea0",
+      "0x1025cc7c4",
+      "0x1804b8f8c",
+      "0x7ffffffffffc"
+    ],
+    "captures": {
+      "screen-13": "58818c8fbfd9d112da8b9e4377e1b7288358a6d0e622d8116891a81105feca98",
+      "screen-70": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+      "screen-50": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d",
+      "screen-25": "10e3bc4518423d24108c03c0bfe16350f554b77fc8a34383d5a76438cd3e1404",
+      "screen-35": "e53381c949c40ad9a97a048d47211d4e001122aa7d29e7f24e71fb5bbc0ab88d"
+    }
+  }
+}

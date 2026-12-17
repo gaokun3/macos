@@ -1,0 +1,97 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9622,7 +9622,7 @@
+ 	/* The plugin is a file of the Data volume's /Library/GPUBundles (GPUBundles/ files of the addon), not a union view. */
+ 	vnode_t probe = NULLVP;
+ 	native_gpu_addon_stage = 1;
+-	native_gpu_addon_status = vnode_lookup("/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist", 0, &probe,
++	native_gpu_addon_status = vnode_lookup("/Library/GPUBundles/GaokunCpuMetal26.bundle/Contents/Info.plist", 0, &probe,
+ 	    vfs_context_current());
+ 	if (!native_gpu_addon_status) {
+ 		vnode_put(probe);
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -275,6 +275,23 @@
+  * XXX usage is PROT_* from an interface perspective.  Thus the values of
+  * XXX VM_PROT_* and PROT_* need to correspond.
+  */
++/* Only count the recovered plugin's code mappings in the isolated VM. */
++uint32_t gk_ws_map_bits, gk_ws_map_pid, gk_ws_jit_seen, gk_ws_jit_denied;
++uint32_t gk_ws_jit_ok, gk_ws_jit_error, gk_ws_file_error, gk_ws_file_bits;
++
++static uint32_t
++gk_ws_image_bit(vnode_t vp)
++{
++    const char *name = vnode_getname(vp);
++    if (!name) return 0;
++    uint32_t bit = !strcmp(name,"XnuCpuMetal") ? 1 :
++        !strcmp(name,"libxnu_m2v.dylib") ? 2 :
++        !strcmp(name,"libvulkan.1.dylib") ? 4 :
++        !strcmp(name,"libvulkan_lvp.dylib") ? 8 : 0;
++    vnode_putname(name);
++    return bit;
++}
++
+ int
+ mmap(proc_t p, struct mmap_args *uap, user_addr_t *retval)
+ {
+@@ -475,8 +492,19 @@
+ 		}
+ 	}
+ 
++	const bool gk_ws = ((flags & MAP_JIT) || (prot & PROT_EXEC)) &&
++	    !strcmp(p->p_comm, "WindowServer");
++	uint32_t gk_file = 0;
++	if (gk_ws && (flags & MAP_JIT)) {
++		__atomic_fetch_add(&gk_ws_jit_seen, 1, __ATOMIC_RELAXED);
++	}
++
+ 	/* Entitlement check against code signing monitor */
+ 	if ((flags & MAP_JIT) && (vm_map_csm_allow_jit(user_map) != KERN_SUCCESS)) {
++		if (gk_ws) {
++			__atomic_fetch_add(&gk_ws_jit_denied, 1, __ATOMIC_RELAXED);
++			__atomic_store_n(&gk_ws_jit_error, EPERM, __ATOMIC_RELAXED);
++		}
+ 		printf("[%d] code signing monitor denies JIT mapping\n", proc_pid(p));
+ 		return EPERM;
+ 	}
+@@ -489,6 +517,10 @@
+ 		 */
+ 		error = mac_proc_check_map_anon(p, current_cached_proc_cred(p),
+ 		    user_addr, user_size, prot, flags, &maxprot);
++		if (error && gk_ws && (flags & MAP_JIT)) {
++			__atomic_fetch_add(&gk_ws_jit_denied, 1, __ATOMIC_RELAXED);
++			__atomic_store_n(&gk_ws_jit_error, error, __ATOMIC_RELAXED);
++		}
+ 		if (error) {
+ 			return EINVAL;
+ 		}
+@@ -587,6 +619,13 @@
+ 			goto bad;
+ 		}
+ 
++		if (gk_ws) {
++			gk_file = gk_ws_image_bit(vp);
++			if (gk_file) {
++				__atomic_fetch_or(&gk_ws_file_bits, gk_file, __ATOMIC_RELAXED);
++				__atomic_store_n(&gk_ws_map_pid, proc_pid(p), __ATOMIC_RELAXED);
++			}
++		}
+ 		AUDIT_ARG(vnpath, vp, ARG_VNODE1);
+ 
+ 		/*
+@@ -948,6 +987,14 @@
+ 		break;
+ 	}
+ bad:
++	if (gk_file && !error) {
++		__atomic_fetch_or(&gk_ws_map_bits, gk_file, __ATOMIC_RELAXED);
++	} else if (gk_file) {
++		__atomic_store_n(&gk_ws_file_error, error, __ATOMIC_RELAXED);
++	}
++	if (gk_ws && (flags & MAP_JIT) && !error) {
++		__atomic_fetch_add(&gk_ws_jit_ok, 1, __ATOMIC_RELAXED);
++	}
+ 	if (pager != MEMORY_OBJECT_NULL) {
+ 		/*
+ 		 * Release the reference on the pager.

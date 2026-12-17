@@ -1,0 +1,12 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -23,7 +23,8 @@
+ #include "LoaderInputs.h"
+ 
+ #define WINDOW_SIZE  SIZE_256MB
+-#define BLOCK_SIZE   SIZE_2MB
++// The XNU bootstrap maps ARM64 16-KiB L2 blocks. Match VA and PA offsets.
++#define BLOCK_SIZE   SIZE_32MB
+ // The largest kernel file read: the default window. A macOS kernel collection is about 137 MiB; the window check
+ // below still bounds the kernel with everything placed after it.
+ #define KERNEL_LIMIT SIZE_256MB

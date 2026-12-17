@@ -1,0 +1,70 @@
+schema_version = 2
+
+[board]
+name = "gaokun3"
+soc = "sc8280xp"
+soc_source = "sc8280xp"
+os_profile = "macos-27.3-26C5035r"
+description = "MateBook E Go SC8280XP, macOS 26C5035r, local integration"
+kit = "gaokun3"
+
+[arch]
+page_size = 16384
+
+[components]
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "RamBlock", "AppleKeyStoreState", "GopFramebuffer", "XnuPrelink", "DarwinBoot"]
+
+[kernel]
+defconfig = "gaokun3_macos_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sc8280xp.config", "os:configs/macos.config"]
+patch_series = ["arch:patches/xnu/series","device:patches/xnu/soc.series","os:patches/xnu/series","device:patches/xnu/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "component:RamBlock",
+  "component:AppleKeyStoreState",
+  "component:SoftwareAES",
+  "build-gop-legacy-display-27.py",
+  "build-gaokun3.py",
+]
+
+[device_tree]
+source = "device:dts/gaokun3.dts"
+include_dirs = ["soc:dts"]
+
+[package]
+unixnu = "../../.build/src/UniXNU"
+[package.defconfig]
+"macos-27.3-26C5035r" = "gaokun3_macos_defconfig"
+
+[payload]
+volume = "GAOKUN3"
+size_mib = 256
+loader = "firmware"
+title = "Gaokun3 local integration"
+kernel_args = ["-v","debug=0x14e","keepsyms=1","cpus=7","smp=1","timebase-hz=24000000","gaokun-a690=1"]
+
+[payload.adt]
+chip_id = "6050"
+unique_chip_id = "required"
+owned_memory_size = "0x2e0000000"
+packed_data_ramdisk = true
+
+[adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 1
+"kern.maxvnodes" = 131072
+
+[payload.runtime]
+target = "macos27"
+build = "26C5035r"
+
+# Exact values recovered from the backed-up D30 /chosen and /product.
+[adt.chosen.u32]
+kernel-ctrr-to-be-enabled = 0
+
+[adt.product.string]
+artwork-display-gamut = "sRGB"

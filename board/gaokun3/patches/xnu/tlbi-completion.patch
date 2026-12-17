@@ -1,0 +1,13 @@
+--- a/osfmk/arm64/tlb.h
++++ b/osfmk/arm64/tlb.h
+@@ -56,6 +56,10 @@
+ #else
+ 	__builtin_arm_dsb(DSB_ISH);
+ #endif /* HAS_FEAT_XS */
++#if XNU_BOARD_GAOKUN3
++    /* Repeat broadcast completion for A78C and X1C. No local-only TLBI change. */
++    asm volatile ("tlbi vale1is, xzr; dsb ish" ::: "memory");
++#endif
+ 	__builtin_arm_isb(ISB_SY);
+ }
+ 

@@ -1,0 +1,296 @@
+{
+  "scope": "Local HVF only. UniXNU owner policy, not Apple seal authentication or a tablet boot.",
+  "device_ready": false,
+  "kernel_sha256": "a6a668ceacbdc69467117c6c428f4f1ea4d04015c9fd190e3d6faadc0a11ef4f",
+  "control_kernel_sha256": "973954211a759c4e8cedd1276c9c6c58f8290e7660379298eb14a9a32c6260bd",
+  "signed_table_sha256": "f10b77a0b2f0475c296a66c69ec3c1d26598dbca3e6b09751a0b1cc31af533b0",
+  "public_key_sha256": "896b32469a0214eae0b6384e100a6f9734503dce6816371988d02f2690dfe4fd",
+  "policy_blocks": 3538432,
+  "control": {
+    "case": "system",
+    "cpus": 7,
+    "sample_seconds": 25,
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "panic": true,
+    "panic_bytes": 12454,
+    "disk_sha256": "fee19ad82476cbc02431769b1f498f480038daa55379acfe6f376089c998a1f6",
+    "raw_volume_sha256": "40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70",
+    "storage": {
+      "verified": 1,
+      "published": 1,
+      "media": 4,
+      "requests": 242,
+      "bytes": 980480,
+      "event": 0,
+      "fault": 0
+    },
+    "root_wait": true,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3,
+        "5": 3,
+        "6": 3,
+        "7": 3,
+        "8": 3
+      },
+      "firmware_reads": 60,
+      "xnu_nvme_reads": 278,
+      "nvme_writes": 0,
+      "translations": 851,
+      "trace_sha256": "4ed708a271bab814aebf51237b2aa05f17a4043d39c5fbda2dd2e7ece242ab90"
+    },
+    "lines": [
+      "[    5.696597]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=548e0000",
+      "[    5.708305]: GK3Storage: GPT CRC OK APFS NXSB OK reads=35",
+      "[    5.716312]: nx_mount:1533: disk0s1 stable checkpoint indices: desc 2 data 4",
+      "[    5.716572]: GK3Storage: media AppleAPFSVolume Macintosh HD content=41504653-0000-11AA-AA11-00306543ECAC uuid=84581E99-85BE-4957-AC53-2947E887B3E4 write=0",
+      "[    5.716592]: BSD root: disk1s1, major 1, minor 3",
+      "[    5.721940]: nx_mount:1533: disk1 stable checkpoint indices: desc 2 data 4",
+      "[    5.723995]: apfs_log_op_with_proc:3290: disk1s1 mount-complete volume Macintosh HD, requested by: kernel_task (pid 0); parent: kernel_task (pid 0)"
+    ],
+    "log_sha256": "cf88d7852c9a1891c8ca2981126086346a895b6c015eb1086c21b231bd95ce64",
+    "root": {
+      "device": "disk1s1",
+      "root_vnode": true,
+      "owner_accepted": false,
+      "init_spawned": false
+    },
+    "first_panic": "panic(cpu 0 caller 0xfffffff00c2a3c94): rootvp not authenticated after mounting @bsd_init.c:1105",
+    "panic_log_sha256": "70712fe0be9245ad7d03e82733f6a5e4d8ab2276ed7ee3b4ae72bb55857de19b"
+  },
+  "verified": {
+    "case": "verified",
+    "cpus": 7,
+    "sample_seconds": 90,
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "panic": false,
+    "panic_bytes": 0,
+    "disk_sha256": "fee19ad82476cbc02431769b1f498f480038daa55379acfe6f376089c998a1f6",
+    "raw_volume_sha256": "40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70",
+    "storage": {
+      "verified": 1,
+      "published": 1,
+      "media": 4,
+      "requests": 276,
+      "bytes": 1627648,
+      "event": 0,
+      "fault": 0
+    },
+    "root_wait": true,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 60,
+      "xnu_nvme_reads": 439,
+      "nvme_writes": 0,
+      "translations": 1332,
+      "trace_sha256": "ada6e5ecdb68f4b3648e5b7f0621006f5fe0e1ae5c6ce85f012503032c244080"
+    },
+    "lines": [
+      "[    5.835816]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=5b494000",
+      "[    5.939686]: GK3Policy: signed table verified blocks=3538432",
+      "[    5.939693]: GK3Storage: GPT CRC OK APFS NXSB OK reads=35",
+      "[    5.948914]: nx_mount:1533: disk0s1 stable checkpoint indices: desc 2 data 4",
+      "[    5.949190]: GK3Storage: media AppleAPFSVolume Macintosh HD content=41504653-0000-11AA-AA11-00306543ECAC uuid=84581E99-85BE-4957-AC53-2947E887B3E4 write=0",
+      "[    5.949213]: BSD root: disk1s1, major 1, minor 3",
+      "[    5.956042]: nx_mount:1533: disk1 stable checkpoint indices: desc 2 data 4",
+      "[    5.957950]: apfs_log_op_with_proc:3290: disk1s1 mount-complete volume Macintosh HD, requested by: kernel_task (pid 0); parent: kernel_task (pid 0)",
+      "[    5.958104]: GK3Policy: read-only device and verified System UUID matched",
+      "[    5.959672]: load_init_program: attempting to load /sbin/launchd",
+      "[    5.968458]: shared_region: 0xbce42aa999160d55 [1(launchd)] check_np(0x16b1f3908) vm_shared_region_start_address() returned 0x1"
+    ],
+    "log_sha256": "8870af163d7739c509cc1be31d8688e39f1451091d40ffd9d01a97afbd115030",
+    "policy": {
+      "verified_policy": 1,
+      "verified_blocks": 404,
+      "rejected_blocks": 0,
+      "volume_matches": 1,
+      "apple_autherr": 80,
+      "readonly": 1,
+      "decision": 1,
+      "trust_enabled": 1
+    },
+    "root": {
+      "device": "disk1s1",
+      "root_vnode": true,
+      "owner_accepted": true,
+      "init_spawned": false
+    },
+    "first_panic": null,
+    "panic_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "invalid_signature": {
+    "case": "bad-policy",
+    "cpus": 2,
+    "sample_seconds": 19,
+    "processor_avail_count": 2,
+    "timer_test": {
+      "armed": 3,
+      "fired": 3,
+      "wrong": 0
+    },
+    "panic": false,
+    "panic_bytes": 0,
+    "disk_sha256": "fee19ad82476cbc02431769b1f498f480038daa55379acfe6f376089c998a1f6",
+    "raw_volume_sha256": "40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70",
+    "storage": {
+      "verified": 0,
+      "published": 0,
+      "media": 0,
+      "requests": 0,
+      "bytes": 0,
+      "event": 0,
+      "fault": 0
+    },
+    "root_wait": true,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 60,
+      "xnu_nvme_reads": 35,
+      "nvme_writes": 0,
+      "translations": 120,
+      "trace_sha256": "4c1a84187fa78973e5868189f5773c7f53611bdd6d7b9efb9865735d407efcfb"
+    },
+    "lines": [
+      "[    5.829634]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=5aa80000",
+      "[    5.857446]: GK3Storage: stopped policy-invalid status=0 cid=35 cqe=10023 GERROR=0 EVENT=0"
+    ],
+    "log_sha256": "b2c3cd85b6100649cd28febad1d1d2d3553a88c5a2ed047b6ed3f6a23688aa0e",
+    "policy": {
+      "verified_policy": 0,
+      "verified_blocks": 0,
+      "rejected_blocks": 0,
+      "volume_matches": 0,
+      "apple_autherr": 4294967295,
+      "readonly": 4294967295,
+      "decision": 4294967295,
+      "trust_enabled": 1
+    },
+    "root": {
+      "device": "",
+      "root_vnode": false,
+      "owner_accepted": false,
+      "init_spawned": false
+    },
+    "first_panic": null,
+    "panic_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "invalid_block": {
+    "case": "bad-block",
+    "cpus": 2,
+    "sample_seconds": 19,
+    "processor_avail_count": 2,
+    "timer_test": {
+      "armed": 3,
+      "fired": 3,
+      "wrong": 0
+    },
+    "panic": false,
+    "panic_bytes": 0,
+    "disk_sha256": "a7138f98327a4fa7cf218c38c159b229a43e05e31222e27e3191647ea1a8309a",
+    "raw_volume_sha256": null,
+    "storage": {
+      "verified": 1,
+      "published": 1,
+      "media": 2,
+      "requests": 8,
+      "bytes": 20480,
+      "event": 0,
+      "fault": 0
+    },
+    "root_wait": true,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 60,
+      "xnu_nvme_reads": 47,
+      "nvme_writes": 0,
+      "translations": 156,
+      "trace_sha256": "49f81d3627eec4338f8474d6200cd4a4e834f2a715a8c7cc41356623bcc4fbb0"
+    },
+    "lines": [
+      "[    5.796408]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=5aa80000",
+      "[    5.893237]: GK3Policy: signed table verified blocks=3538432",
+      "[    5.893241]: GK3Storage: GPT CRC OK APFS NXSB OK reads=35",
+      "[    5.894401]: GK3Policy: rejected block=256",
+      "[    5.894462]: GK3Storage: stopped policy-block status=0 cid=47 cqe=1002f GERROR=0 EVENT=0"
+    ],
+    "log_sha256": "04d9449cdaf936f4764401275cb91c2c662ac7e7dcf55e898aa3d1236ef7b554",
+    "policy": {
+      "verified_policy": 1,
+      "verified_blocks": 11,
+      "rejected_blocks": 1,
+      "volume_matches": 0,
+      "apple_autherr": 4294967295,
+      "readonly": 4294967295,
+      "decision": 4294967295,
+      "trust_enabled": 1
+    },
+    "root": {
+      "device": "",
+      "root_vnode": false,
+      "owner_accepted": false,
+      "init_spawned": false
+    },
+    "first_panic": null,
+    "panic_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}

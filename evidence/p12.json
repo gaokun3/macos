@@ -1,0 +1,52 @@
+{
+  "date": "2026-12-17",
+  "scope": "Ubuntu p12, Linux MSM + Mesa Turnip. Headless, no WindowServer, IOSurface, physical display or native macOS GPU submission.",
+  "kernel": "7.4.0-rc7-gaokun3-1",
+  "mesa_vulkan_drivers": "26.2.4-1ubuntu1~26.04.1",
+  "main_test": {
+    "sha256": "24f01e7f9ad7c54b9e65ab0e9edc6c9bc3e56ad5cdf6ccb16012342f47ba1a47",
+    "output": [
+      "probe: OK",
+      "physical=Turnip Adreno (TM) 690 vendor=0x5143 device=0x6090000 api=0x403162",
+      "calibrated_timestamps=false",
+      "AIR scale_and_offset samples=1000 mismatches=0",
+      "AIR colored_vertex+colored_fragment pixels=4096 mismatches=0",
+      "PASS A690 Metal AIR -> SPIR-V -> Mesa Turnip"
+    ]
+  },
+  "panel_test": {
+    "sha256": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f",
+    "output": [
+      "probe: OK",
+      "physical=Turnip Adreno (TM) 690 vendor=0x5143 device=0x6090000 api=0x403162",
+      "calibrated_timestamps=false",
+      "AIR scale_and_offset samples=1000 mismatches=0",
+      "AIR colored_vertex+colored_fragment pixels=4096 mismatches=0",
+      "BGRA8 2560x1600 frames=32 pixels=131072000 mismatches=0 warmup=2 encode_blit_wait_median_us=3265 p95_us=4042 max_us=4135",
+      "PASS A690 Metal AIR -> SPIR-V -> Mesa Turnip"
+    ],
+    "stats": {
+      "width": 2560,
+      "height": 1600,
+      "frames": 32,
+      "pixels": 131072000,
+      "mismatches": 0,
+      "warmup": 2,
+      "median_us": 3265,
+      "p95_us": 4042,
+      "max_us": 4135
+    },
+    "source_sha256": "748b86ce9fc1bd039428b770ebbcbeb3248073013ed4a1c9f69baa1efa360e9f",
+    "measurement": "Two warmups excluded. A different color and quadrant per frame. Host wall time from command buffer creation through render, readback blit and completion. Excludes per-frame CPU allocation and pixel comparison. Every measured pixel was compared."
+  },
+  "backup": {
+    "version": "D30 Screen",
+    "mounted_read_only": true,
+    "matched": 6,
+    "log_matches_boot_2280": true,
+    "log_sha256": "adb420ebdda55eb33d1b5c37259f9282171610c63a7f2a9b5911e52d0b5489e4",
+    "p5_unmounted": true,
+    "linux_boot_unchanged": true,
+    "firmware_digests_verified": 4
+  }
+}

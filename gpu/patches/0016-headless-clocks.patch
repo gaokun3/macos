@@ -1,0 +1,77 @@
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1321,9 +1321,16 @@
+         });
+     }
+     let mut missing = Vec::new();
++    // Native scanout may lack correlation between GPU ticks and the host clock.
++    // Do not advertise an extension or a time domain that is unavailable.
++    let calibrate = presentation || (
++        device.extensions.iter().any(|n| n.as_c_str() == ash::ext::calibrated_timestamps::NAME)
++        && TIME_DOMAINS.iter().all(|d| device.time_domains.contains(d))
++    );
+     for &extension in DEVICE_EXTENSIONS
+         .iter()
+         .filter(|&&extension| presentation || extension != ash::khr::swapchain::NAME)
++        .filter(|&&extension| calibrate || extension != ash::ext::calibrated_timestamps::NAME)
+     {
+         if !device
+             .extensions
+@@ -1380,7 +1387,7 @@
+         missing.extend(lacking);
+     }
+     for domain in TIME_DOMAINS {
+-        if !device.time_domains.contains(&domain) {
++        if calibrate && !device.time_domains.contains(&domain) {
+             missing.push(Missing::TimeDomain(time_domain_name(domain)));
+         }
+     }
+@@ -1452,6 +1459,7 @@
+         extensions: DEVICE_EXTENSIONS
+             .iter()
+             .filter(|&&extension| presentation || extension != ash::khr::swapchain::NAME)
++            .filter(|&&extension| calibrate || extension != ash::ext::calibrated_timestamps::NAME)
+             .chain(
+                 OPTIONAL_EXTENSIONS
+                     .iter()
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -311,7 +311,7 @@
+     /// What the device's timestamps count.
+     pub(crate) ticks: Ticks,
+     /// `VK_EXT_calibrated_timestamps`, the floor's: the GPU's clock read with the host's.
+-    pub(crate) calibrated: ash::ext::calibrated_timestamps::Device,
++    pub(crate) calibrated: Option<ash::ext::calibrated_timestamps::Device>,
+     /// Device creation enabled the attachment feedback loop (`floor::Capabilities::feedback_loop`):
+     /// every render pipeline takes its colour flag, and a draw reads an attachment of its pass
+     /// with the image in the feedback layout.
+@@ -871,7 +871,8 @@
+             properties.properties.limits.timestamp_period,
+             families[family as usize].timestamp_valid_bits,
+         );
+-        let calibrated = ash::ext::calibrated_timestamps::Device::new(vk_instance, &device);
++        let calibrated = capabilities.extensions.contains(&ash::ext::calibrated_timestamps::NAME)
++            .then(|| ash::ext::calibrated_timestamps::Device::new(vk_instance, &device));
+         // SAFETY: the device was made from `raw` with `capabilities.extensions`.
+         let imports = unsafe {
+             Imports::new(
+--- a/crates/metal2vulkan-runtime/src/times.rs
++++ b/crates/metal2vulkan-runtime/src/times.rs
+@@ -167,6 +167,8 @@
+ impl Calibration {
+     /// Reads the two clocks in one call, or None where the call fails.
+     pub(crate) fn read(core: &Core) -> Option<Calibration> {
++        // Completion can omit the absolute GPU time. Fences still decide retirement.
++        let calibrated = core.calibrated.as_ref()?;
+         let infos = [
+             vk::CalibratedTimestampInfoKHR::default().time_domain(vk::TimeDomainKHR::DEVICE),
+             vk::CalibratedTimestampInfoKHR::default().time_domain(HOST_DOMAIN),
+@@ -174,7 +176,7 @@
+         // The call's own time, counted with it (`Metrics::calibrations`): two clock reads.
+         let began = host_time();
+         // SAFETY: the device enables the extension (the floor's), and calibrates both domains.
+-        let read = unsafe { core.calibrated.get_calibrated_timestamps(&infos) };
++        let read = unsafe { calibrated.get_calibrated_timestamps(&infos) };
+         core.counters.calibrated(host_time().saturating_sub(began));
+         let (values, _) = read.ok()?;
+         let host = host_nanos(values[1])?;

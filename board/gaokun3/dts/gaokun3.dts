@@ -1,0 +1,20 @@
+/dts-v1/;
+/include/ "sc8280xp.dtsi"
+/delete-node/ &cpu1;
+
+/ {
+    model = "Huawei MateBook E Go (gaokun3)";
+    compatible = "huawei,gaokun3", "qcom,sc8280xp";
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0 0x80000000 3 0x80000000>;
+    };
+};
+
+&cpu0 { unixnu,cluster-type = "E"; };
+&cpu2 { unixnu,cluster-type = "E"; };
+&cpu3 { unixnu,cluster-type = "E"; };
+&cpu4 { unixnu,cluster-type = "P"; };
+&cpu5 { unixnu,cluster-type = "P"; };
+&cpu6 { unixnu,cluster-type = "P"; };
+&cpu7 { unixnu,cluster-type = "P"; };

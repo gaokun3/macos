@@ -1,0 +1,5 @@
+# Device-specific patches after the arm64e and macOS 27.3 series
+native-16k.patch
+stack-alignment.patch
+secondary-el2.patch
+tlbi-completion.patch

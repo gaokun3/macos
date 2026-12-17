@@ -1,0 +1,384 @@
+{
+  "scope": "Local QEMU HVF only. Private volatile Data, two authenticated read-only Apple volumes. No tablet changes or physical GPU submissions.",
+  "device_ready": false,
+  "source": "DevEslam1/UniXNU-pipa-macos27",
+  "revision": "13ed0feb5ba402dc44a7750718da509a72aecbbe",
+  "patch": "patches/xnu-12377/05-macos-lockdown-mode-state-public.patch",
+  "patch_sha256": "9e4dc0876f0ed3aff0dbb52445bd3455ff096d9d9338a9ac260d56d572cdd55f",
+  "control_call_sites": {
+    "image": "/usr/lib/system/libsystem_darwin.dylib",
+    "query": "security.mac.lockdown_mode_state_public",
+    "query_string": "0x181ef3d55",
+    "unslid_calls": [
+      "0x1806214a8",
+      "0x1806215c4",
+      "0x181ef2f24",
+      "0x181ef1344",
+      "0x1855af59c",
+      "0x185598620",
+      "0x181ef12d8",
+      "0x1855af59c",
+      "0x18559a1b0",
+      "0x1855ad2a4",
+      "0x1855abf78",
+      "0x18559de20",
+      "0x18559eab8",
+      "0x1855a8f54"
+    ],
+    "frames": [
+      "__os_lockdown_mode_enabled_block_invoke",
+      "__os_lockdown_mode_enabled_block_invoke.cold.1",
+      "abort_report_np",
+      "abort"
+    ]
+  },
+  "control": {
+    "case": "cache",
+    "cpus": 7,
+    "sample_seconds": 24,
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "panic": true,
+    "panic_bytes": 15038,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "raw_volume_sha256": "40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70",
+    "storage": {
+      "verified": 1,
+      "published": 1,
+      "media": 10,
+      "requests": 6482,
+      "bytes": 208309248,
+      "event": 0,
+      "fault": 0
+    },
+    "root_wait": true,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 50900,
+      "nvme_writes": 0,
+      "translations": 152715,
+      "trace_sha256": "856cac678cb49bce97ea7f19e3885b060610638f5c976a3a5913ce9d69ea3ed6"
+    },
+    "lines": [
+      "[    5.995849]: GK3Storage: VM Data disk started",
+      "[    6.091443]: apfs_log_op_with_proc:3290: disk2s1 mount-complete volume Data, requested by: init (pid 1); parent: kernel_task (pid 0)",
+      "[    6.100171]: owner Data: 18 firmlinks set, 1 skipped, status 0",
+      "[    6.101357]: owner Data: App cryptex  stage 1, status 19",
+      "[    6.102675]: owner Data: apfs_boot_util shim stage 5, status 0",
+      "[    7.949350]: [System Event] [190784413] [INFO] [Subsystem: launchd] [Event: mount-phase-1] Doing boot task",
+      "[    7.949423]: [System Event] [190786167] [INFO] [Subsystem: launchd] [Event: mount-phase-2] Doing boot task",
+      "[    8.668267]: [System Event] [208038418] [INFO] [Subsystem: launchd] [Event: boot] Early boot complete. Continuing system boot.",
+      "[    8.695025]: AMFI: Denying core dump for pid 1 (launchd)pid 1 exited -- exit reason namespace 2 subcode 0x6, description none",
+      "[    8.697265]: MACH Reboot"
+    ],
+    "log_sha256": "eca3484f21ffdc050f77eac358e2462ccba63faf9b2eb6491788a6880134141c",
+    "pid1": {
+      "pid": 1,
+      "name": "launchd",
+      "thread_count": 4,
+      "threads": [
+        {
+          "id": 278,
+          "state": 1,
+          "block_hint": 0,
+          "continuation": "_thread_suspended+0x0",
+          "resident_stack": false
+        },
+        {
+          "id": 279,
+          "state": 4,
+          "block_hint": 0,
+          "continuation": null,
+          "fault": {
+            "pc": "0x18a27d650",
+            "lr": "0x18a2b9960",
+            "far": "0x0",
+            "esr": "0x56000080",
+            "slide": "0x9d2c000",
+            "instruction": "03010054",
+            "user_returns": [
+              "0x18a34d4ac",
+              "0x18a34d5c8",
+              "0x18bc1ef28",
+              "0x18bc1d348",
+              "0x18f2db5a0",
+              "0x18f2c4624",
+              "0x18bc1d2dc",
+              "0x102b97260",
+              "0x102ba89fc",
+              "0x18f2db5a0",
+              "0x18f2c61b4",
+              "0x18f2d92a8",
+              "0x18f2d7f7c",
+              "0x18f2c9e24",
+              "0x18f2caabc",
+              "0x18f2d4f58"
+            ]
+          },
+          "resident_stack": true,
+          "frames": [
+            "_machine_switch_context+0x138"
+          ]
+        },
+        {
+          "id": 280,
+          "state": 1,
+          "block_hint": 0,
+          "continuation": "__sleep_continue+0x0",
+          "resident_stack": false
+        },
+        {
+          "id": 308,
+          "state": 1,
+          "block_hint": 15,
+          "continuation": "_workq_unpark_continue+0x0",
+          "resident_stack": false
+        }
+      ]
+    },
+    "cache": {
+      "stage": 6,
+      "status": 0,
+      "mount_status": 0,
+      "readonly": 1,
+      "authorized": 1,
+      "root_recheck": 1,
+      "native_union": 1
+    },
+    "policy": {
+      "verified_policy": 1,
+      "verified_blocks": 50864,
+      "rejected_blocks": 0,
+      "volume_matches": 7,
+      "apple_autherr": 80,
+      "readonly": 1,
+      "decision": 1,
+      "trust_enabled": 1
+    },
+    "root": {
+      "device": "disk4s1",
+      "root_vnode": true,
+      "owner_accepted": true,
+      "init_spawned": true
+    },
+    "first_panic": "panic(cpu 1 caller 0xfffffff00c2b23cc):  initproc exited -- exit reason namespace 2 subcode 0x6 description: none",
+    "panic_log_sha256": "7d890145f835e8977143de30b2242d7aee3685fac520da5a20bdd6a30a6758d6",
+    "data": {
+      "data_stage": 5,
+      "data_status": 0,
+      "data_readonly": 0,
+      "boot_manifest_status": 0,
+      "boot_shim_stage": 5,
+      "boot_shim_status": 0
+    },
+    "ramdisk": {
+      "ready": 1,
+      "sparse": 1,
+      "writes": 32,
+      "reads": 157,
+      "failures": 0,
+      "bytes": 3221225472
+    },
+    "seed": {
+      "uuid": "6AA92349-6415-46AE-9328-4F1217FF1F60",
+      "logical_bytes": 3221225472,
+      "seed_id": "d1e341f7d5e31aeda7f7c17fab5aa6d976dfcb7dd4d6cc7270ca78c9b6fca38a",
+      "bytes": 19755152,
+      "sha256": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b"
+    },
+    "public_state_sysctl": false,
+    "kernel_sha256": "b97786b4b99b8e3c0902022129fc6c965ad00cd558b30f306e1b2bb33755de5c",
+    "helper_sha256": "b12cd9bd0a2a532db3de24730d3901c4a8c561d031901576ab932cb4f73ea338",
+    "runtime_trust_sha256": "9d54861fd26bdd90fb762d7292fd3e30af0d964f5ac17255a9b42be5cd508156"
+  },
+  "candidate": {
+    "case": "cache",
+    "cpus": 7,
+    "sample_seconds": 90,
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "panic": false,
+    "panic_bytes": 0,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "raw_volume_sha256": "40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70",
+    "storage": {
+      "verified": 1,
+      "published": 1,
+      "media": 10,
+      "requests": 214128,
+      "bytes": 7556713472,
+      "event": 0,
+      "fault": 0
+    },
+    "root_wait": true,
+    "dma": {
+      "sid": "0x20",
+      "commands": [
+        "SMMU_CMD_CFGI_STE_RANGE",
+        "SMMU_CMD_SYNC",
+        "SMMU_CMD_TLBI_NSNH_ALL",
+        "SMMU_CMD_SYNC"
+      ],
+      "page_permissions": {
+        "0": 1,
+        "1": 3,
+        "2": 3,
+        "3": 1,
+        "4": 3
+      },
+      "firmware_reads": 90,
+      "xnu_nvme_reads": 1844945,
+      "nvme_writes": 0,
+      "translations": 5534850,
+      "trace_sha256": "1573e8b77582f3d6472d4cc556de7825c4bc7a01b8081ba501754f2b1f100135"
+    },
+    "lines": [
+      "[    5.992920]: GK3Storage: VM Data disk started",
+      "[    6.107782]: apfs_log_op_with_proc:3290: disk2s1 mount-complete volume Data, requested by: init (pid 1); parent: kernel_task (pid 0)",
+      "[    6.116669]: owner Data: 18 firmlinks set, 1 skipped, status 0",
+      "[    6.117963]: owner Data: App cryptex  stage 1, status 19",
+      "[    6.119498]: owner Data: apfs_boot_util shim stage 5, status 0",
+      "[    7.970999]: [System Event] [191303988] [INFO] [Subsystem: launchd] [Event: mount-phase-1] Doing boot task",
+      "[    7.971063]: [System Event] [191305517] [INFO] [Subsystem: launchd] [Event: mount-phase-2] Doing boot task",
+      "[    8.684003]: [System Event] [208416070] [INFO] [Subsystem: launchd] [Event: boot] Early boot complete. Continuing system boot."
+    ],
+    "log_sha256": "ea54a517fd8a30462e855e65b08428fcd88dc3eff030fcb6993d9db23b4709af",
+    "pid1": {
+      "pid": 1,
+      "name": "launchd",
+      "thread_count": 6,
+      "threads": [
+        {
+          "id": 278,
+          "state": 1,
+          "block_hint": 15,
+          "continuation": "_workq_unpark_continue+0x0",
+          "resident_stack": false
+        },
+        {
+          "id": 281,
+          "state": 1,
+          "block_hint": 0,
+          "continuation": "__sleep_continue+0x0",
+          "resident_stack": false
+        },
+        {
+          "id": 781,
+          "state": 1,
+          "block_hint": 15,
+          "continuation": "_workq_unpark_continue+0x0",
+          "resident_stack": false
+        },
+        {
+          "id": 1290,
+          "state": 1,
+          "block_hint": 15,
+          "continuation": "_workq_unpark_continue+0x0",
+          "resident_stack": false
+        },
+        {
+          "id": 1291,
+          "state": 1,
+          "block_hint": 15,
+          "continuation": "_workq_unpark_continue+0x0",
+          "resident_stack": false
+        },
+        {
+          "id": 1482,
+          "state": 1,
+          "block_hint": 6,
+          "continuation": "_semaphore_wait_continue+0x0",
+          "resident_stack": false
+        }
+      ],
+      "mount_helpers": [],
+      "sampled_services": {
+        "WindowServer": 110,
+        "loginwindow": 108,
+        "securityd": 79,
+        "configd": 45,
+        "notifyd": 98,
+        "logd": 31,
+        "opendirectoryd": 73,
+        "launchd": 1
+      },
+      "process_list_complete": true
+    },
+    "cache": {
+      "stage": 6,
+      "status": 0,
+      "mount_status": 0,
+      "readonly": 1,
+      "authorized": 1,
+      "root_recheck": 1,
+      "native_union": 1
+    },
+    "policy": {
+      "verified_policy": 1,
+      "verified_blocks": 1844908,
+      "rejected_blocks": 0,
+      "volume_matches": 7,
+      "apple_autherr": 80,
+      "readonly": 1,
+      "decision": 1,
+      "trust_enabled": 1
+    },
+    "root": {
+      "device": "disk4s1",
+      "root_vnode": true,
+      "owner_accepted": true,
+      "init_spawned": true
+    },
+    "first_panic": null,
+    "panic_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "data": {
+      "data_stage": 5,
+      "data_status": 0,
+      "data_readonly": 0,
+      "boot_manifest_status": 0,
+      "boot_shim_stage": 5,
+      "boot_shim_status": 0
+    },
+    "ramdisk": {
+      "ready": 1,
+      "sparse": 1,
+      "writes": 8125,
+      "reads": 8164,
+      "failures": 0,
+      "bytes": 3221225472
+    },
+    "seed": {
+      "uuid": "6AA92349-6415-46AE-9328-4F1217FF1F60",
+      "logical_bytes": 3221225472,
+      "seed_id": "d1e341f7d5e31aeda7f7c17fab5aa6d976dfcb7dd4d6cc7270ca78c9b6fca38a",
+      "bytes": 19755152,
+      "sha256": "0f1253fd491b9debc2b5c415a8f9fa234bf8b615abc7bd60be5831b257474e0b"
+    },
+    "public_state_sysctl": true,
+    "kernel_sha256": "584aa868a72d16acf06a7990fbf197563f3dbe50e31b91e99b8bd8f3e136fa8b",
+    "helper_sha256": "b12cd9bd0a2a532db3de24730d3901c4a8c561d031901576ab932cb4f73ea338",
+    "runtime_trust_sha256": "9d54861fd26bdd90fb762d7292fd3e30af0d964f5ac17255a9b42be5cd508156"
+  }
+}

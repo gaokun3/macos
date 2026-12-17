@@ -1,0 +1,346 @@
+{
+  "scope": "QEMU virt HVF with a separate read-only NVMe namespace and stage 1 SMMUv3. No tablet I/O, GPU activation or deployment.",
+  "kernel_sha256": "973954211a759c4e8cedd1276c9c6c58f8290e7660379298eb14a9a32c6260bd",
+  "baseline_sha256": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+  "device_ready": false,
+  "qemu": "QEMU emulator version 11.1.2",
+  "storage_abi_matches": 43,
+  "virtual_sid": "0x20",
+  "d30_expected_sid": "0x20100",
+  "tests": [
+    {
+      "case": "app",
+      "cpus": 2,
+      "sample_seconds": 16,
+      "processor_avail_count": 2,
+      "timer_test": {
+        "armed": 3,
+        "fired": 3,
+        "wrong": 0
+      },
+      "panic": false,
+      "panic_bytes": 0,
+      "disk_sha256": "2780830e468a76a02f599b4a2418e8eede878bbf53605dd32006f9fde11e4b90",
+      "raw_volume_sha256": "797bb1e07e354e80e75d3be2658d8f586b343dbdc05cb93cb880e772ab0d23d1",
+      "storage": {
+        "verified": 1,
+        "published": 1,
+        "media": 4,
+        "requests": 36,
+        "bytes": 136704,
+        "event": 0,
+        "fault": 0
+      },
+      "root_wait": true,
+      "dma": {
+        "sid": "0x20",
+        "commands": [
+          "SMMU_CMD_CFGI_STE_RANGE",
+          "SMMU_CMD_SYNC",
+          "SMMU_CMD_TLBI_NSNH_ALL",
+          "SMMU_CMD_SYNC"
+        ],
+        "page_permissions": {
+          "0": 1,
+          "1": 3,
+          "2": 3,
+          "3": 1,
+          "4": 3,
+          "5": 3,
+          "6": 3,
+          "7": 3,
+          "8": 3
+        },
+        "firmware_reads": 60,
+        "xnu_nvme_reads": 72,
+        "nvme_writes": 0,
+        "translations": 233,
+        "trace_sha256": "d1d8947c32f04e463100f36fd1c4a050f59f3ca0cc3e6f0fec7e690e9884dade"
+      },
+      "lines": [
+        "[    5.711206]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=53ecc000",
+        "[    5.723000]: GK3Storage: GPT CRC OK APFS NXSB OK reads=35",
+        "[    5.726957]: nx_mount:1533: disk0s1 stable checkpoint indices: desc 6 data 32",
+        "[    5.727405]: GK3Storage: media AppleAPFSVolume AppCryptex content=41504653-0000-11AA-AA11-00306543ECAC uuid=F2AEA010-C8EB-4AF8-92A9-4B90781CD668 write=0"
+      ],
+      "log_sha256": "f97d5d9b66e09d811473a4fb661fab3171c7ce1cf3128f03ee29bc91691654d0"
+    },
+    {
+      "case": "app",
+      "cpus": 7,
+      "sample_seconds": 20,
+      "processor_avail_count": 7,
+      "timer_test": {
+        "armed": 127,
+        "fired": 127,
+        "wrong": 0
+      },
+      "panic": false,
+      "panic_bytes": 0,
+      "disk_sha256": "2780830e468a76a02f599b4a2418e8eede878bbf53605dd32006f9fde11e4b90",
+      "raw_volume_sha256": "797bb1e07e354e80e75d3be2658d8f586b343dbdc05cb93cb880e772ab0d23d1",
+      "storage": {
+        "verified": 1,
+        "published": 1,
+        "media": 4,
+        "requests": 36,
+        "bytes": 136704,
+        "event": 0,
+        "fault": 0
+      },
+      "root_wait": true,
+      "dma": {
+        "sid": "0x20",
+        "commands": [
+          "SMMU_CMD_CFGI_STE_RANGE",
+          "SMMU_CMD_SYNC",
+          "SMMU_CMD_TLBI_NSNH_ALL",
+          "SMMU_CMD_SYNC"
+        ],
+        "page_permissions": {
+          "0": 1,
+          "1": 3,
+          "2": 3,
+          "3": 1,
+          "4": 3,
+          "5": 3,
+          "6": 3,
+          "7": 3,
+          "8": 3
+        },
+        "firmware_reads": 60,
+        "xnu_nvme_reads": 72,
+        "nvme_writes": 0,
+        "translations": 233,
+        "trace_sha256": "a1ec46c4e4d5dba5ccab790a9608231fb2c2aad0436ec6baae3ad3432a5d3e0d"
+      },
+      "lines": [
+        "[    5.657876]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=548e0000",
+        "[    5.669629]: GK3Storage: GPT CRC OK APFS NXSB OK reads=35",
+        "[    5.673270]: nx_mount:1533: disk0s1 stable checkpoint indices: desc 6 data 32",
+        "[    5.673683]: GK3Storage: media AppleAPFSVolume AppCryptex content=41504653-0000-11AA-AA11-00306543ECAC uuid=F2AEA010-C8EB-4AF8-92A9-4B90781CD668 write=0"
+      ],
+      "log_sha256": "bc756011e5c567ff727ef19a4e816e08baa6d49ca40624feb1188a964b2c1758"
+    },
+    {
+      "case": "bad-gpt",
+      "cpus": 2,
+      "sample_seconds": 16,
+      "processor_avail_count": 2,
+      "timer_test": {
+        "armed": 3,
+        "fired": 3,
+        "wrong": 0
+      },
+      "panic": false,
+      "panic_bytes": 0,
+      "disk_sha256": "fd9e680cab71fa06e9b8fcc7f7de157dbcb95a254519d2116fcd0afda97de484",
+      "raw_volume_sha256": "797bb1e07e354e80e75d3be2658d8f586b343dbdc05cb93cb880e772ab0d23d1",
+      "storage": {
+        "verified": 0,
+        "published": 0,
+        "media": 0,
+        "requests": 0,
+        "bytes": 0,
+        "event": 0,
+        "fault": 0
+      },
+      "root_wait": true,
+      "dma": {
+        "sid": "0x20",
+        "commands": [
+          "SMMU_CMD_CFGI_STE_RANGE",
+          "SMMU_CMD_SYNC",
+          "SMMU_CMD_TLBI_NSNH_ALL",
+          "SMMU_CMD_SYNC"
+        ],
+        "page_permissions": {
+          "0": 1,
+          "1": 3,
+          "2": 3,
+          "3": 1,
+          "4": 3
+        },
+        "firmware_reads": 45,
+        "xnu_nvme_reads": 34,
+        "nvme_writes": 0,
+        "translations": 117,
+        "trace_sha256": "0d0a9e9e5377e873af22ada332407ee6879c602c83eedf4cf3df60564156fe88"
+      },
+      "lines": [
+        "[    5.656407]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=53ecc000",
+        "[    5.668312]: GK3Storage: stopped array-crc status=0 cid=34 cqe=10022 GERROR=0 EVENT=0"
+      ],
+      "log_sha256": "385d34d52db48f416103c5bf1d8ddf6489363522a7ee49d781dad29c1a043463"
+    },
+    {
+      "case": "bad-type",
+      "cpus": 2,
+      "sample_seconds": 16,
+      "processor_avail_count": 2,
+      "timer_test": {
+        "armed": 3,
+        "fired": 3,
+        "wrong": 0
+      },
+      "panic": false,
+      "panic_bytes": 0,
+      "disk_sha256": "a405edda0bd32221c4700a0b841ec18630721476c09719956b7b53f4595666bf",
+      "raw_volume_sha256": "797bb1e07e354e80e75d3be2658d8f586b343dbdc05cb93cb880e772ab0d23d1",
+      "storage": {
+        "verified": 0,
+        "published": 0,
+        "media": 0,
+        "requests": 0,
+        "bytes": 0,
+        "event": 0,
+        "fault": 0
+      },
+      "root_wait": true,
+      "dma": {
+        "sid": "0x20",
+        "commands": [
+          "SMMU_CMD_CFGI_STE_RANGE",
+          "SMMU_CMD_SYNC",
+          "SMMU_CMD_TLBI_NSNH_ALL",
+          "SMMU_CMD_SYNC"
+        ],
+        "page_permissions": {
+          "0": 1,
+          "1": 3,
+          "2": 3,
+          "3": 1,
+          "4": 3
+        },
+        "firmware_reads": 60,
+        "xnu_nvme_reads": 34,
+        "nvme_writes": 0,
+        "translations": 117,
+        "trace_sha256": "de0385ecc0395c70bacdcc137b36fcf052bad5c17d66d1655b2b99299a567cce"
+      },
+      "lines": [
+        "[    5.644724]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=53ecc000",
+        "[    5.656506]: GK3Storage: stopped unexpected-gpt status=0 cid=34 cqe=10022 GERROR=0 EVENT=0"
+      ],
+      "log_sha256": "edfc372feef93792de6b51599faf565f33704cfbf001de764bd8d6c9049cd60e"
+    },
+    {
+      "case": "bad-nx",
+      "cpus": 2,
+      "sample_seconds": 16,
+      "processor_avail_count": 2,
+      "timer_test": {
+        "armed": 3,
+        "fired": 3,
+        "wrong": 0
+      },
+      "panic": false,
+      "panic_bytes": 0,
+      "disk_sha256": "ee23ee6da2e12dce1726369090f1b7fa47f409b87a544caae860353ab20b7159",
+      "raw_volume_sha256": null,
+      "storage": {
+        "verified": 0,
+        "published": 0,
+        "media": 0,
+        "requests": 0,
+        "bytes": 0,
+        "event": 0,
+        "fault": 0
+      },
+      "root_wait": true,
+      "dma": {
+        "sid": "0x20",
+        "commands": [
+          "SMMU_CMD_CFGI_STE_RANGE",
+          "SMMU_CMD_SYNC",
+          "SMMU_CMD_TLBI_NSNH_ALL",
+          "SMMU_CMD_SYNC"
+        ],
+        "page_permissions": {
+          "0": 1,
+          "1": 3,
+          "2": 3,
+          "3": 1,
+          "4": 3
+        },
+        "firmware_reads": 60,
+        "xnu_nvme_reads": 35,
+        "nvme_writes": 0,
+        "translations": 120,
+        "trace_sha256": "8fd4ddfa54533934c573f0721176a087cbeea8adbdb6f18629a173129ffc3aaf"
+      },
+      "lines": [
+        "[    5.637960]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=53ecc000",
+        "[    5.649565]: GK3Storage: stopped bad-nxsb status=0 cid=35 cqe=10023 GERROR=0 EVENT=0"
+      ],
+      "log_sha256": "3319ac7d112e33bc3e9f91c2d6fd8fb9a144096ab148cbc1d1069ae208cf4d98"
+    },
+    {
+      "case": "system",
+      "cpus": 7,
+      "sample_seconds": 25,
+      "processor_avail_count": 7,
+      "timer_test": {
+        "armed": 127,
+        "fired": 127,
+        "wrong": 0
+      },
+      "panic": true,
+      "panic_bytes": 12454,
+      "disk_sha256": "fee19ad82476cbc02431769b1f498f480038daa55379acfe6f376089c998a1f6",
+      "raw_volume_sha256": "40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70",
+      "storage": {
+        "verified": 1,
+        "published": 1,
+        "media": 4,
+        "requests": 242,
+        "bytes": 980480,
+        "event": 0,
+        "fault": 0
+      },
+      "root_wait": true,
+      "dma": {
+        "sid": "0x20",
+        "commands": [
+          "SMMU_CMD_CFGI_STE_RANGE",
+          "SMMU_CMD_SYNC",
+          "SMMU_CMD_TLBI_NSNH_ALL",
+          "SMMU_CMD_SYNC"
+        ],
+        "page_permissions": {
+          "0": 1,
+          "1": 3,
+          "2": 3,
+          "3": 1,
+          "4": 3,
+          "5": 3,
+          "6": 3,
+          "7": 3,
+          "8": 3
+        },
+        "firmware_reads": 60,
+        "xnu_nvme_reads": 278,
+        "nvme_writes": 0,
+        "translations": 851,
+        "trace_sha256": "4ed708a271bab814aebf51237b2aa05f17a4043d39c5fbda2dd2e7ece242ab90"
+      },
+      "lines": [
+        "[    5.696597]: GK3Storage: SMMUv3 sid=20 cr0=d cons=4 iova=90000000 pa=548e0000",
+        "[    5.708305]: GK3Storage: GPT CRC OK APFS NXSB OK reads=35",
+        "[    5.716312]: nx_mount:1533: disk0s1 stable checkpoint indices: desc 2 data 4",
+        "[    5.716572]: GK3Storage: media AppleAPFSVolume Macintosh HD content=41504653-0000-11AA-AA11-00306543ECAC uuid=84581E99-85BE-4957-AC53-2947E887B3E4 write=0",
+        "[    5.716592]: BSD root: disk1s1, major 1, minor 3",
+        "[    5.721940]: nx_mount:1533: disk1 stable checkpoint indices: desc 2 data 4"
+      ],
+      "log_sha256": "cf88d7852c9a1891c8ca2981126086346a895b6c015eb1086c21b231bd95ce64",
+      "root": {
+        "device": "disk1s1",
+        "root_vnode": true,
+        "owner_accepted": false,
+        "init_spawned": false
+      },
+      "first_panic": "panic(cpu 0 caller 0xfffffff00c2a3c94): rootvp not authenticated after mounting @bsd_init.c:1105",
+      "panic_log_sha256": "70712fe0be9245ad7d03e82733f6a5e4d8ab2276ed7ee3b4ae72bb55857de19b"
+    }
+  ]
+}

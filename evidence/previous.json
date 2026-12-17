@@ -1,0 +1,26 @@
+{
+  "origin": "Historical results transcribed from session. The Screen payload and log have since been collected again; see p12.json.",
+  "d30_before_screen": {
+    "archive_sha256": "658f99e4f97ea8d80ee872b075f5238a464df6951c51ad37894dea243813541e",
+    "menu_sha256":"00e1a7a643b7288414faf156501e2bedd07370aa2ce570785da13d3668dea6d9",
+    "kernel_sha256":"53d63613802f63121c15e7714805f11f14b8a283cb832be4174a93a7098db00f"
+  },
+  "d30_screen": {
+    "archive_sha256":"d43742d084e482c2256ea63c8dc27f290db1d6a9157833cd0b5e45e893a8c050",
+    "log_sha256":"adb420ebdda55eb33d1b5c37259f9282171610c63a7f2a9b5911e52d0b5489e4",
+    "boot":2280,"records":205,"invalid":0,"panic":0,"reset":0,"last_record_ms":372686,
+    "pages":{"free":739595,"wired":14069},"first_frame_sample_ms":32596,"first_finder_sample_ms":63021,
+    "samples":[
+      {"ms":93343,"down":13,"up":13,"hid":234,"accepted":30,"retired":30},
+      {"ms":123467,"down":29,"up":29,"hid":470,"accepted":30,"retired":30},
+      {"ms":364653,"down":90,"up":90,"hid":1227,"accepted":266,"retired":266}
+    ],
+    "touch_errors":0,"gop_rejected":0,"copy_avg_us":10132,"copy_max_us":11979,"online":7,
+    "a690_submitted":0,"metal":"CPU","proxy_exit_78":103
+  },
+  "linux_p12":{
+    "raw_msmdrm_rotation":{"frames":120,"median_us":5009,"p95_us":5647,"worst_us":5772,"fault_delta":0,"final_pixels":4096000,"mismatches":0,"crc32":"b8be0c47"},
+    "iris_1080p_60frames":{"encode":["H264","HEVC"],"decode":["H264","HEVC","VP9"]},
+    "unpatched_metal2vulkan":{"driver":"Turnip Adreno (TM) 690","vendor":"0x5143","device":"0x6090000","missing":["VK_EXT_calibrated_timestamps","storageBuffer8BitAccess","VK_TIME_DOMAIN_DEVICE_EXT","VK_TIME_DOMAIN_CLOCK_MONOTONIC_EXT"]}
+  }
+}

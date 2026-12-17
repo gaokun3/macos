@@ -1,0 +1,25 @@
+/dts-v1/;
+/ {
+    compatible = "qemu,gaokun3-test";
+    model = "Gaokun3 QEMU harness";
+    #address-cells = <2>;
+    #size-cells = <2>;
+    memory@40000000 { device_type="memory"; reg=<0 0x40000000 0 0x80000000>; };
+    cpus {
+        #address-cells=<2>;
+        #size-cells=<0>;
+        timebase-frequency=<62500000>;
+        cpu@0 { device_type="cpu"; unixnu,cluster-type="P"; compatible="arm,cortex-a710"; reg=<0 0>; };
+        cpu@1 { device_type="cpu"; unixnu,cluster-type="P"; compatible="arm,cortex-a710"; reg=<0 1>; };
+    };
+    psci { compatible = "arm,psci-1.0"; method="smc"; };
+    intc@8000000 {
+        compatible="arm,gic-v3";
+        unixnu,adt-name="intc";
+        reg=<0 0x08000000 0 0x10000>, <0 0x080a0000 0 0x00f60000>;
+        #interrupt-cells=<3>;
+        #address-cells=<0>;
+        interrupt-controller;
+        redistributor-stride=<0 0x20000>;
+    };
+};

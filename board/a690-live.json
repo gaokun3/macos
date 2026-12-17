@@ -1,0 +1,458 @@
+{
+  "cmd_db": {
+    "ACV": {
+      "address": 327852,
+      "aux_hex": "0100000000000f00"
+    },
+    "CN0": {
+      "address": 327740,
+      "aux_hex": "e022020004000500"
+    },
+    "MC0": {
+      "address": 327680,
+      "aux_hex": "4016400020000000"
+    },
+    "SH0": {
+      "address": 327684,
+      "aux_hex": "4054890080000100"
+    },
+    "cx.lvl": {
+      "address": 196608,
+      "aux_hex": "0000100040008000c00000018001a001e0010000000000000000000000000000"
+    },
+    "gfx.lvl": {
+      "address": 196688,
+      "aux_hex": "000040008000c000e000000140018001a0010000000000000000000000000000"
+    },
+    "mx.lvl": {
+      "address": 196624,
+      "aux_hex": "000010008000c000e000000140018001a001e001000000000000000000000000"
+    }
+  },
+  "freq_hz": [
+    270000000,
+    410000000,
+    500000000,
+    547000000,
+    606000000,
+    640000000,
+    655000000,
+    690000000
+  ],
+  "kernel": "7.4.0-rc7-gaokun3-1",
+  "reserved-memory/cmd-db-region@80860000": {
+    "compatible": [
+      "qcom,cmd-db"
+    ],
+    "dma_coherent": false,
+    "phandle": [
+      346
+    ],
+    "reg": [
+      0,
+      2156265472,
+      0,
+      131072
+    ]
+  },
+  "reserved-memory/gpu-mem@8bf00000": {
+    "dma_coherent": false,
+    "phandle": [
+      129
+    ],
+    "reg": [
+      0,
+      2347761664,
+      0,
+      8192
+    ]
+  },
+  "soc@0/clock-controller@3d90000": {
+    "clock-names": [
+      "bi_tcxo",
+      "gcc_gpu_gpll0_clk_src",
+      "gcc_gpu_gpll0_div_clk_src"
+    ],
+    "clocks": [
+      44,
+      0,
+      42,
+      74,
+      42,
+      75
+    ],
+    "compatible": [
+      "qcom,sc8280xp-gpucc"
+    ],
+    "dma_coherent": false,
+    "phandle": [
+      130
+    ],
+    "power-domains": [
+      53,
+      4
+    ],
+    "reg": [
+      0,
+      64552960,
+      0,
+      36864
+    ]
+  },
+  "soc@0/gmu@3d6a000": {
+    "clock-names": [
+      "gmu",
+      "cxo",
+      "axi",
+      "memnoc",
+      "ahb",
+      "hub",
+      "smmu_vote"
+    ],
+    "clocks": [
+      130,
+      5,
+      130,
+      8,
+      42,
+      37,
+      42,
+      77,
+      130,
+      2,
+      130,
+      16,
+      130,
+      19
+    ],
+    "compatible": [
+      "qcom,adreno-gmu-690.0",
+      "qcom,adreno-gmu"
+    ],
+    "dma_coherent": false,
+    "interrupt-names": [
+      "hfi",
+      "gmu"
+    ],
+    "interrupts": [
+      0,
+      304,
+      4,
+      0,
+      305,
+      4
+    ],
+    "iommus": [
+      126,
+      5,
+      3072
+    ],
+    "opp": [
+      [
+        200000000,
+        48,
+        0,
+        0
+      ],
+      [
+        500000000,
+        128,
+        0,
+        0
+      ]
+    ],
+    "phandle": [
+      128
+    ],
+    "power-domain-names": [
+      "cx",
+      "gx"
+    ],
+    "power-domains": [
+      130,
+      0,
+      130,
+      1
+    ],
+    "reg": [
+      0,
+      64397312,
+      0,
+      212992,
+      0,
+      64880640,
+      0,
+      65536,
+      0,
+      187236352,
+      0,
+      65536
+    ],
+    "reg-names": [
+      "gmu",
+      "rscc",
+      "gmu_pdc"
+    ]
+  },
+  "soc@0/gpu@3d00000": {
+    "compatible": [
+      "qcom,adreno-690.0",
+      "qcom,adreno"
+    ],
+    "dma_coherent": false,
+    "interconnect-names": [
+      "gfx-mem"
+    ],
+    "interconnects": [
+      55,
+      7,
+      0,
+      32,
+      1,
+      0
+    ],
+    "interrupts": [
+      0,
+      300,
+      4
+    ],
+    "iommus": [
+      126,
+      0,
+      3072,
+      126,
+      1,
+      3072
+    ],
+    "opp": [
+      [
+        270000000,
+        64,
+        1804000,
+        2284806141
+      ],
+      [
+        410000000,
+        128,
+        6220000,
+        2284806141
+      ],
+      [
+        500000000,
+        192,
+        6220000,
+        2284740605
+      ],
+      [
+        547000000,
+        224,
+        6220000,
+        2284740605
+      ],
+      [
+        606000000,
+        256,
+        10944000,
+        2284740605
+      ],
+      [
+        640000000,
+        320,
+        10944000,
+        2284609533
+      ],
+      [
+        655000000,
+        384,
+        10944000,
+        2284609533
+      ],
+      [
+        690000000,
+        416,
+        10944000,
+        2284609533
+      ]
+    ],
+    "phandle": [
+      304
+    ],
+    "qcom,gmu": [
+      128
+    ],
+    "reg": [
+      0,
+      63963136,
+      0,
+      262144,
+      0,
+      64610304,
+      0,
+      4096,
+      0,
+      64360448,
+      0,
+      2048
+    ],
+    "reg-names": [
+      "kgsl_3d0_reg_memory",
+      "cx_mem",
+      "cx_dbgc"
+    ]
+  },
+  "soc@0/gpu@3d00000/zap-shader": {
+    "dma_coherent": false,
+    "firmware-name": [
+      "qcom/sc8280xp/HUAWEI/gaokun3/qcdxkmsuc8280.mbn"
+    ],
+    "memory-region": [
+      129
+    ],
+    "phandle": [
+      426
+    ]
+  },
+  "soc@0/iommu@3da0000": {
+    "clock-names": [
+      "gcc_gpu_memnoc_gfx_clk",
+      "gcc_gpu_snoc_dvm_gfx_clk",
+      "gpu_cc_ahb_clk",
+      "gpu_cc_hlos1_vote_gpu_smmu_clk",
+      "gpu_cc_cx_gmu_clk",
+      "gpu_cc_hub_cx_int_clk",
+      "gpu_cc_hub_aon_clk"
+    ],
+    "clocks": [
+      42,
+      77,
+      42,
+      78,
+      130,
+      2,
+      130,
+      19,
+      130,
+      5,
+      130,
+      16,
+      130,
+      14
+    ],
+    "compatible": [
+      "qcom,sc8280xp-smmu-500",
+      "qcom,adreno-smmu",
+      "qcom,smmu-500",
+      "arm,mmu-500"
+    ],
+    "dma_coherent": true,
+    "interrupts": [
+      0,
+      672,
+      4,
+      0,
+      673,
+      4,
+      0,
+      680,
+      4,
+      0,
+      681,
+      4,
+      0,
+      682,
+      4,
+      0,
+      683,
+      4,
+      0,
+      684,
+      4,
+      0,
+      685,
+      4,
+      0,
+      686,
+      4,
+      0,
+      687,
+      4,
+      0,
+      688,
+      4,
+      0,
+      703,
+      4
+    ],
+    "phandle": [
+      126
+    ],
+    "power-domains": [
+      130,
+      0
+    ],
+    "reg": [
+      0,
+      64618496,
+      0,
+      131072
+    ]
+  },
+  "soc@0/rsc@18200000": {
+    "compatible": [
+      "qcom,rpmh-rsc"
+    ],
+    "dma_coherent": false,
+    "interrupts": [
+      0,
+      3,
+      4,
+      0,
+      4,
+      4,
+      0,
+      5,
+      4
+    ],
+    "phandle": [
+      495
+    ],
+    "power-domains": [
+      37
+    ],
+    "qcom,drv-id": [
+      2
+    ],
+    "qcom,tcs-config": [
+      2,
+      2,
+      0,
+      3,
+      1,
+      3,
+      3,
+      1
+    ],
+    "qcom,tcs-offset": [
+      3328
+    ],
+    "reg": [
+      0,
+      404750336,
+      0,
+      65536,
+      0,
+      404815872,
+      0,
+      65536,
+      0,
+      404881408,
+      0,
+      65536
+    ],
+    "reg-names": [
+      "drv-0",
+      "drv-1",
+      "drv-2"
+    ]
+  }
+}

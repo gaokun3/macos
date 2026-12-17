@@ -1,0 +1,184 @@
+{
+  "scope": "QEMU HVF local display diagnostics. D30 addon and paired trust cache on the same reconstructed VM kernel. Does not exercise an Adreno GPU.",
+  "kernel_sha256": "584aa868a72d16acf06a7990fbf197563f3dbe50e31b91e99b8bd8f3e136fa8b",
+  "without_renderer": {
+    "sample_seconds": 90,
+    "window_bytes": 2147483648,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "screenshot_sha256": "f7fcdc9f51dda0363aaa995ab39078fc31955808199d59c0485aa0afb5e89d63",
+    "panic": true,
+    "panic_bytes": 80025,
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 0,
+      "legacy_swap_rejected_count": 0,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 42,
+      "legacy_retired_frames": 0
+    },
+    "data": {
+      "data_stage": 5,
+      "data_status": 0,
+      "data_readonly": 0,
+      "boot_manifest_status": 0,
+      "boot_shim_stage": 5,
+      "boot_shim_status": 0
+    },
+    "ramdisk": {
+      "ready": 1,
+      "sparse": 1,
+      "writes": 13200,
+      "reads": 11977,
+      "failures": 0,
+      "bytes": 3221225472
+    },
+    "storage": {
+      "verified": 1,
+      "published": 1,
+      "media": 10,
+      "requests": 64319,
+      "bytes": 1955331072,
+      "event": 0,
+      "fault": 0
+    },
+    "root": {
+      "device": "disk4s1",
+      "root_vnode": true,
+      "owner_accepted": true,
+      "init_spawned": true
+    },
+    "cache": {
+      "stage": 6,
+      "status": 0,
+      "mount_status": 0,
+      "readonly": 1,
+      "authorized": 1,
+      "root_recheck": 1,
+      "native_union": 1
+    },
+    "policy": {
+      "verified_policy": 1,
+      "verified_blocks": 477383,
+      "rejected_blocks": 0,
+      "volume_matches": 7,
+      "apple_autherr": 80,
+      "readonly": 1,
+      "decision": 1,
+      "trust_enabled": 1
+    },
+    "sampled_services": {},
+    "msgbuf_sha256": "8b16d511a367e4dd0e581150ddbca4907e41ca5054c0432a6fe602b2dca44be1",
+    "pressure_kills_logged": 442,
+    "runtime_files": {
+      "gpuaddon": "b12cd9bd0a2a532db3de24730d3901c4a8c561d031901576ab932cb4f73ea338",
+      "trustcache": "9d54861fd26bdd90fb762d7292fd3e30af0d964f5ac17255a9b42be5cd508156"
+    },
+    "dma_cross_check": "Unavailable. The guest message buffer no longer contains the initial SMMU mapping.",
+    "trace_sha256": "291d3307b5ccb96390f75bb6ce1d73262602af7fee2b2393a3abdd88c35b058d",
+    "reason": "panic(cpu 1 caller 0xfffffff00c25c768): preemption disable timeout exceeded: 5.56 ms >= 5.0 ms (start: 1035484456, end: 1035605804)",
+    "panic_stack": [
+      "0xfffffff00c24ae48 _panic+0x38",
+      "0xfffffff00c25c768 _kern_timeout_try_panic+0x294",
+      "0xfffffff00bb85eb8 __collect_preemption_disable_measurement+0x16c",
+      "0xfffffff00b9f77d0 _zalloc_item+0x364",
+      "0xfffffff00b9eac24 _turnstile_alloc+0x18",
+      "0xfffffff00b95414c _ipc_port_send_turnstile_prepare+0x50",
+      "0xfffffff00b9542ac _ipc_port_link_special_reply_port+0x24",
+      "0xfffffff00b948cbc _ipc_kmsg_copyin_from_user+0xf14",
+      "0xfffffff00b963180 _mach_msg_trap_send+0x13c",
+      "0xfffffff00b963688 _mach_msg2_trap+0x278",
+      "0xfffffff00bb6a06c _mach_syscall+0x1b0",
+      "0xfffffff00c289b40 _sleh_synchronous+0x680",
+      "0xfffffff00bb78854 _fleh_synchronous+0x14",
+      "0x0000000188684c20 user address"
+    ]
+  },
+  "d30_software_bundle": {
+    "sample_seconds": 90,
+    "window_bytes": 2147483648,
+    "disk_sha256": "46489ea3288c9f6297a0b0e8061ef43b2b8a86399a75488bd3be63c8a204f87c",
+    "screenshot_sha256": "d7d762a854ab3b20d78701fa9df2158dc3aa0c8053f46b993a12a96de55a42e4",
+    "panic": false,
+    "panic_bytes": 0,
+    "display": {
+      "gop_ready": 0,
+      "gop_failures": 0,
+      "gop_transfers": 0,
+      "gop_bytes": 0,
+      "gop_gpu_completions": 0,
+      "legacy_swap_accepted_count": 0,
+      "legacy_swap_rejected_count": 0,
+      "legacy_frame_count": 0,
+      "legacy_client_pid": 42,
+      "legacy_retired_frames": 0
+    },
+    "data": {
+      "data_stage": 5,
+      "data_status": 0,
+      "data_readonly": 0,
+      "boot_manifest_status": 0,
+      "boot_shim_stage": 5,
+      "boot_shim_status": 0
+    },
+    "ramdisk": {
+      "ready": 1,
+      "sparse": 1,
+      "writes": 15333,
+      "reads": 15516,
+      "failures": 0,
+      "bytes": 3221225472
+    },
+    "storage": {
+      "verified": 1,
+      "published": 1,
+      "media": 10,
+      "requests": 132516,
+      "bytes": 4373306368,
+      "event": 0,
+      "fault": 0
+    },
+    "root": {
+      "device": "disk4s1",
+      "root_vnode": true,
+      "owner_accepted": true,
+      "init_spawned": true
+    },
+    "cache": {
+      "stage": 6,
+      "status": 0,
+      "mount_status": 0,
+      "readonly": 1,
+      "authorized": 1,
+      "root_recheck": 1,
+      "native_union": 1
+    },
+    "policy": {
+      "verified_policy": 1,
+      "verified_blocks": 1067709,
+      "rejected_blocks": 0,
+      "volume_matches": 7,
+      "apple_autherr": 80,
+      "readonly": 1,
+      "decision": 1,
+      "trust_enabled": 1
+    },
+    "sampled_services": {
+      "launchd": 1,
+      "opendirectoryd": 24302,
+      "logd": 24250,
+      "notifyd": 98
+    },
+    "msgbuf_sha256": "03c237d5841160abb745d320caa150b934cd208419d30677e720f2598d711ace",
+    "pressure_kills_logged": 449,
+    "runtime_files": {
+      "gpuaddon": "98b0b384ba7de5998a2353229e6693585acb5d720249c52a12d81eee02994369",
+      "trustcache": "802515121d27ab8811a0b6eb1d0ba11886dcdaf60f305ad09f82c2dccc8b54d1"
+    },
+    "dma_cross_check": "Unavailable. The guest message buffer no longer contains the initial SMMU mapping.",
+    "trace_sha256": "352984efc651260a88cf01c29782e6d0089266a9b2614783069ab89460fe74b8"
+  }
+}
