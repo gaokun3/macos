@@ -155,15 +155,9 @@ void run(void *,wait_result_t) {
             return;
         }
     }
-    uint32_t prevSwap=native_legacy_swap_accepted_count,prevJit=gk_ws_jit_seen;
-    uint64_t activity=mach_absolute_time();
     bool hot=false,changed=false;
     unsigned selected=UINT32_MAX;
     for (;;) {
-        const uint64_t now=mach_absolute_time(),input=load(lastInput);
-        const uint32_t swaps=native_legacy_swap_accepted_count,jit=gk_ws_jit_seen;
-        if (swaps!=prevSwap || jit!=prevJit) activity=now;
-        prevSwap=swaps;prevJit=jit;
         const unsigned temp=hottest();
         store(temperature,temp);
         for (unsigned i=0;i<2;++i) {
@@ -172,9 +166,10 @@ void run(void *,wait_result_t) {
         }
         if (temp>=720) hot=true;
         if (temp && temp<=630) hot=false;
-        const bool interactive=input && now>=input && toUs(now-input)<1500000;
-        const bool rendering=toUs(now-activity)<1200000;
-        const unsigned want=(!temp || hot)?0u:interactive?2u:rendering?1u:0u;
+        // Keep full multi-core performance OPP whenever thermals are healthy;
+        // throttling to 1.11/1.28 GHz while WindowServer renders in software
+        // creates a feedback loop where frames take >1.2s and stall indefinitely.
+        const unsigned want=(!temp || hot)?0u:2u;
         if (want!=selected && (temp || changed)) {
             if (!apply(policy[want])) {
                 little.restore(); big.restore(); l3.restore();
@@ -230,6 +225,8 @@ extern "C" void gaokun_perf_sample(char (*rows)[96]) {
     const auto get=GaokunTouchStats::get;
     snprintf(rows[3],96,"TP ready=%u match=%u irq=%u pkt=%u tip=%u hid=%u down=%u up=%u",get(gTouch.ready),get(gTouch.matched),
         get(gTouch.low),get(gTouch.packets),get(gTouch.contacts),get(gTouch.reports),get(gTouch.down),get(gTouch.up));
+    snprintf(rows[5],96,"CONTACT press=%u tap=%u drag=%u cancel=%u two=%u lastMs=%u",get(gTouch.direct),
+        get(gTouch.taps),get(gTouch.drags),get(gTouch.cancel),get(gTouch.two),get(gTouch.heldMs));
     snprintf(rows[4],96,"TPERR bus=%u len=%u id=%u hid=%u last=%x",get(gTouch.ioErrors),get(gTouch.badLength),
         get(gTouch.otherId),get(gTouch.hidErrors),get(gTouch.lastError));
 }

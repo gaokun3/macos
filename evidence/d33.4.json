@@ -1,0 +1,39 @@
+{
+  "boot": 3265,
+  "start": "Gaokun3 D33.4 macOS 27.3 26C5035r",
+  "sha256": "63a1af661d827d5190eefc735916e9606655bc4a513fd052931a100df3cb3af7",
+  "records": 113,
+  "missing_records": 0,
+  "panics": 0,
+  "invalid_slots": [],
+  "a690_trust": "TrustCleared",
+  "a690_submitted": 2,
+  "a690_completed": 2,
+  "a690_verified": true,
+  "first_finder_ms": 59381,
+  "last_ms": 133555,
+  "last_swap_accepted": 44,
+  "last_swap_rejected": 0,
+  "gpu_log": [
+    "GK3GPU IRQ phase=8 lines=7e rc=0",
+    "GK3GPU GMU HFI ack=c6 GX=1",
+    "GK3GPU IRQ phase=11 lines=7f rc=0",
+    "GK3GPU CP init submitted=1 completed=1, SECVID_TRUST_CNTL 1->0",
+    "GK3GPU GMU version=3001000a init=100 hfi=1 ready=1 ack=c6",
+    "GK3GPU status=0 step=17 detail=0 RSC=9/0 HFI=c6 load=8 PAS=5 smc=0 svc=0 irq=0",
+    "GK3GPU submitted=2 completed=2 init=1 trial=2 seen=2 errors=0/0/0 verified=1",
+    "GK3GPU provider result=0"
+  ],
+  "installed_kernel_sha256": "b960915aaa5f7ee96adef0d150733fa9532a0137e48401c5cb0b8ef40b7851c1",
+  "rendering": "CPU Metal. Offscreen PM4 only. PAS=5 in this image is the DT-disabled trust register path. New images report 6.",
+  "frame_cost_us": {
+    "FRAME.n": 44,
+    "FRAME.flushUs": 10795,
+    "FRAME.copyUs": 20038,
+    "FRAME.gapUs": 32650839,
+    "COST.flushSumUs": 252753,
+    "COST.copySumUs": 380751,
+    "COST.inputN": 4,
+    "COST.nextUs": 32645252
+  }
+}

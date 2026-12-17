@@ -90,8 +90,20 @@ int zap(void *ctx, const Device &d, NativeAdrenoRing &ring) {
     auto &p = board(ctx);
     if (p.device != &d || observe(p)) return -91;
 #if GK3_DEVICE
-    gaokun_gpu_log("CP init submitted=%u completed=%u, starting signed PAS",d.cpSubmissions,d.cpCompleted);
-#endif
+    // Gaokun3's live device tree sets zap-shader status="disabled";
+    // Linux a6xx_hw_init uses RBBM_SECVID_TRUST_CNTL (0xf400) = 0 instead of PAS.
+    (void)ring;
+    constexpr uint32_t secvidTrustCntl = 0xf400u;
+    uint32_t before = UINT32_MAX, after = UINT32_MAX;
+    if (readReg(ctx, secvidTrustCntl, &before)) return -95;
+    if (before != 0 && writeReg(ctx, secvidTrustCntl, 0)) return -96;
+    if (readReg(ctx, secvidTrustCntl, &after)) return -97;
+    gaokun_gpu_log("CP init submitted=%u completed=%u, SECVID_TRUST_CNTL %x->%x",
+                   d.cpSubmissions, d.cpCompleted, before, after);
+    if (after != 0 || observe(p)) return -98;
+    p.zap.stage = Zap::TrustCleared;
+    return 0;
+#else
     if (int rc = authenticate(d, p.zap)) return rc;
     // Linux a6xx_hw_init, only following successful signed GPU PAS auth.
     uint32_t cmd[2] = {}, fence = 0, seen = 0;
@@ -101,6 +113,7 @@ int zap(void *ctx, const Device &d, NativeAdrenoRing &ring) {
         ring.wait(fence, &clock, 200000, &seen) != NativeAdrenoRingFenceComplete ||
         !fence || seen != fence || observe(p)) return -92;
     return 0;
+#endif
 }
 } // namespace
 Failure startHardware(Device &d, Platform &p, Cp &cp) {

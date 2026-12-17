@@ -2,7 +2,7 @@
   "release": "D33",
   "profile": "26C5035r",
   "journal_after": 2590,
-  "boot_tested": false,
+  "boot_tested": true,
   "verified_p5": {
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
@@ -174,5 +174,192 @@
         }
       }
     ]
+  },
+  "boot_2648": {
+    "boot": 2648,
+    "sha256": "5719d183205a353ff2be9690b4cc51f61a0ae8fbd9dcaee86038ce8276e1f2fa",
+    "panics": 0,
+    "records": 111,
+    "last_ms": 138987,
+    "missing_records": 0,
+    "invalid_slots": [],
+    "first_dock_ms": 67453,
+    "first_finder_ms": 67453,
+    "same_desktop_pids_observed_ms": 71534,
+    "last_performance_sample": {
+      "ms": 138987,
+      "GOP.accepted": 56,
+      "GOP.rejected": 0,
+      "GOP.transfer": 56,
+      "GOP.result": 0,
+      "GOP.copies": 56,
+      "EPSS.mode": 1,
+      "EPSS.per": 3,
+      "EPSS.req": [
+        1113600,
+        1286400
+      ],
+      "EPSS.state": [
+        1113600,
+        1286400
+      ],
+      "EPSS.L3": 1267200,
+      "EPSS.temp_dC": 374,
+      "FRAME.n": 56,
+      "FRAME.flushUs": 6017,
+      "FRAME.copyUs": 10710,
+      "FRAME.gapUs": 265491,
+      "COST.flushSumUs": 363829,
+      "COST.copySumUs": 570350,
+      "COST.inputN": 10,
+      "COST.nextUs": 17236959,
+      "TP.ready": 1,
+      "TP.match": 1,
+      "TP.irq": 1463,
+      "TP.pkt": 1463,
+      "TP.tip": 1439,
+      "TP.hid": 621,
+      "TP.down": 24,
+      "TP.up": 24,
+      "TPERR.bus": 0,
+      "TPERR.len": 0,
+      "TPERR.id": 0,
+      "TPERR.hid": 0,
+      "TPERR.last": 0
+    },
+    "a690_events": [
+      "GK3GPU provider attached, starting DRV2 claim",
+      "GK3GPU irq claim=0",
+      "GK3GPU RSC id=20400 cfg=800c8104",
+      "GK3GPU RSC v2.4 active=2 total=8 commands=16 en=1 pending=0",
+      "GK3GPU TCS0 idle=1 cmd=0 ctl=0 wait=0 irq=1/0",
+      "GK3GPU TCS1 idle=1 cmd=0 ctl=0 wait=0 irq=1/0",
+      "GK3GPU handoff CX=5ff4 GX=222001",
+      "GK3GPU acquire rc=0",
+      "GK3GPU command database verified=1",
+      "GK3GPU allocating DMA heap and command ring",
+      "GK3GPU firmware verified, DMA pages=1028/8 tables=4/4",
+      "GK3GPU DRV2 phase=0 rc=0 ack=3 irq=0 status=10101/10101/10101",
+      "GK3GPU DRV2 phase=1 rc=0 ack=9 irq=0 status=10101/10101/10101",
+      "GK3GPU IRQ phase=7 lines=78 rc=0",
+      "GK3GPU pre-MMU CM3=1 HFI=0 busy=0 GX=222001",
+      "GK3GPU MMU ID=7c017e0a/3000000a/5511 CR0=220406 FSR=0",
+      "GK3GPU SMR9 preserve smr=8c000003 s2cr=3000007",
+      "GK3GPU MMU slots=0,1,2 mask=c00 CB=0,1 asid=1,2 PA=36 CR0=220406",
+      "GK3GPU status=10 step=8 detail=-4 RSC=9/0 HFI=0 load=6 PAS=0 smc=0 svc=0 irq=713",
+      "GK3GPU submitted=0 completed=0 init=0 trial=0 seen=0 errors=0/0/0 verified=0",
+      "GK3GPU provider result=10"
+    ],
+    "a690_submitted": 0,
+    "a690_completed": 0,
+    "a690_verified": false,
+    "interaction_stall": [
+      {
+        "start_ms": 102956,
+        "duration_ms": 2001,
+        "presents": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "reports": 66,
+        "downs": 1,
+        "ups": 1,
+        "requested_khz": [
+          2112000,
+          2400000
+        ],
+        "domain_state_khz": [
+          2112000,
+          2400000
+        ]
+      },
+      {
+        "start_ms": 104957,
+        "duration_ms": 2002,
+        "presents": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "reports": 92,
+        "downs": 2,
+        "ups": 1,
+        "requested_khz": [
+          2112000,
+          2400000
+        ],
+        "domain_state_khz": [
+          2112000,
+          2400000
+        ]
+      },
+      {
+        "start_ms": 106959,
+        "duration_ms": 2002,
+        "presents": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "reports": 69,
+        "downs": 2,
+        "ups": 3,
+        "requested_khz": [
+          2112000,
+          2400000
+        ],
+        "domain_state_khz": [
+          2112000,
+          2400000
+        ]
+      },
+      {
+        "start_ms": 108961,
+        "duration_ms": 2002,
+        "presents": 0,
+        "accepted": 0,
+        "rejected": 0,
+        "reports": 10,
+        "downs": 2,
+        "ups": 2,
+        "requested_khz": [
+          2112000,
+          2400000
+        ],
+        "domain_state_khz": [
+          2112000,
+          2400000
+        ]
+      }
+    ],
+    "max_temp_dC_sampled": 434,
+    "mean_flush_us": 6496.9,
+    "mean_rotation_copy_us": 10184.8,
+    "visible_clicks_confirmed": true,
+    "result": "SMR9 left intact. CB0/CB1 installed, CM3 firmware startup stage 6 failed with context fault interrupt 713. No HFI ACK, PAS or CP."
+  },
+  "d33_1_low_resolution": {
+    "hash": "0ad46172004ce69baeeffe2b42ecde3e3d9003bb6b5ea6fb14b641f345c44530",
+    "result": "Early restart after text. No new journal entry. Failure site unknown.",
+    "verified_installed_files": 8
+  },
+  "d33_2": {
+    "clock_policy": "upper interactive CPU operating point when CPU thermal readings are healthy, with 72/63 C hysteresis",
+    "boot_tested": true,
+    "display": [
+      2560,
+      1600
+    ],
+    "unit_scale": 2,
+    "verified_p5": {
+      "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
+      "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
+      "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
+      "EFI/UniXNU/Payloads/kernel-d32.macho": "1aa51eb8670387bba17dbb3c4fc69c01cf9226447e94098507068766e2477b31",
+      "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "fda554865cf68aec02e4bc79b52e0ea6dcc257887863f798654edacf124bc0ce",
+      "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "802515121d27ab8811a0b6eb1d0ba11886dcdaf60f305ad09f82c2dccc8b54d1",
+      "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+      "EFI/UniXNU/unixnu.toml": "5bb18a3266846a5481ae3186b2967b87448453b192d1cb597efb143d2d950904"
+    },
+    "journal_after": 2648,
+    "submitted": null,
+    "completed": null,
+    "desktop_observed_by_owner": true,
+    "log_verified": false
   }
 }

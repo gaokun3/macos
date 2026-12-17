@@ -5,17 +5,18 @@
 #include "QcomScm.h"
 namespace gaokun {
 int authenticate(const Device &d, Zap &z) {
-    constexpr uint64_t base = 0x8bf00000, extent = 4096, metaAt = 0x10000;
+    constexpr uint64_t base = 0x8bf00000, extent = 4096;
     constexpr unsigned gpuPas = 13;
-    // Reserve the unmapped CPU page between scratch and the SQE. Its PA is
-    // part of the contiguous, pinned command allocation verified in prepare.
-    static_assert(scratchVa - ringVa + 0x4000 <= metaAt && metaAt + 0x4000 <= sqeVa - ringVa);
-    const auto &cmd = d.in.command;
+    const auto &meta=z.metadata;
+    const Span blocks[]={d.in.heap,d.in.command,d.in.pt[0],d.in.pt[1]};
+    if (!meta.cpu || !meta.pa || meta.bytes!=0x4000 || ((uintptr_t(meta.cpu)|meta.pa)&0x3fff) ||
+        meta.pa>(1ULL<<36)-meta.bytes || (meta.pa<base+0x2000 && base<meta.pa+meta.bytes)) return -80;
+    for (auto &block:blocks)
+        if (block.pa<meta.pa+meta.bytes && meta.pa<block.pa+block.bytes) return -80;
     const auto &owner = d.owner;
     if (d.step != Step::CpZap || !d.retain || d.poisoned || !d.claimed ||
         !owner.publish || !owner.healthy || !owner.barrier || !z.pas || !z.stageAndUnmap ||
-        z.stage != Zap::Empty || !cmd.cpu || !cmd.pa || cmd.bytes != commandBytes ||
-        (cmd.pa & 0x3fff) || cmd.pa > (1ULL << 36) - commandBytes ||
+        z.stage != Zap::Empty ||
         !d.in.zap.data || d.in.zap.bytes != 14392 || !d.zap.relocatable ||
         d.zap.count != 3 || d.segments != 1 || d.metadataBytes != 6708 ||
         qcom_mdt_span(&d.zap) != extent) return -80;
@@ -33,7 +34,6 @@ int authenticate(const Device &d, Zap &z) {
     };
     if (unhealthy()) return -82;
     z.stage = Zap::Metadata;
-    Span meta{static_cast<uint8_t *>(cmd.cpu) + metaAt, cmd.pa + metaAt, 0x4000};
     __builtin_memset(meta.cpu, 0, meta.bytes);
     __builtin_memcpy(meta.cpu, d.metadata, d.metadataBytes);
     if (owner.publish(owner.cookie, &meta) || owner.barrier(owner.cookie)) return -83;

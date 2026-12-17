@@ -141,11 +141,13 @@ struct Layout {
     const uint64_t g, c;
     static constexpr unsigned R = ArmSmmu4KRead, W = R | ArmSmmu4KWrite, P = ArmSmmu4KPrivileged;
     // 16 KiB CPU allocations, 4 KiB GPU leaf entries. Leave debug padding unmapped.
-    const ArmSmmu4KRange gmu[5] = {{0x4000, g, 0xffc000, W | ArmSmmu4KExecute, 0, 2},
-                                  {0x60000000, g + 0xffc000, 0x4000, W, 0, 2},
+    // a6xx_gmu_memory_alloc sets MSM_BO_MAP_PRIV for fixed IOVA requests.
+    // The log and HFI allocations intentionally have different access bits.
+    const ArmSmmu4KRange gmu[5] = {{0x4000, g, 0xffc000, W | P | ArmSmmu4KExecute, 0, 2},
+                                  {0x60000000, g + 0xffc000, 0x4000, W | P, 0, 2},
                                   {0x60004000, g + 0x1000000, 0x4000, W, 0, 2},
                                   {0x60008000, g + 0x1004000, 0x4000, W, 0, 2},
-                                  {0x60400000, g + 0x1008000, 0x7000, W, 0, 2}};
+                                  {0x60400000, g + 0x1008000, 0x7000, W | P, 0, 2}};
     const ArmSmmu4KRange cp[4] = {{ringVa, c, 0x8000, R | P, 0, 2},
                                  {fenceVa, c + 0x8000, 0x1000, W | P, 0, 2},
                                  {scratchVa, c + (scratchVa - ringVa), 0x1000, W, 0, 2},

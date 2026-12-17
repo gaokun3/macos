@@ -17,13 +17,13 @@ bool gpuPasCall(uint32_t op,uint32_t args,uint64_t pas,uint64_t b,uint64_t c,
         p.rsc.stage!=Rsc::Ready || p.rsc.confirmed!=9 ||
         !owner.g.provider->isOpen(owner.g.client) || health(&owner) || faulted(p.events))
         return false;
-    const auto &cmd=dev->in.command;
+    const auto &meta=p.zap.metadata;
     switch(op) {
         case QCOM_SCM_PAS_INIT_IMAGE:
             if (p.zap.stage!=Zap::Metadata || args!=qcom_scm_args(2,QCOM_SCM_VAL,QCOM_SCM_RW,0) ||
-                !cmd.pa || cmd.bytes!=commandBytes || b!=cmd.pa+0x10000 || (b&0x3fff) ||
-                c || !cmd.cpu || dev->metadataBytes!=6708 ||
-                __builtin_memcmp(static_cast<const uint8_t *>(cmd.cpu)+0x10000,
+                !meta.pa || meta.bytes!=0x4000 || b!=meta.pa || (b&0x3fff) ||
+                c || !meta.cpu || dev->metadataBytes!=6708 ||
+                __builtin_memcmp(meta.cpu,
                                  dev->metadata,dev->metadataBytes)) return false;
             break;
         case QCOM_SCM_PAS_MEM_SETUP:
@@ -48,8 +48,11 @@ bool gpuPasCall(uint32_t op,uint32_t args,uint64_t pas,uint64_t b,uint64_t c,
             : : "x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","cc","memory");
         *monitor=static_cast<int64_t>(x0);
         *service=x1;
-        if (x0!=QCOM_SCM_INTERRUPTED)
+        if (x0!=QCOM_SCM_INTERRUPTED) {
+            gaokun_gpu_log("PAS op=%x smc=%lld x1=%llx resume=%u",op,(long long)*monitor,
+                           (unsigned long long)x1,resume);
             return x0==0 && x1==0 && !health(&owner) && !faulted(p.events);
+        }
         fn=QCOM_SCM_INTERRUPTED;
         token=x6;
     }

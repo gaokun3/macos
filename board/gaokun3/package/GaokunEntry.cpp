@@ -4,6 +4,7 @@
 #include <kern/thread.h>
 #include <mach/vm_param.h>
 #include <vm/memory_types.h>
+extern "C" uint64_t vm_first_phys;
 extern "C" unsigned int pmap_cache_attributes(ppnum_t);
 extern "C" boolean_t pmap_valid_address(uint64_t);
 #include <pexpert/pexpert.h>
@@ -40,11 +41,11 @@ struct Buffer {
     IOMemoryMap *map = nullptr;
     bool prepared = false;
     unsigned checked = 0, lastAttr = UINT32_MAX;
-    bool take(gaokun::Span &span, size_t n, bool wc) {
+    bool take(gaokun::Span &span, size_t n, bool wc, uint64_t mask=0xfffffc000ULL) {
         auto options = IOOptionBits(kIODirectionInOut) | kIOMemoryMapperNone |
                        kIOMemoryPhysicallyContiguous;
         if (wc) options |= kIOMapWriteCombineCache;
-        mem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, options, n, 0xfffffc000ULL);
+        mem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, options, n, mask);
         if (!mem || mem->prepare() != kIOReturnSuccess) return false;
         prepared = true;
         IOByteCount bytes = 0;
@@ -79,7 +80,7 @@ struct Buffer {
 // Device contains self-references into its translation tables. Never copy it
 // or release buffers on worker exit following a claim, even on a failed boot.
 struct Resident {
-    Buffer heap, cmd, pt0, pt1;
+    Buffer heap, cmd, pt0, pt1, pas;
     gaokun::Device device{};
     gaokun::Cp cp{};
     bool validate(const gaokun::Inputs &input, unsigned pass) {
@@ -152,7 +153,23 @@ gaokun::Failure gaokun::attachResident(Platform &p) {
 #else
         reportOffline(status, run->device);
 #endif
-        status = startHardware(run->device, p, run->cp);
+        // The PAS call can temporarily protect its metadata. Give SCM
+        // an independent pinned NC page for the entire boot. Never borrow
+        // RAM excluded by UEFI, or truncate a physical address for SMC64.
+        const bool low=vm_first_phys<0xff000000ULL;
+        const uint64_t mask=low?0xffffc000ULL:0xfffffc000ULL;
+        if (!run->pas.take(p.zap.metadata,0x4000,true,mask) ||
+            !run->pas.verify(p.zap.metadata,true) ||
+            (p.zap.metadata.pa & ~mask)) {
+            status=Failure::InvalidMemory;
+        } else {
+#if GK3_DEVICE
+            gaokun_gpu_log("PAS isolated NC page low=%u dma32=%u bytes=%llu",
+                unsigned(low),unsigned(p.zap.metadata.pa<0x100000000ULL),
+                (unsigned long long)run->device.metadataBytes);
+#endif
+            status = startHardware(run->device, p, run->cp);
+        }
     }
     const auto &d = run->device;
 #if GK3_DEVICE
@@ -167,6 +184,32 @@ gaokun::Failure gaokun::attachResident(Platform &p) {
     IOLog("GaokunA690: resident status=%u step=%u detail=%d submitted=%u completed=%u pinned=%u\n",
           unsigned(status), unsigned(d.step), d.detail, d.cpSubmissions, d.cpCompleted, unsigned(keep));
 #if GK3_DEVICE
+    // An IRQ only records a source and masks it. Capture the first fault
+    // on this worker, before a reset or an attempt to release the banks.
+    if (status!=Failure::None && p.held && d.step>=Step::Translation &&
+        p.rsc.stage==Rsc::Ready && p.io[5].register_bytes==0x20000) {
+        auto &io=p.io[5];
+        uint32_t id1=0,gfsr=0;
+        if (!io.read32(io.cookie,0x24,&id1) && id1==0x3000000a &&
+            !io.read32(io.cookie,0x48,&gfsr)) {
+            for (unsigned bank=0;bank<2;++bank) {
+                const unsigned cb=0x10000+bank*0x1000;
+                uint32_t fsr=0,syn0=0,syn1=0,sid=0;
+                uint64_t far=0;
+                if (io.read32(io.cookie,cb+0x58,&fsr) ||
+                    io.read64(io.cookie,cb+0x60,&far) ||
+                    io.read32(io.cookie,cb+0x68,&syn0) ||
+                    io.read32(io.cookie,cb+0x6c,&syn1) ||
+                    io.read32(io.cookie,0x1400+4*bank,&sid) || io.barrier(io.cookie)) continue;
+                gaokun_gpu_log("fault CB%u gfsr=%x fsr=%x far=%llx syn=%x/%x sid=%x write=%u priv=%u insn=%u",
+                    bank,gfsr,fsr,(unsigned long long)far,syn0,syn1,sid,
+                    (syn0>>4)&1u,(syn0>>5)&1u,(syn0>>6)&1u);
+            }
+        }
+    }
+    gaokun_gpu_log("GMU version=%x init=%x hfi=%x ready=%u ack=%x",
+        d.start.load.firmware_version,d.start.load.firmware_init_result,d.start.load.hfi_status,
+        d.start.load.firmware_ready_observed,d.start.protocol.acknowledged_stages);
     gaokun_gpu_log("status=%u step=%u detail=%d RSC=%u/%d HFI=%x load=%u PAS=%u smc=%lld svc=%llu irq=%u",
         unsigned(status),unsigned(d.step),d.detail,p.rsc.confirmed,p.rsc.error,
         unsigned(d.start.protocol.acknowledged_stages),unsigned(d.start.load.phase),
@@ -174,7 +217,7 @@ gaokun::Failure gaokun::attachResident(Platform &p) {
     const auto &cp=run->cp;
     const bool verified=status==Failure::None && d.step==Step::CpVerified &&
         d.cpSubmissions && cp.trialFence && cp.trialFence==cp.seen && d.cpCompleted==cp.trialFence &&
-        p.zap.stage==Zap::Verified && !faulted(p.events) && !cp.check.src_errors &&
+        (p.zap.stage==Zap::TrustCleared || p.zap.stage==Zap::Verified) && !faulted(p.events) && !cp.check.src_errors &&
         !cp.check.dst_errors && !cp.check.guard_errors;
     gaokun_gpu_log("submitted=%u completed=%u init=%u trial=%u seen=%u errors=%u/%u/%u verified=%u",
         d.cpSubmissions,d.cpCompleted,cp.initFence,cp.trialFence,cp.seen,

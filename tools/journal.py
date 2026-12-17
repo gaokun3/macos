@@ -59,7 +59,7 @@ def performance(hud):
         values = {"ms": ms}
         for row in text.splitlines():
             group = row.split(" ", 1)[0]
-            if group not in {"GOP", "EPSS", "FRAME", "COST", "TP", "TPERR"}:
+            if group not in {"GOP", "EPSS", "FRAME", "COST", "TP", "TPERR", "CONTACT"}:
                 continue
             for field, value in re.findall(r"(\w+)=([0-9a-fA-F]+(?:/\d+)?)", row):
                 if field in {"result", "last"}:
@@ -126,6 +126,10 @@ def decode(path, after=0, d31=False):
                             b"Gaokun3 D32 ",
                             b"Gaokun3 D32.1 ",
                             b"Gaokun3 D33 ",
+                            b"Gaokun3 D33.1 ",
+                            b"Gaokun3 D33.2 ",
+                            b"Gaokun3 D33.3 ",
+                            b"Gaokun3 D33.4 ",
                         )
                     )
                 )
@@ -138,6 +142,10 @@ def decode(path, after=0, d31=False):
                             b"D32 root=",
                             b"D32.1 root=",
                             b"D33 root=",
+                            b"D33.1 root=",
+                            b"D33.2 root=",
+                            b"D33.3 root=",
+                            b"D33.4 root=",
                         )
                     )
                 )
@@ -225,13 +233,22 @@ def decode(path, after=0, d31=False):
     )
     submitted = completed = None
     verified = False
-    ack = False
+    # D33.4 predated TrustCleared. PAS=5 there meant no SCM operation.
+    cleared = any(re.fullmatch(
+        r"GK3GPU CP init submitted=1 completed=1, SECVID_TRUST_CNTL [01]->0", line
+    ) for line in events)
+    legacy = rows[0][4].startswith(b"Gaokun3 D33.4 ")
+    trust = None
     for line in events:
-        if re.fullmatch(
-            r"GK3GPU status=0 step=16 detail=0 RSC=9/0 HFI=c6 load=\d+ PAS=5 smc=0 svc=0 irq=0",
+        status = re.fullmatch(
+            r"GK3GPU status=0 step=17 detail=0 RSC=9/0 HFI=c6 load=8 PAS=([56]) smc=0 svc=0 irq=0",
             line,
-        ):
-            ack = True
+        )
+        if status:
+            if cleared and status[1] == ("5" if legacy else "6"):
+                trust = "TrustCleared"
+            elif not legacy and status[1] == "5" and not cleared:
+                trust = "Verified"
         match = re.fullmatch(
             r"GK3GPU submitted=(\d+) completed=(\d+) init=(\d+) trial=(\d+) seen=(\d+) errors=(\d+)/(\d+)/(\d+) verified=([01])",
             line,
@@ -242,7 +259,7 @@ def decode(path, after=0, d31=False):
             )
             verified = bool(
                 ok
-                and submitted > 0
+                and submitted == completed > 0
                 and completed == trial == seen
                 and trial > init > 0
                 and not (src or dst or guard)
@@ -255,15 +272,28 @@ def decode(path, after=0, d31=False):
         "a690_events": events,
         "a690_submitted": submitted,
         "a690_completed": completed,
+        "a690_trust": trust,
         "a690_verified": bool(
-            ack
+            trust
+            and "GK3GPU GMU HFI ack=c6 GX=1" in events
+            and "GK3GPU provider result=0" in events
+            and not any(e.startswith("GK3GPU fault CB") for e in events)
+            and not bad
             and verified
             and not critical
             and not discontinuities
             and rows[-1][0] - boot + 1 == len(rows)
             and rows[0][3] == 1
             and rows[0][4].startswith(
-                (b"Gaokun3 D32 ", b"Gaokun3 D32.1 ", b"Gaokun3 D33 ")
+                (
+                    b"Gaokun3 D32 ",
+                    b"Gaokun3 D32.1 ",
+                    b"Gaokun3 D33 ",
+                    b"Gaokun3 D33.1 ",
+                    b"Gaokun3 D33.2 ",
+                    b"Gaokun3 D33.3 ",
+                    b"Gaokun3 D33.4 ",
+                )
             )
         ),
         "panic_mount_state": mount_failure,

@@ -23,8 +23,11 @@ TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
 
 
-def menu(release="D33", *, single=False):
-    require(release in {"D31", "D31.1", "D32", "D32.1", "D33"}, "unknown release")
+def menu(release="D33.4", *, single=False):
+    require(
+        release in {"D31", "D31.1", "D32", "D32.1", "D33", "D33.1", "D33.2", "D33.3", "D33.4"},
+        "unknown release",
+    )
     text = (B / "D30-Screen.toml").read_bytes()
     require(hashlib.sha256(text).hexdigest() == HASH[MENU], "invalid D30 menu")
     old = tomllib.loads(text.decode())
@@ -47,11 +50,15 @@ def menu(release="D33", *, single=False):
         a for a in old["entry"][0]["args"].split() if a.partition("=")[0] not in skip
     ]
     args.extend(["gaokun-native=1", "gaokun-cpu-metal=1", "gaokun-timer-check=1"])
-    if release.startswith("D32") or release == "D33":
+    if release.startswith(("D32", "D33")):
         args.append("gaokun-a690-cold=1")
-    if release == "D33":
+    if release.startswith("D33"):
         args[args.index("gaokun3-cpufreq=0")] = "gaokun3-cpufreq=1"
         args.append("gaokun-touch=1")
+        if release == "D33.1":
+            args[args.index("offline-legacy-unit-scale=2")] = (
+                "offline-legacy-unit-scale=1"
+            )
     require(
         len(" ".join(args)) < 1024
         and len({a.partition("=")[0] for a in args}) == len(args),
@@ -76,8 +83,8 @@ args = "{" ".join(args)}"
         and cfg == old,
         "D30 changed",
     )
-    if single or release.startswith("D32") or release == "D33":
-        if release == "D33":
+    if single or release.startswith(("D32", "D33")):
+        if release.startswith("D33"):
             new = new.replace(b"Native / Log", b"Touch / EPSS / A690")
         if release.startswith("D32"):
             new = new.replace(b"Native / Log", b"A690 Cold / Log")
@@ -182,6 +189,10 @@ def abi(folder):
             b"Gaokun3 D32 macOS 27.3 26C5035r",
             b"Gaokun3 D32.1 macOS 27.3 26C5035r",
             b"Gaokun3 D33 macOS 27.3 26C5035r",
+            b"Gaokun3 D33.1 macOS 27.3 26C5035r",
+            b"Gaokun3 D33.2 macOS 27.3 26C5035r",
+            b"Gaokun3 D33.3 macOS 27.3 26C5035r",
+            b"Gaokun3 D33.4 macOS 27.3 26C5035r",
         )
     ):
         for symbol in (
@@ -202,14 +213,30 @@ def abi(folder):
             and b"submitted=%u completed=%u init=" in contents,
             "no physical reporting",
         )
-        if b"Gaokun3 D33 macOS" in contents:
+        if (
+            b"Gaokun3 D33 macOS" in contents
+            or b"Gaokun3 D33.1 macOS" in contents
+            or b"Gaokun3 D33.2 macOS" in contents
+            or b"Gaokun3 D33.3 macOS" in contents
+            or b"Gaokun3 D33.4 macOS" in contents
+        ):
             require(
                 touch
                 and b"gaokun3-cpufreq" in contents
                 and b"gaokun-touch" in contents,
                 "missing input or EPSS",
             )
-            release = "D33"
+            release = (
+                "D33.4"
+                if b"Gaokun3 D33.4 macOS" in contents
+                else "D33.3"
+                if b"Gaokun3 D33.3 macOS" in contents
+                else "D33.2"
+                if b"Gaokun3 D33.2 macOS" in contents
+                else "D33.1"
+                if b"Gaokun3 D33.1 macOS" in contents
+                else "D33"
+            )
         else:
             release = "D32.1" if b"Gaokun3 D32.1 macOS" in contents else "D32"
     elif b"Gaokun3 D31.1 macOS 27.3 26C5035r" in contents:

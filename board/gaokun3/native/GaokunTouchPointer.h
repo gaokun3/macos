@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include "PianoTouch/TouchGesture.h"
+#include "GaokunTouchStats.h"
 
 // Input coordinates are normalized to the existing Gaokun I2C bridge.
 // Rotate once, at the sensor, before mapping into gesture pixels.
@@ -19,6 +20,10 @@ class TouchPointer {
     pianotouch::Gesture gesture{};
     pianotouch::PointerDelivery delivery{};
     int w = 2560, h = 1600;
+    bool direct=false, moving=false, waitLift=false;
+    int landX=0,landY=0,px=0,py=0;
+    uint8_t owner=0;
+    uint64_t startMs=0;
 
 public:
     void configure(bool landscape) {
@@ -45,6 +50,52 @@ public:
             contacts[i] = {id, false,
                            project(xs[i] < 0 ? 0u : unsigned(xs[i]), 30479, w),
                            project(ys[i] < 0 ? 0u : unsigned(ys[i]), 20319, h), 1};
+        }
+        // D33's gesture tap emitted both button edges in the lift packet.
+        // Send the down at contact time and the up at physical lift. Anchor
+        // jitter to the original hit until actual motion crosses the slop.
+        auto post=[&](uint8_t buttons,int x,int y) {
+            delivery.submit(PointerReport{buttons,x,y,0,0,0},w,h,false,send);
+        };
+        if (waitLift) {
+            if (!n) waitLift=false;
+            return;
+        }
+        if (direct) {
+            unsigned at=0;
+            if (!cancelled) while (at<n && contacts[at].id!=owner) ++at;
+            if (cancelled || at==n) {
+                post(0,px,py);
+                GaokunTouchStats::bump(cancelled?gTouch.cancel:(moving?gTouch.drags:gTouch.taps));
+                GaokunTouchStats::set(gTouch.heldMs,uint32_t(ms-startMs));
+                waitLift=n!=0;
+                direct=false;
+                return;
+            }
+            if (n>=2 && !moving) {
+                // Do not hold the left button into a scroll or pinch.
+                post(0,px,py);
+                GaokunTouchStats::bump(gTouch.two);
+                direct=false;
+            } else {
+                const int x=contacts[at].x,y=contacts[at].y;
+                int64_t dx=x-landX,dy=y-landY;
+                if (!moving && dx*dx+dy*dy>32*32) moving=true;
+                if (moving && (px!=x || py!=y)) {px=x;py=y;post(kButtonLeft,x,y);}
+                return;
+            }
+        }
+        if (!cancelled && gestureIdle(gesture) && n==1) {
+            direct=true;
+            moving=false;
+            owner=contacts[0].id;
+            landX=px=contacts[0].x;
+            landY=py=contacts[0].y;
+            startMs=ms;
+            GaokunTouchStats::bump(gTouch.direct);
+            post(0,px,py);
+            post(kButtonLeft,px,py);
+            return;
         }
         if (cancelled) gestureCancel(gesture, out, ms);
         else gestureUpdate(gesture, contacts, n, ms, out);

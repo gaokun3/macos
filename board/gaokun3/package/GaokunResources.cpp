@@ -109,6 +109,13 @@ int reserve(void *cookie,const Inputs *in,Lease *out,RscLease *rails) {
 int move(void *cookie,const Span *s,bool cpu) {
     auto &b=*static_cast<Board *>(cookie);
     if (!s || !b.p.device || health(cookie) || faulted(b.p.events)) return -1;
+    const auto &meta=b.p.zap.metadata;
+    if (!cpu && b.p.device->step==Step::CpZap && b.p.zap.stage==Zap::Metadata &&
+        meta.bytes==0x4000 && exact(meta,*s,0,0x4000)) {
+        if (!attributes(*s,VM_WIMG_WCOMB)) return -2;
+        __asm__ volatile("dsb sy" ::: "memory");
+        return 0;
+    }
     return syncOwned(b.p.device->in,*s,cpu);
 }
 int publish(void *cookie,const Span *s) { return move(cookie,s,false); }

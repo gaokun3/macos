@@ -299,7 +299,7 @@ def entry(tree):
         timers,
         *extras,
     )
-    print("Gaokun3 A690: private table preparation only")
+    print("Gaokun3 A690: physical provider linked" if physical else "Gaokun3: local build")
 
 
 def lines(text, first, last):

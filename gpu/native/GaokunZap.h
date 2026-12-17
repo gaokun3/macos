@@ -8,10 +8,11 @@ namespace gaokun {
 // temporary CPU mapping before returning. The PAS transport uses the
 // GaokunQcomBus signature, returning both monitor and service results.
 struct Zap {
+    Span metadata; // one dedicated CPU page, never installed in either GPU table
     bool (*pas)(uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, int64_t *, uint64_t *);
     int (*stageAndUnmap)(void *, uint64_t, Image, size_t);
     void *cookie;
-    enum Stage { Empty, Metadata, Setup, StageImage, Auth, Verified } stage;
+    enum Stage { Empty, Metadata, Setup, StageImage, Auth, Verified, TrustCleared } stage;
     int64_t monitor;
     uint64_t service;
 };
