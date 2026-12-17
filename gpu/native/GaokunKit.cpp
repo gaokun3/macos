@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#include "GaokunKit.h"
+#include "GaokunResources.h"
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
@@ -10,16 +10,6 @@ extern "C" IOReturn armcpu_spi_mask(uint32_t, bool);
 
 namespace gaokun {
 namespace {
-struct Expected {
-    uint64_t pa;
-    size_t size, visible;
-};
-// GMU's DT window extends across GPUCC. Its actual registers in this path
-// are below 0x03d90000. Do not let GMU offsets name clock controller registers.
-constexpr Expected expected[] = {{0x100000, 0x1f0000, 0x80000}, {0x3d90000, 0x9000, 0x9000},
-                                 {0x3d6a000, 0x34000, 0x26000}, {0x3de0000, 0x10000, 0x10000},
-                                 {0xb290000, 0x10000, 0x10000}, {0x3da0000, 0x20000, 0x20000},
-                                 {0x18220000, 0x10000, 0x10000}, {0x3d00000, 0x40000, 0x40000}};
 int micros(void *, uint64_t *);
 int wait(void *, unsigned);
 int check(void *cookie) {
@@ -36,10 +26,10 @@ int acquire(void *cookie, const Inputs *inputs, Lease *out) {
     auto &p = *static_cast<Platform *>(cookie);
     if (p.held || p.clocksAllowed)
         return -1;
-    for (unsigned i = 0; i < sizeof(expected)/sizeof(*expected); i++) {
+    for (unsigned i = 0; i < sizeof(windows)/sizeof(*windows); i++) {
         auto *m = p.map[i];
-        const auto &window = expected[i];
-        if (!m || m->getPhysicalAddress() != window.pa || m->getLength() != window.size)
+        const auto &window = windows[i];
+        if (!m || m->getPhysicalAddress() != window.pa || m->getLength() != window.visible)
             return -2;
         p.mmio[i] = {reinterpret_cast<volatile unsigned char *>(m->getVirtualAddress()), window.visible};
         if (ArmSmmu4KBindMmio(&p.mmio[i], &p.io[i]))

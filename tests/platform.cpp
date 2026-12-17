@@ -27,11 +27,9 @@ static void initialize() {
         size_t slot = 144 + 24 * i;
         memcpy(db + slot, r.name, strlen(r.name));
         u32(slot + 16, r.address);
-        if (r.levels) {
-            u16(slot + 20, 32);
-            u16(slot + 22, 32 * i);
-            memcpy(db + 400 + 32 * i, r.levels, 32);
-        }
+        u16(slot + 20, r.size);
+        u16(slot + 22, 32 * i);
+        memcpy(db + 400 + 32 * i, r.aux, r.size);
     }
     memset(gcc, 0, sizeof gcc);
     memset(cc, 0, sizeof cc);
@@ -242,8 +240,14 @@ int main(int argc, char **argv) {
                  {{pt[0], 0x150000000, tableBytes}, {pt[1], 0x150010000, tableBytes}}};
     initialize();
     assert(verifyCmdDb(db, sizeof db));
-    db[400 + 2] ^= 8;
-    assert(!verifyCmdDb(db, sizeof db));
+    for (unsigned i=0; i<7; ++i) {
+        const auto off = 400 + 32 * i + (resources[i].size == 8 ? 6 : 2);
+        db[off] ^= 8;
+        assert(!verifyCmdDb(db,sizeof db));
+        db[off] ^= 8;
+    }
+    assert(!verifyCmdDb(nullptr,sizeof db) && !verifyCmdDb(db,sizeof db-1));
+    puts("PASS cmd-db raw ARC and BCM fields, including bytes after zero words");
     initialize();
     for (auto *data : {&gm, &sq, &zap}) {
         Device bad{};

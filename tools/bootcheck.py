@@ -1057,6 +1057,8 @@ def main():
         None,
     )
     if a.gpu_dma:
+        if "syncOwned" in report["gpu_functions"]:
+            result["dma_sync"] = "GaokunA690: DMA sync allowed=11 refused=9" in txt
         if "attachResident" in report["gpu_functions"]:
             result["owner_refused"] = "GaokunA690: absent owner refused=1 retained=0" in txt
             result["pinned_or_submitted"] = "submitted=0 completed=0 pinned=0" not in txt
@@ -1091,6 +1093,8 @@ def main():
     )
     require(result["software_aes"] and result["armcpu_gic_ready"] == 1, "platform services missing")
     if a.gpu_dma:
+        if "syncOwned" in report["gpu_functions"]:
+            require(result["dma_sync"], "DMA transfer range or direction checks failed")
         if "attachResident" in report["gpu_functions"]:
             require(result["owner_refused"] and not result["pinned_or_submitted"],
                     "unowned GPU startup did not fail closed")

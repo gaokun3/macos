@@ -1,0 +1,81 @@
+{
+  "scope": "Isolated XNU resource and DMA check. No physical owner. No MMIO, no PAS or actual GPU access.",
+  "kernel": {
+    "darwin": "25.5.0",
+    "xnu": "12377.121.6",
+    "build": "26C5035r",
+    "sha256": "85ef2db0021fa52b304c2ed8fc78f13303c2af32f13f776f57114e960ff29faf",
+    "bytes": 142819328,
+    "page_bytes": 16384,
+    "closure_count": 88,
+    "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+    "missing": 0,
+    "prelink_stubs": 0,
+    "runtime_qualified": false,
+    "prelink_loadable": false,
+    "symbols": {
+      "_gaokun_platform_probe": "fffffff00c2267d8",
+      "_gaokun_check_timers": "fffffff00c2284a4",
+      "_gaokun_timer_fired": "fffffff00c9932ac",
+      "_A690GmuColdStart": "fffffff00c2301ac",
+      "_A690GmuPowerGx": "fffffff00c230590",
+      "_unixnu_kernel_stack_shift": "fffffff007dd0808",
+      "_native_legacy_display_late_probe": "fffffff00c2178a4",
+      "__ZN6gaokun7prepareERNS_6DeviceERKNS_6InputsE": "fffffff00c230af0",
+      "__ZN6gaokun8startKitERNS_6DeviceERNS_8PlatformE": "fffffff00c23567c",
+      "__ZN16NativeAdrenoRing11submitWordsEPKjmjbbPj": "fffffff00c238364"
+    },
+    "board_adt": {
+      "nodes": 19,
+      "cpu_affinity": [
+        "0x0",
+        "0x200",
+        "0x300",
+        "0x400",
+        "0x500",
+        "0x600",
+        "0x700"
+      ],
+      "owned_bytes": 12348030976,
+      "match": "all D30 properties except unique-chip-id and random-seed; not a deployment ADT"
+    },
+    "irq_vm": false,
+    "gpu_functions": {
+      "attachBoard": "fffffff00c227568",
+      "syncOwned": "fffffff00c2271d0",
+      "armEvents": "fffffff00c234cb0",
+      "attachResident": "fffffff00c226248",
+      "startHardware": "fffffff00c23b904",
+      "startKit": "fffffff00c23567c",
+      "voteRsc": "fffffff00c233fe0",
+      "configureGx": "fffffff00c23ade0",
+      "authenticate": "fffffff00c235268",
+      "startCp": "fffffff00c239c4c"
+    },
+    "preserved_kernel": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+    "scope": "Local XNU prelink only. No hardware lease, no activation, no install."
+  },
+  "hvf": {
+    "sample_seconds": 35,
+    "sha256": "85ef2db0021fa52b304c2ed8fc78f13303c2af32f13f776f57114e960ff29faf",
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "root_wait": true,
+    "dma_sync": true,
+    "owner_refused": true,
+    "pinned_or_submitted": false,
+    "panic_bytes": 0
+  },
+  "lines": [
+    "[    5.730702]: GaokunA690: dma pass=1 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+    "[    5.731190]: GaokunA690: dma pass=2 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+    "[    5.731194]: GaokunA690: DMA sync allowed=11 refused=9",
+    "[    5.731197]: GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+    "[    5.731198]: GaokunA690: resident status=6 step=2 detail=0 submitted=0 completed=0 pinned=0",
+    "[    5.731752]: GaokunA690: absent owner refused=1 retained=0"
+  ]
+}

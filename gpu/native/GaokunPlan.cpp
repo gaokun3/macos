@@ -3,6 +3,7 @@
 #include "NativeAdrenoSha256.h"
 #include "AdrenoHfiVotes.h"
 #include "Profile.inc"
+#include "RawDb.inc"
 
 namespace gaokun {
 static_assert(sizeof(void *) == 8);
@@ -46,19 +47,12 @@ static bool memory(const Device &d, const Inputs &in) {
 // Reconcile cmd-db with the pinned profile before accepting an RPMh lease.
 // A new GMxC rail changes Linux's choice of secondary rail and needs a new plan.
 bool verifyCmdDb(const uint8_t *data, size_t bytes) {
-    QcomRpmhResource v{};
-    if (qcom_cmd_db_find(data, bytes, "gmxc.lvl", &v) != QcomRpmhMissing)
-        return false;
+    if (!data || bytes != GPB_CMD_DB_BYTES) return false;
+    gpb_cmd_db_entry v{};
+    if (gpb_cmd_db_find(data, bytes, "gmxc.lvl", &v) != 1) return false;
     for (const auto &spec : resources) {
-        if (qcom_cmd_db_find(data, bytes, spec.name, &v) || v.address != spec.address)
-            return false;
-        if (!spec.levels)
-            continue;
-        if (v.level_count != spec.count)
-            return false;
-        for (unsigned i = 0; i < v.level_count; i++)
-            if (v.levels[i] != (spec.levels[2 * i] | uint16_t(spec.levels[2 * i + 1]) << 8))
-                return false;
+        if (gpb_cmd_db_find(data, bytes, spec.name, &v) || v.address != spec.address ||
+            v.aux_bytes != spec.size || !equal(v.aux, spec.aux, spec.size)) return false;
     }
     return true;
 }

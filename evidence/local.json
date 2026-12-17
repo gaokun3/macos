@@ -1,5 +1,5 @@
 {
-  "time": "2026-12-17T16:05:53+08:00",
+  "time": "2026-12-17T16:38:00+08:00",
   "scope": "Local Mac only. IOKit and completion are simulated. No A690 pixels or macOS boot verified.",
   "mesa": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
   "platform_profile": "c7d4bc5b879919657d3c8c6055ea7930cfa753bad855a50db32be74ff32f2c54",
@@ -12,6 +12,8 @@
         "___stack_chk_fail",
         "___stack_chk_guard",
         "_absolutetime_to_nanoseconds",
+        "_armcpu_spi_attach",
+        "_armcpu_spi_mask",
         "_bzero",
         "_mach_absolute_time",
         "_memcpy"
@@ -46,8 +48,10 @@
       "PASS host AIR -> metal2vulkan -> Turnip Darwin -> A690 queue: 0 -> 1 -> 2. Simulated fences only. No pixel claim."
     ],
     "platform": [
+      "PASS cmd-db raw ARC and BCM fields, including bytes after zero words",
       "PASS DRV2 simulated v2.7 and v3, existing votes preserved, partial/stale/missing ACK rejected",
       "PASS host-only PAS13 ordering, 4 KiB staging, 16 KiB metadata isolation, 6 rejection paths",
+      "PASS IRQ phases, ownership conflict, attach race, fenced GX, error+completion, W1C failure and CB1 fault",
       "PASS Huawei GMU/SQE/ZAP pinned, MDT span 4096, 6708 metadata bytes, 21/4111 leaves, 12 SIDs, 9/3 HFI levels",
       "PASS both context banks checked before writes, including busy/faulted/missing CB1",
       "PASS MC0/SH0/ACV/MX insufficient votes stopped before SMMU, MX checked before clocks",
@@ -72,8 +76,8 @@
     }
   },
   "artifacts": {
-    "libGaokunA690Ring.a": "0e6903d008d5636d60f075c5bd90d81c998372c3f16d223b0b340822fc0e370b",
-    "libGaokunA690Platform.a": "fa9ce98fd687106edd7e3ff769bf569742cbb85028d11bc21d5afc40d97573f6",
+    "libGaokunA690Ring.a": "403eee6d0c087f5dab041bb2ee469f3ac44dd526a81d32d3e0407257121f162a",
+    "libGaokunA690Platform.a": "6803c564b538a1b3b483489247ae6112fb411255a564c8323a316c0eb6b2d678",
     "gk-turnip": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f",
     "gk-msm-scratch": "2498a0890841f41d84e7f630e1ed4079afc852586dc27c83c0ba5acba3d4e2be"
   }

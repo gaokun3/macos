@@ -45,6 +45,8 @@ def kernel(irq_vm=False):
             text=True,
         )
         funcs = [
+            "attachBoard",
+            "syncOwned",
             "armEvents",
             "attachResident",
             "startHardware",

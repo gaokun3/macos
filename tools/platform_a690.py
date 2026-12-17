@@ -125,11 +125,11 @@ def profile(target):
                 and raw[6] == {"MC0": 0, "SH0": 1, "CN0": 5, "ACV": 15}[name],
                 name + " domain",
             )
-            if name in ("MC0", "SH0"):
-                array("uint8_t", "aux_" + name, raw)
-        fields.append(f'{{"{name}",{addr},{levels},{count}}}')
+            levels = "aux_" + name
+            array("uint8_t", levels, raw)
+        fields.append(f'{{"{name}",{addr},{levels},sizeof({levels}),{count}}}')
     out.append(
-        "static constexpr struct {const char*name; uint32_t address;const uint8_t*levels;unsigned count;} resources[]={"
+        "static constexpr struct {const char*name; uint32_t address;const uint8_t*aux;unsigned size,count;} resources[]={"
         + ",".join(fields)
         + "};"
     )
@@ -224,6 +224,14 @@ def gx_profile(target):
 def port(t):
     gx_profile(t / "Gx.inc")
     profile(t / "Profile.inc")
+    # QcomRpmhResource decodes an ARC list and stops at a zero. BCM payloads
+    # carry binary units, widths and VCDs, so compare the full raw span.
+    db = PIPA / "GpuPowerBoard.h"
+    require(hashlib.sha256(db.read_bytes()).hexdigest() ==
+            "3b245995f63ae13f9435b64c0a7374e5bd196e0c99ba3b826adc8605c89e3087", "Pipa cmd-db helper drift")
+    code = db.read_text()
+    (t / "RawDb.inc").write_text("// BSD-2-Clause-Patent, UniXNU-pipa GpuPowerBoard.h\n" +
+        code[code.index("#define GPB_CMD_DB_BASE"):code.index("static inline const char *gpb_state_text")])
     for ext in (".c", ".h"):
         shutil.copyfile(PIPA / ("A650Gmu" + ext), t / ("A650Gmu" + ext))
     run("git", "apply", "--no-index", GPU / "gmu-690.patch", cwd=t)
@@ -365,6 +373,7 @@ def build(compile_only=False):
             GPU / "GaokunKit.h",
             GPU / "GaokunRsc.h",
             GPU / "GaokunIrq.h",
+            GPU / "GaokunResources.h",
             GPU / "GaokunZap.h",
             t / "A690Gmu.h",
             QCOM / "QcomRpmh.h",

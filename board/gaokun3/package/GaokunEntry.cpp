@@ -7,7 +7,7 @@
 extern "C" unsigned int pmap_cache_attributes(ppnum_t);
 extern "C" boolean_t pmap_valid_address(uint64_t);
 #include <pexpert/pexpert.h>
-#include "GaokunKit.h"
+#include "GaokunResources.h"
 #include "GaokunCp.h"
 #include "Firmware.h"
 
@@ -83,6 +83,37 @@ struct Resident {
               heap.lastAttr, cmd.lastAttr, pt0.lastAttr, pt1.lastAttr);
         return ok;
     }
+    // Exercise the very same publication and acquisition code used by the
+    // board adapter, before any resources or physical devices are claimed.
+    bool verifyDma(const gaokun::Inputs &in) {
+        using namespace gaokun;
+        auto cmdSpan = [&](size_t off, size_t bytes) -> Span {
+            return {static_cast<uint8_t *>(in.command.cpu)+off, in.command.pa+off, bytes};
+        };
+        const Span ring = cmdSpan(0, 32768), fence = cmdSpan(fenceVa-ringVa, 4096);
+        const Span scratch = cmdSpan(scratchVa-ringVa, 4096), sqe = cmdSpan(sqeVa-ringVa, 0xb000);
+        const Span meta = cmdSpan(0x10000, 0x4000);
+        const Span publish[] = {in.heap, in.command, in.pt[0], in.pt[1], ring, fence, scratch, sqe, meta};
+        unsigned accepted = 0, rejected = 0;
+        for (auto &range : publish) accepted += !syncOwned(in, range, false);
+        accepted += !syncOwned(in, fence, true);
+        accepted += !syncOwned(in, scratch, true);
+        Span wrong = scratch;
+        wrong.pa += 4096;
+        rejected += syncOwned(in,wrong,true) != 0;
+        wrong = scratch;
+        wrong.cpu = fence.cpu;
+        rejected += syncOwned(in,wrong,false) != 0;
+        rejected += syncOwned(in,cmdSpan(0xc000,8192),true) != 0;
+        rejected += syncOwned(in,cmdSpan(0x1f000,4096),false) != 0;
+        rejected += syncOwned(in,meta,true) != 0;
+        rejected += syncOwned(in,sqe,true) != 0;
+        rejected += syncOwned(in,in.pt[1],true) != 0;
+        rejected += syncOwned(in,ring,true) != 0;
+        rejected += syncOwned(in,Span{},false) != 0;
+        IOLog("GaokunA690: DMA sync allowed=%u refused=%u\n", accepted,rejected);
+        return accepted == 11 && rejected == 9;
+    }
     gaokun::Failure prepareMemory(bool dma) {
         using namespace gaokun;
         Inputs input = {{gmu,sizeof(gmu)}, {sqe,sizeof(sqe)}, {zap,sizeof(zap)}, {}, {}, {}};
@@ -92,7 +123,7 @@ struct Resident {
         Failure status = prepare(device, input);
         if (dma && status == Failure::None) {
             __asm__ volatile("dsb sy" ::: "memory");
-            if (!validate(input, 2)) return Failure::InvalidMemory;
+            if (!validate(input, 2) || !verifyDma(input)) return Failure::InvalidMemory;
         }
         return status;
     }

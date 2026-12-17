@@ -163,6 +163,14 @@ def entry(tree):
             "-DGK3_CLOCK_VM=" + str(int(os.environ.get("GK3_CLOCK_VM") == "1")),
         ],
     )
+    resources = out / "GaokunResources.o"
+    kernel_cpp(
+        tree,
+        Z / "package/GaokunResources.cpp",
+        resources,
+        ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out)]
+        + ["-mgeneral-regs-only", "-Wframe-larger-than=4096"],
+    )
     links = out / "GaokunLinks.o"
     kernel_cpp(
         tree,
@@ -183,6 +191,7 @@ def entry(tree):
         "rcsD",
         out / "libGaokunEntry.a",
         obj,
+        resources,
         links,
         timers,
         *extras,

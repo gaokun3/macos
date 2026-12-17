@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#pragma once
+#include "GaokunKit.h"
+
+class IOMemoryDescriptor;
+class IOService;
+namespace gaokun {
+struct WindowInfo {
+    uint64_t pa;
+    size_t size, visible;
+};
+// GMU includes part of GPUCC in DT. Map only the prefix used by this path.
+inline constexpr WindowInfo windows[] = {
+    {0x100000,0x1f0000,0x80000}, {0x3d90000,0x9000,0x9000},
+    {0x3d6a000,0x34000,0x26000}, {0x3de0000,0x10000,0x10000},
+    {0xb290000,0x10000,0x10000}, {0x3da0000,0x20000,0x20000},
+    {0x18220000,0x10000,0x10000}, {0x3d00000,0x40000,0x40000}};
+inline constexpr WindowInfo commandDb{0x80860000,0x20000,0x20000};
+inline constexpr WindowInfo zapRegion{0x8bf00000,0x2000,0x1000};
+
+// Supplied by the kernel board service on a cold, quiescent device only.
+// Provider must keep the memory, interrupt, translation and vote leases
+// exclusive, and SCM bandwidth live, through shutdown or a hardware reset.
+// Never synthesize these fields from a previous Linux boot.
+struct BoardGrant {
+    IOService *provider, *client;
+    IOMemoryDescriptor *regions[8], *db, *zap;
+    unsigned slots[12], asids[2];
+    RscLease rails;
+    decltype(Zap::pas) pas;
+    // Nonblocking lifetime and cold-reset checks from the service holding
+    // the grant. Zero indicates success. Never called by a primary handler.
+    int (*health)(IOService *);
+    int (*quiescent)(IOService *);
+};
+
+Failure attachBoard(const BoardGrant &);
+int syncOwned(const Inputs &, const Span &, bool cpu);
+} // namespace gaokun
