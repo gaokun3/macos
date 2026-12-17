@@ -92,6 +92,7 @@ struct Owner {
     int (*barrier)(void *);
     int (*nowUs)(void *, uint64_t *);
     int (*waitUs)(void *, unsigned);
+    int (*arm)(void *, Step);
 };
 struct Bank {
     ArmSmmu4KConfig cfg;

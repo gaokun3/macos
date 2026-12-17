@@ -77,6 +77,7 @@ def main():
     if (R / ".local/firmware").is_dir():
         expected.extend(
             [
+                "PASS IRQ phases",
                 "PASS DRV2 simulated",
                 "PASS host-only PAS13",
                 "PASS both context banks",

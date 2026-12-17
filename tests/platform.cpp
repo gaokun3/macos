@@ -190,7 +190,16 @@ static int wait(void *, unsigned us) {
     now += us;
     return 0;
 }
-static Owner provider = {nullptr, claim, ok, power, publish, rd, wr, ok, getTime, wait};
+static int arm(void *, Step step) {
+    assert(powerCalls == 2);
+    if (step == Step::Translation) {
+        assert(!doorbells && !mmu[0x10000/4] && (cc[0x5000/4] & 1));
+        return mode == 17 ? -104 : 0;
+    }
+    assert(step == Step::Gmu && doorbells == 4);
+    return mode == 18 ? -104 : 0;
+}
+static Owner provider = {nullptr, claim, ok, power, publish, rd, wr, ok, getTime, wait, arm};
 static void checkPlan(Device &d) {
     assert(d.metadataBytes == 6708 && d.segments == 1);
     assert(!memcmp(cp + 0x14000, d.in.sqe.data + 4, 43288));
@@ -216,6 +225,7 @@ static void checkPlan(Device &d) {
 }
 void rscTests(const Power &);
 void zapTests(const Device &);
+void irqTests();
 int main(int argc, char **argv) {
     assert(argc == 2);
     auto file = [&](const char *n) {
@@ -254,10 +264,11 @@ int main(int argc, char **argv) {
     checkPlan(d);
     rscTests(d.request);
     zapTests(d);
+    irqTests();
     assert(start(d, {}) == Failure::NoOwner && !writes && !d.retain);
     puts("PASS Huawei GMU/SQE/ZAP pinned, MDT span 4096, 6708 metadata bytes, 21/4111 leaves, 12 SIDs, 9/3 "
          "HFI levels");
-    for (unsigned i = 1; i <= 16; i++) {
+    for (unsigned i = 1; i <= 18; i++) {
         initialize();
         mode = i;
         Device boot{};
@@ -296,7 +307,9 @@ int main(int argc, char **argv) {
             assert(result == Failure::Rails && !writes);
         if (i == 3)
             assert(result == Failure::Clock && !writes);
-        if (i == 4 || i >= 14)
+        if (i == 17 || i == 18)
+            assert(result == Failure::Ownership && boot.detail == -104 && doorbells == (i==17 ? 0u : 4u));
+        if (i == 4 || (i >= 14 && i <= 16))
             assert(result == Failure::Smmu && !boot.bank[0].program.writes && !boot.bank[1].program.writes);
         if (i == 5)
             assert(result == Failure::Hfi && boot.start.load.phase == 2 && !doorbells);

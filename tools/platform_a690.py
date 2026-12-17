@@ -32,6 +32,10 @@ def profile(target):
     mmu = j["soc@0/iommu@3da0000"]
     rsc = j["soc@0/rsc@18200000"]
     ph = mmu["phandle"][0]
+    require(g["interrupts"] == [0, 300, 4] and m["interrupt-names"] == ["hfi", "gmu"]
+            and m["interrupts"] == [0, 304, 4, 0, 305, 4]
+            and mmu["interrupts"][:12] == [0,672,4,0,673,4,0,680,4,0,681,4],
+            "unexpected GPU interrupt map")
     require(g["reg"][:4] == [0, 0x3D00000, 0, 0x40000], "A690 core")
     require(mmu["dma_coherent"] and mmu["reg"] == [0, 0x3DA0000, 0, 0x20000], "SMMU")
     require(
@@ -276,6 +280,7 @@ def build(compile_only=False):
             GPU / "GaokunPlan.cpp",
             GPU / "GaokunStart.cpp",
             GPU / "GaokunRsc.cpp",
+            GPU / "GaokunIrq.cpp",
             GPU / "GaokunZap.cpp",
         ]
         common = [
@@ -348,6 +353,7 @@ def build(compile_only=False):
                     R / "tests/platform.cpp",
                     R / "tests/rsc.cpp",
                     R / "tests/zap.cpp",
+                    R / "tests/irq.cpp",
                     "-o",
                     t / "test",
                 )
@@ -358,6 +364,7 @@ def build(compile_only=False):
             GPU / "GaokunA690.h",
             GPU / "GaokunKit.h",
             GPU / "GaokunRsc.h",
+            GPU / "GaokunIrq.h",
             GPU / "GaokunZap.h",
             t / "A690Gmu.h",
             QCOM / "QcomRpmh.h",

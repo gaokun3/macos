@@ -180,7 +180,7 @@ Failure start(Device &d, const Owner &owner) {
     if (d.step != Step::Prepared || d.retain || d.poisoned)
         return Failure::State;
     if (!owner.claim || !owner.healthy || !owner.power || !owner.publish || !owner.read32 ||
-        !owner.write32 || !owner.barrier || !owner.nowUs || !owner.waitUs)
+        !owner.write32 || !owner.barrier || !owner.nowUs || !owner.waitUs || !owner.arm)
         return Failure::NoOwner;
     d.step = Step::Claim;
     d.owner = owner;
@@ -217,6 +217,7 @@ Failure start(Device &d, const Owner &owner) {
     if (clocks.adreno_gpucc_validate_runtime() || d.poisoned || health(d))
         return halt(d, Failure::Clock);
     d.step = Step::Translation;
+    if (int rc = owner.arm(owner.cookie, d.step)) return halt(d, Failure::Ownership, rc);
     if (int rc = activate(d))
         return halt(d, Failure::Smmu, rc);
     d.step = Step::Gmu;
@@ -230,6 +231,9 @@ Failure start(Device &d, const Owner &owner) {
     if (d.start.protocol.published_commands != 4 || d.start.protocol.acknowledged_stages != expected ||
         !d.gmu.startup.completed || observe(d))
         return halt(d, Failure::Hfi);
+    // Polling observed faults throughout cold start. GMU2HOST is now
+    // configured to interrupt only on CM3 faults.
+    if (int rc = owner.arm(owner.cookie, d.step)) return halt(d, Failure::Ownership, rc);
     d.step = Step::Gx;
     if (int rc = A690GmuPowerGx(&d.gmu, 1, &d.gx))
         return halt(d, Failure::Graphics, rc);

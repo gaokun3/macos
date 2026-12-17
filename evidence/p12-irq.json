@@ -1,0 +1,73 @@
+{
+  "linux": {
+    "scope": "Linux p12, CPU totals over the interval. Includes other DRM clients. No XNU IRQs.",
+    "lines": {
+      "332": "gpu-irq",
+      "336": "hfi",
+      "337": "gmu",
+      "704": "arm-smmu global fault",
+      "705": "arm-smmu global fault",
+      "712": "arm-smmu-context-fault",
+      "713": "arm-smmu-context-fault"
+    },
+    "before": {
+      "704": 0,
+      "705": 0,
+      "712": 0,
+      "713": 0,
+      "332": 269283,
+      "336": 0,
+      "337": 0
+    },
+    "after": {
+      "704": 0,
+      "705": 0,
+      "712": 0,
+      "713": 0,
+      "332": 269457,
+      "336": 0,
+      "337": 0
+    },
+    "delta": {
+      "332": 174,
+      "336": 0,
+      "337": 0,
+      "704": 0,
+      "705": 0,
+      "712": 0,
+      "713": 0
+    },
+    "same_boot": true,
+    "probe": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f",
+    "output": [
+      "probe: OK",
+      "physical=Turnip Adreno (TM) 690 vendor=0x5143 device=0x6090000 api=0x403162",
+      "calibrated_timestamps=false",
+      "AIR scale_and_offset samples=1000 mismatches=0",
+      "AIR colored_vertex+colored_fragment pixels=4096 mismatches=0",
+      "BGRA8 2560x1600 frames=32 pixels=131072000 mismatches=0 warmup=2 encode_blit_wait_median_us=2949 p95_us=3853 max_us=3868",
+      "PASS A690 Metal AIR -> SPIR-V -> Mesa Turnip"
+    ]
+  },
+  "hvf": {
+    "scope": "QEMU external inputs 160..166 routed as INTIDs 192..198 to ArmCpu. Virtual device status, no A690 MMIO.",
+    "sample_seconds": 30,
+    "sha256": "261002f63257544fb3ff5be684ba58d7e80405da4e15af7b648ee5ae9fa44965",
+    "gpu_irq": {
+      "registered": 127,
+      "delivered": 127,
+      "masked": 127,
+      "gpu_ack": 1,
+      "flush_irqs": 1,
+      "fault_mask": 2,
+      "first_source": 336,
+      "fault_lines_masked": 126,
+      "count": 7,
+      "keepalive": 0
+    },
+    "processor_avail_count": 7,
+    "root_wait": true,
+    "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+    "panic_bytes": 0
+  }
+}

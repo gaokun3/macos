@@ -93,6 +93,7 @@ def entry(tree):
             a690.GPU / "GaokunPlan.cpp",
             a690.GPU / "GaokunStart.cpp",
             a690.GPU / "GaokunRsc.cpp",
+            a690.GPU / "GaokunIrq.cpp",
             a690.GPU / "GaokunZap.cpp",
             a690.GPU / "GaokunKit.cpp",
         ]
@@ -140,6 +141,14 @@ def entry(tree):
         import storage
 
         extras = storage.build(tree, out, kernel_cpp)
+    irq_vm = os.environ.get("GK3_IRQ_VM") == "1"
+    if irq_vm:
+        require(not extras, "IRQ experiment must not include VM storage")
+        extra = out / "GaokunIrqVm.o"
+        kernel_cpp(tree, R / "tests/irq_vm.cpp", extra, [
+            "-I"+str(p) for p in (a690.GPU,a690.KIT,a690.MMU,a690.QCOM,out)
+        ] + ["-mgeneral-regs-only"])
+        extras.append(extra)
     obj = out / "GaokunEntry.o"
     kernel_cpp(
         tree,
@@ -148,7 +157,8 @@ def entry(tree):
         ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out, pm4)]
         + [
             "-mgeneral-regs-only",
-            f"-DGK3_STORAGE_VM={int(bool(extras))}",
+            f"-DGK3_STORAGE_VM={int(bool(extras) and not irq_vm)}",
+            f"-DGK3_IRQ_VM={int(irq_vm)}",
             "-DGK3_CPU_METAL=" + str(int(os.environ.get("GK3_CPU_METAL") == "1")),
             "-DGK3_CLOCK_VM=" + str(int(os.environ.get("GK3_CLOCK_VM") == "1")),
         ],

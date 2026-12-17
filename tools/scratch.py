@@ -14,7 +14,7 @@ PM4 = X / "kits/AdrenoPM4"
 BIN = X / "gk-msm-scratch"
 
 
-def kernel():
+def kernel(irq_vm=False):
     """Link a private GPU experiment, then restore the previously validated kernel."""
     import json
 
@@ -23,6 +23,8 @@ def kernel():
 
     if any(k.startswith("GK3_") and v == "1" for k, v in os.environ.items()):
         raise SystemExit("Use a base build without VM overrides")
+    if irq_vm:
+        os.environ["GK3_IRQ_VM"] = "1"
     reference = rebuild.inspect_kernel()["sha256"]
     root = rebuild.C / "gpu-cp"
     root.mkdir(exist_ok=True)
@@ -43,6 +45,7 @@ def kernel():
             text=True,
         )
         funcs = [
+            "armEvents",
             "attachResident",
             "startHardware",
             "startKit",
@@ -51,6 +54,8 @@ def kernel():
             "authenticate",
             "startCp",
         ]
+        data["irq_vm"] = "gaokun_irq_sample" in table
+        require(data["irq_vm"] == irq_vm, "unexpected VM test code")
         data["gpu_functions"] = {}
         for func in funcs:
             # llvm-nm labels regular object text T but MH_FILESET symbols
@@ -190,13 +195,13 @@ echo 'p12 boot unchanged, p5 unmounted'
 if __name__ == "__main__":
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["build", "run", "xnu", "kernel"])
+    p.add_argument("action", choices=["build", "run", "xnu", "kernel", "irq-kernel"])
     p.add_argument("ip", nargs="?")
     a = p.parse_args()
     if (a.action == "run") != bool(a.ip):
         p.error("use build, xnu, kernel or run IP")
-    if a.action == "kernel":
-        kernel()
+    if a.action in ("kernel", "irq-kernel"):
+        kernel(irq_vm=a.action == "irq-kernel")
     elif a.action == "xnu":
         xnu()
     else:

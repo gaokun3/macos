@@ -10,7 +10,7 @@ Platform &board(void *ctx) { return *static_cast<Platform *>(ctx); }
 bool healthy(Platform &p) {
     return p.device && p.held && p.clocksAllowed && p.rsc.stage == Rsc::Ready &&
            p.device->retain && p.device->gx.gx_on && !p.device->poisoned &&
-           !p.healthy(p.cookie);
+           !p.device->owner.healthy(&p);
 }
 int synchronize(void *ctx) {
     auto &p = board(ctx);
@@ -79,6 +79,7 @@ int observe(Platform &p) {
 int confirm(void *ctx, const Device &d) {
     auto &p = board(ctx);
     if (p.device != &d || observe(p) || p.confirmIdle(p.cookie)) return -90;
+    if (d.owner.arm(&p, Step::CpPrepare)) return -94;
     p.gpuAllowed = 1;
     return 0;
 }
@@ -106,11 +107,13 @@ Failure startHardware(Device &d, Platform &p, Cp &cp) {
     const CpPlatform ops{{&p, writeReg, readReg, synchronize, &p, fenceStatus},
                          {&p, publish, acquire}, timer(p), confirm, zap};
     if (auto rc = startCp(d, cp, ops); rc != Failure::None) {
+        stopEvents(p.events);
         p.gpuAllowed = 0;
         d.poisoned = 1;
         return d.error = rc;
     }
     if (observe(p)) {
+        stopEvents(p.events);
         p.gpuAllowed = 0;
         d.poisoned = 1;
         d.detail = -93;

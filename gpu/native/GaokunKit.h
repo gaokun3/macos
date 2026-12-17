@@ -2,6 +2,7 @@
 #pragma once
 #include "GaokunRsc.h"
 #include "GaokunZap.h"
+#include "GaokunIrq.h"
 #include "ArmSmmu4KMmio.h"
 
 class IOMemoryMap;
@@ -19,6 +20,7 @@ struct Platform {
     int (*reserve)(void *, const Inputs *, Lease *, RscLease *);
     int (*healthy)(void *);
     Rsc rsc;
+    Events events;
     Zap zap;
     // Cold reset state, IRQ ownership and SCM interconnect reservation.
     int (*confirmIdle)(void *);

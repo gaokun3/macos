@@ -97,6 +97,7 @@ def stage(
     refresh,
     scale1,
     check_dma=False,
+    irq_vm=False,
 ):
     dest = work / "stage"
     root = dest / "EFI/UniXNU"
@@ -186,6 +187,8 @@ def stage(
         args.append("ethernet=1")
     if metal_service:
         args += ["gaokun-cpu-metal=1", "gpu-prime-system=0"]
+    if irq_vm:
+        args.append("gaokun-irq-vm=1")
     if check_dma:
         args.append("gaokun-dma-check=1")
     if check_timers:
@@ -265,6 +268,63 @@ class Qmp:
                 raise RuntimeError(resp["error"])
             if "return" in resp:
                 return resp["return"]
+
+
+def exercise_gpu_irq(qmp, channel, kernel, work, deadline):
+    """Drive the VM GIC, no register writes to any host or tablet device."""
+    nm = sp.check_output(
+        ["/opt/homebrew/opt/llvm/bin/llvm-nm", "--defined-only", kernel], text=True
+    )
+    addr = int(re.search(r"^([a-f0-9]+) . _gaokun_irq_sample$", nm, re.MULTILINE)[1], 16)
+    nodes = qmp.do("qom-list", path="/machine/unattached")
+    gics = [n["name"] for n in nodes if n["type"] == "child<hvf-arm-gicv3>"]
+    require(len(gics) == 1, "no unambiguous HVF interrupt controller")
+    path = "/machine/unattached/" + gics[0]
+
+    def read():
+        tmp = work / "irq.tmp"
+        try:
+            qmp.do("memsave", val=addr, size=40, filename=str(tmp), **{"cpu-index": 0})
+            return struct.unpack("<10I", tmp.read_bytes())
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def until(index, mask):
+        while time.monotonic() < deadline:
+            sample = read()
+            if sample[0] > 127:
+                raise ValueError(f"IRQ attach rejected: {sample[0] - (1<<32)}")
+            if sample[index] & mask == mask:
+                return sample
+            time.sleep(0.02)
+        raise TimeoutError(f"no GIC acknowledgement: {read()}")
+
+    state = until(0, 127)
+    require(state[1:] == (0,)*9, "unexpected interrupt before injection")
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(3)
+        s.connect(str(channel))
+        with s.makefile("rwb", buffering=0) as ct:
+            def level(line, high):
+                cmd = f"set_irq_in {path} unnamed-gpio-in {160+line} {int(high)}\n"
+                ct.write(cmd.encode())
+                require(ct.readline().strip() == b"OK", "GIC injection rejected")
+
+            # First pulse is the simulated GPU completion. Second pulse
+            # marks a terminal HFI fault. Other fault lines must mask too.
+            for i in range(7):
+                level(i, True)
+                try:
+                    state = until(1, 1 << i)
+                finally:
+                    level(i, False)
+                require(state[8] == i+1, "repeated or unexpected delivery")
+    labels = ["registered", "delivered", "masked", "gpu_ack", "flush_irqs",
+              "fault_mask", "first_source", "fault_lines_masked", "count", "keepalive"]
+    result = dict(zip(labels, state, strict=True))
+    print("HVF IRQ dispatch", result, flush=True)
+    require(state == (127,127,127,1,1,2,336,126,7,0), "incorrect GIC dispatch")
+    return result
 
 
 def symbolicate(panic_log, nm):
@@ -557,6 +617,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cpus", type=int, choices=[1, 2, 7], default=2)
     ap.add_argument("--seconds", type=int, default=40)
+    ap.add_argument("--gpu-irq", action="store_true", help="drive virtual GIC lines in an IRQ-only kernel")
     ap.add_argument("--gpu-dma", action="store_true", help="check physical pages and WIMG in a private GPU build")
     ap.add_argument("--gpu-build", help="SHA-256 of a locally prelinked offline GPU build")
     ap.add_argument(
@@ -718,6 +779,8 @@ def main():
     if a.display_only:
         work = work.with_name(work.name + "-notrace")
     kernel = WORK / "kernel/kernel.macho"
+    if a.gpu_irq and (not a.gpu_build or a.gpu_dma or a.seconds < 25):
+        ap.error("--gpu-irq requires the standalone irq-kernel, no DMA control and >=25 seconds")
     if a.gpu_dma and not a.gpu_build:
         ap.error("--gpu-dma requires a private --gpu-build")
     if a.gpu_build is not None:
@@ -729,7 +792,8 @@ def main():
         require(report["sha256"] == digest(kernel) == a.gpu_build
                 and not report["missing"] and not report["prelink_stubs"]
                 and "startHardware" in report["gpu_functions"], "unverified GPU build")
-        work = folder / (work.name + ("-dma" if a.gpu_dma else ""))
+        require(bool(report.get("irq_vm")) == a.gpu_irq, "select the matching kernel variant")
+        work = folder / (work.name + ("-dma" if a.gpu_dma else "-irq" if a.gpu_irq else ""))
     work.mkdir(exist_ok=True, parents=True)
     for name in [
         "qemu.log",
@@ -803,6 +867,7 @@ def main():
         a.d30_refresh,
         a.native_size,
         a.gpu_dma,
+        a.gpu_irq,
     )
     serial = work / "serial.log"
     print("Testing", digest(kernel), flush=True)
@@ -842,6 +907,9 @@ def main():
             f"unix:{sock},server=on,wait=off",
             "-no-reboot",
         ]
+        if a.gpu_irq:
+            qtest = Path(temp) / "irq.sock"
+            cmd += ["-qtest", f"unix:{qtest},server=on,wait=off", "-qtest-log", "/dev/null"]
         if a.icount:
             cmd[cmd.index("tcg")] = "tcg,thread=single"
             cmd += ["-icount", "shift=0,sleep=off"]
@@ -866,6 +934,13 @@ def main():
             early = ""
             deadline = time.monotonic() + a.seconds
             try:
+                if a.gpu_irq:
+                    if proc.poll() is not None:
+                        raise RuntimeError("QEMU not running")
+                    # Wait for XNU's VA space before sampling kernel symbols.
+                    time.sleep(12)
+                    qmp = Qmp(sock)
+                    irq_test = exercise_gpu_irq(qmp, qtest, kernel, work, deadline-1)
                 if a.larger_vm and a.seconds > 20:
                     try:
                         proc.wait(timeout=13)
@@ -902,6 +977,8 @@ def main():
                         proc.wait(timeout=5)
                     except sp.TimeoutExpired:
                         proc.kill()
+    if a.gpu_irq:
+        result["gpu_irq"] = irq_test
     serial_text = serial.read_text(errors="ignore")
     if a.storage:
         require(digest(disk) == disk_hash, "test image changed")

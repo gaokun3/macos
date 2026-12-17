@@ -13,6 +13,9 @@ extern "C" boolean_t pmap_valid_address(uint64_t);
 
 extern "C" void gaokun_platform_probe(void);
 extern "C" void gaokun_check_timers(void);
+#if GK3_IRQ_VM
+extern "C" void gaokun_irq_vm(void);
+#endif
 #if GK3_CLOCK_VM
 extern "C" void gaokun_clock_interface_probe(void);
 #endif
@@ -155,6 +158,11 @@ void worker(void *, wait_result_t) {
     if (PE_parse_boot_argn("gaokun-timer-check", &check, sizeof(check)) && check == 1)
         gaokun_check_timers();
     inspect();
+#if GK3_IRQ_VM
+    unsigned irqTest = 0;
+    if (PE_parse_boot_argn("gaokun-irq-vm", &irqTest, sizeof(irqTest)) && irqTest == 1)
+        gaokun_irq_vm();
+#endif
 #if GK3_CLOCK_VM
     gaokun_clock_interface_probe();
 #endif
