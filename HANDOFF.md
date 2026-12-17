@@ -1,0 +1,96 @@
+# Gaokun3 原生 macOS 27.3 移植与交接
+
+2026-12-17 · 华为 MateBook E Go（SC8280XP / Adreno 690）· 系统版本固定为 `26C5035r`。
+
+**[D34.1](evidence/d34.1.json) 已在实机进入桌面，机主反馈泛白和窗口闪烁都有改善。** 这次同时改了色值转换、显示节拍和同步方式，尚未回读启动日志，无法单独归因。接手原机先回 Ubuntu，在 Mac 上运行 `make logs HOST=平板的IPv4地址`，保留 #3378 之后的 D34.1 记录再更新。
+
+**对照基准是 [D34 启动 #3378](evidence/d34.json)。** WindowServer 向 A690 提交 1,690 次任务，连同两次内核自检，1,692 次全部完成。桌面进程号连续约 152 秒没变，GOP 拷屏 1,014 次，零拒绝、零 panic。另一次早期重启没留下日志头，原因未明。
+
+## 一帧画面怎样到达内屏
+
+UEFI 从 p5 加载 UniXNU，依次运行 `Gaokun3SlBounce.efi` 和 DarwinBoot。后者把内核、设备树、信任缓存、卷校验表和图形插件包交给 XNU。内核接管 NVMe，挂载系统卷和原有 Data，在 `/Library/GPUBundles` 安装或核对插件，启动 GPU，随后 WindowServer 才能创建设备。
+
+窗口合成走 **WindowServer → NativeAdrenoMetal → metal2vulkan → Mesa Turnip → IOKit → A690**。目前只允许平台签名的 WindowServer 直接提交，使用一个命令环和一个 GPU 地址空间。CPU 仍负责刷新缓存、转换色值，把 2560×1600 横屏画面顺时针转到 1600×2560 的固件帧缓冲，桌面缩放为 2 倍。触屏模拟绝对指针。D34 系列没有 CPU Metal 兜底。
+
+## 从已有桌面到硬件合成
+
+| 阶段 | 现象、处理和验证结果 |
+| --- | --- |
+| [D30 Screen](evidence/previous.json) | 起点是一套能启动的二进制。#2280 能触摸、能进 Finder，A690 提交为零。先备份 EFI 和日志，按设备树还原七核拓扑（跳过 MPIDR `0x100`）、11.5 GiB 内存窗口和 16 KiB 页，用原内核核对驱动接口。 |
+| [本地 XNU](evidence/kernel.json) | 用 UniXNU 的 XNU 12377.121.6 和目标系统的 kernelcache 预链接，修正副核启动、栈对齐及缺失指令模拟。用 QEMU/HVF 逐步接入 NVMe、APFS 和 Data。曾出现 [根卷认证失败](evidence/verified-root.json) 和 [PID 1 在 libobjc 崩溃](evidence/user-va47.json)。前者补卷校验和设备绑定，后者把用户地址扩到 47 位，内核仍用独立的 39 位掩码。再补 `lockdown_mode_state_public`，启动服务才能继续。 |
+| [Linux 离屏](evidence/p12-cp.json) | 先在 Ubuntu 上测 AIR 转 SPIR-V、绘图和像素回读。A6xx 缺少 8 位存储访问时改用 32 位读写，离屏路径允许缺少校准时钟。再让 [虚拟机生成 PM4、Linux 执行](evidence/pm4-relay.json)，回传结果核对旋转和越界。此时硬件仍由 Linux 驱动。 |
+| [D31 → D31.1](evidence/d31.1.json) | 换回物理 NVMe 和原有 p9 账号、插件。#2485 挂载 SystemOS 报 80，镜像摘要正确。改为按 UUID 和 BSD 名等待 IOMedia 发布，最多 15 秒，再验卷和挂载。#2493 恢复 CPU 桌面。旧日志不足以确定根因。 |
+| [D32 → D32.1](evidence/d32.json) | 在桌面出现后单独冷启动 GPU。Linux 寄存器表名中的 2.7 曾被误当成硬件版本，实测 DRV2 为 2.4。按实测配置校验后，电源和带宽的 9 条请求全部应答，接着在 SMR9 停下。 |
+| [D33 → D33.4](evidence/d33.json) | 保留固件占用的 SMR9，另选三个空槽，把 GPU 的 SID 0、1 接到 CB0，GMU 的 SID 5 接到 CB1。遇到 IRQ 713 后修正 GMU 固定区权限并补故障采样。恢复 I²C 触摸和 EPSS 调频。低分辨率试验在启动时重启，退回全分辨率。[#3265](evidence/d33.4.json) 通过原生 8×8 PM4 填充、旋转和保护区校验，桌面仍靠 CPU。 |
+| [D34 → D34.1](evidence/d34.json) | 把 GPU 启动提前到 Data 就绪后，保留命令环，用同一张动态 CB0 页表映射内核和桌面缓冲，按 16 KiB 隔离主机页、按 4 KiB 映射 GPU 页。#3378 首次证实桌面硬件合成。D34.1 改为旋转前等待 GPU 写完，IRQ 332 唤醒等待者，按已编码色值处理半浮点帧，软件节拍从 120 调到 60 Hz。 |
+
+## 复现所需材料
+
+以下命令都在 Mac 的 [仓库](https://github.com/gaokun3/macos) 根目录运行。只有源码时可编译平台库。重建整包需要下表前四项，更新原机还需最后一项。请私下移交，保留目录结构。
+
+| 材料 | 用途与取得方式 |
+| --- | --- |
+| `.local/backups/D30-Screen-*` | 用 `python3 -B tools/d30.py --import-copy /path/to/D30-export` 导入含 `EFI/` 和 `GK3LOG.BIN` 的原始导出。工具核对 [8 个文件](board/D30-Screen.sha256) 和日志头。构建仍依赖原内核 ABI、设备身份和 trustcache。已升级的 p5 无法重新采集这套备份。 |
+| `.local/firmware/` | 从对应机型的固件包取 `a660_gmu.bin`、`a660_sqe.fw`、`qcdxkmsuc8280.mbn`，按 [板级清单](board/gaokun3.json) 比对解压后 SHA-256。 |
+| `.build/gaokun3/ipsw/26C5035r/` | p6 系统用 `141-22233-021.dmg`，p7 SystemOS 用 `141-22145-021.dmg`，p8 AppOS 用 `141-22106-021.dmg`。每 128 KiB 校验一次，分区尾部填充不参与。 |
+| `.build/build/adreno-metal-plugin-macos27/` | 保留已签名的 `NativeAdrenoMetal.bundle` 和 `trust.json`。重新构建时要核对插件与 Turnip 的两个 CDHash。若与 [打包脚本](tools/desktop_addon.py) 不符，先查工具链和签名差异。漏掉 `NativeAdrenoMetal.publish` 会进入自测分支。 |
+| `.build/native/` 和 `.local/backups/` | 保留各版本散列目录、`packages/`、`installed`、`installed-slot`、`journal-before`。`candidate` 指向最近构建，重新编译无法复原已装包的随机种子和清单。另备份 p9 用户数据。 |
+
+### 在 Mac 上构建
+
+使用 Apple Silicon、完整 Xcode（macOS 和 iPhoneOS SDK，验证环境为 27.3）、Python 3.11+、Git、Make 和 Homebrew LLVM 21+。准备 cmake、ninja、unifdef、dtc。重建插件另需 rustup、Bison 3.7+、glslang 和 SPIR-V Tools，脚本安装 Rust 1.98.0 和 rust-src。首次拉取依赖需要联网。
+
+```sh
+make metadata
+python3 -B tools/stack.py prepare
+python3 -B tools/platform_a690.py --compile-only
+```
+
+已有配套部署材料、只想核对原机时，执行 `mkdir -p .build/gaokun3` 和 `python3 -B tools/rebuild.py adt` 生成设备树，转到下一节。若要重编且缺插件，先执行 `python3 -B tools/stack.py macos`。
+
+若缺三个 DMG，用匹配版本的恢复镜像。可将 `UNIXNU_IPSW` 设为本地 IPSW 的绝对路径，默认使用固定配置中的地址。准备 `ipsw`（`brew install blacktop/tap/ipsw`）和系统自带的 `aea`。普通 `ipsw fetch` 可能只提取到 `.aea`，下面直接调用 UniXNU 的磁盘镜像接口。
+
+```sh
+PYTHONPATH=tools:.build/src/UniXNU/scripts python3 -B - <<'PY'
+import os
+from types import SimpleNamespace
+from storage_disk import C, PROFILE
+from unixnu.ipsw import Ipsw
+src = Ipsw(SimpleNamespace(board=PROFILE, out_root=C),
+           spec=os.getenv("UNIXNU_IPSW") or PROFILE["ipsw"]["url"])
+for component in ("OS", "Cryptex1,SystemOS", "Cryptex1,AppOS"):
+    print(src.disk_image(component))
+PY
+```
+
+材料齐备后执行 **`make native`**。它会构建并打包，不连接平板。确认 `device.json` 中 `missing` 和 `prelink_stubs` 均为 0，构建通过 334 个 HID 虚函数槽和 118 个导入地址检查。包在 `.build/native/packages/<内核 SHA-256>/`，可用 `make package` 复核。若提示 `mixed build profile`，清掉旧实验留下的 `GK3_*` 环境变量。
+
+## 原机短测、判读与回退
+
+1. **核对设备。** Ubuntu 根卷应为 p12，p5 为未挂载的 FAT32 `MAC27EFI`，日志文件连续预分配 4 MiB，p6–p8 只读，p9 为可写 Data。SSH 用 IPv4、密钥和已核验的主机指纹，默认账号为 [脚本中的 `cool`](tools/probe.py)，需 sudo。更新还要求远端 `/tmp` 为 tmpfs。换板须重新适配 GPT、卷 UUID、日志簇链、固件和设备树。更新工具要求已有单项菜单和安装清单，不支持从 D30 或空盘首次安装。
+2. **先读后写。** 设 `export HOST=平板的IPv4地址`，先 `make logs`，再 `make preflight` 核对 p5。若清单不符，停在只读步骤。只有换包时才运行 `make update`，完成后 `make verify`。工具验证载荷后切换菜单，回读成功后清理旧载荷，不设置 BootNext、不重启。文件名里的 d31、d32 是轮换槽，版本看菜单、哈希和日志头。
+3. **手动冷启动。** 关机再开机，选 D34.1。记录是否一次进 Finder 和 Dock，观察灰色窗口、边框和壁纸，轻点图标，连续拖窗约 15 秒。共享电源和带宽请求偏高，GPU 温控与撤票未完成，只做短测。遇明显发热、黑屏卡住或重启就回 Ubuntu。
+4. **回 p12 后取证。** 运行 `make logs`，在 `.local/journal/` 找新目录。D34.1 要有大于 3378 的启动号并核对版本。没有新头时保留上次样本，记录最后可见画面，早于 NVMe 就绪的故障可能没有日志。已取回的多次启动可用 `python3 -B tools/journal.py 日志.bin --boot 启动号` 单独解析。原始日志留在本地。
+
+| 看哪里 | 如何判断下一步 |
+| --- | --- |
+| `summary.json`、`critical.json` | 检查记录缺口、CRC、panic 和进程号。若再报挂载错误 80，查 `GK3Mount` 中 p7–p9 发布状态、`mount` 和 `manifest`，先定位失败阶段。 |
+| `a690_verified` | 只证明离屏自检。沿 `RSC=9/0 → HFI=c6 → step=17 → errors=0/0/0` 查第一次失败。`TrustCleared` 表示设备树禁用 ZAP 路径下信任位已清零，不能当作 PAS 签名认证成功。 |
+| `desktop_gpu.verified` | 同一 WindowServer 的 `images=6`、`mark=6803`（日志为十六进制），自检后提交、完成和 GOP 拷贝连续两个区间增长，且无故障。CB0/CB1 的 `0x400` 是格式位，按 `FSR & 0xc00001fe` 判错。 |
+| `presentation`、`performance.json` | #3378 在有输入的区间内共 62.112 秒拷贝 946 帧，约 15.23 次/秒。平均每帧缓存刷新 5.03 ms、旋转 8.43 ms。按同样动作比较，60 Hz 软件节拍无法保证面板帧率。 |
+
+**回退时让平板停在 p12，在 Mac 上任选一个目标。** `make restore-d34` 回到已验证的硬件桌面，`make restore-d334` 保留离屏自检和 CPU 桌面，`make restore-desktop` 回到不启动 A690 的 D31.1。执行后再 `make verify`。回退只换 p5 启动项，p9 上的插件、账号和用户文件保持现状。
+
+## 接下来按什么顺序做
+
+1. **先查闪烁和泛白。** 对比 D34.1 的 `gate_ready`、`gate_checked`、`gate_waited` 和 `half_frames`。没有半浮点帧时，`fb-half=2` 无法解释色差。确认等待生效后若仍闪，单独排查单缓冲扫描撕裂和局部纹理更新。后续每次只改一个变量。
+2. **再查等待和旋转。** 对比 `polls_per_request`、`wakeups`、`deadline_wakes`。IRQ 只负责唤醒，完成以命令环时间戳为准。要把旋转移到 GPU，先离屏验证 `(x,y) → (1599-y,x)`、四角、行跨度和写完成信号。现有 `fb-gpu=1` 只支持同尺寸路径。
+3. **键盘盖单独推进。** [内部 USB 原型](board/gaokun3/native/GaokunCover.cpp) 尚未接入启动。完整构建后用 `python3 -B tools/cover_abi.py` 检查 427 个槽和 180 个导入，再确认内部 xHCI 的固件交接、DMA 与中断归属。键盘和触摸板还没有实机验收。
+
+## 参考项目与修改入口
+
+版本以 [sources.json](sources.json) 和 [unixnu.lock](board/gaokun3/unixnu.lock) 为准。补丁改在仓库内，构建时再应用到临时副本。
+
+- **启动与存储**　[UniXNU](https://github.com/UniXNU/UniXNU) 提供 XNU、DarwinBoot 和预链接工具。[Gaokun3-UniXNU](https://github.com/grayawa/Gaokun3-UniXNU) 提供 SC8280XP、NVMe 与触摸传输参考，[sheng](https://github.com/UniXNU/UniXNU-sheng) 提供设备绑定和显示 ABI。入口在 [device.py](tools/device.py) 和 [原生驱动](board/gaokun3/native/)。
+- **GPU**　[Pipa](https://github.com/xVanTuring/UniXNU-pipa)、[Adreno650](https://github.com/xVanTuring/Adreno650)、[Adreno740](https://github.com/UniXNU/Adreno740) 提供 GMU、命令环与页表基础。[EwokOS](https://github.com/MisaZhu/ewokos.hardwares) 和 [Gaokun3 Linux](https://github.com/gaokun3-dev/linux/tree/63f4921e1189c5f6b5686feb732efdaf31d4b557) 用于核对时钟、寄存器和权限。入口在 [GaokunStart.cpp](gpu/native/GaokunStart.cpp) 和 [GaokunDesktop.cpp](gpu/native/GaokunDesktop.cpp)。
+- **图形与输入**　[AdrenoMetal](https://github.com/UniXNU/AdrenoMetal)、[metal2vulkan](https://github.com/UniXNU/metal2vulkan) 和 [Turnip](https://gitlab.freedesktop.org/mesa/mesa/-/tree/85fda3b36405bcaea8bffc64aa4f2651dc90770d/src/freedreno/vulkan) 负责图形转译。[Pipa macOS 27](https://github.com/DevEslam1/UniXNU-pipa-macos27) 提供兼容补丁，[GopFramebuffer](https://github.com/UniXNU/GopFramebuffer) 和 [PianoTouch](board/gaokun3/native/PianoTouch/NOTICE) 分别负责显示和手势。入口在 [显示补丁](board/gaokun3/display/) 和 [日志解析](tools/journal.py)。

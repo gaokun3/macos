@@ -1,5 +1,7 @@
 # Gaokun3 原生 macOS 27.3
 
+第一次接手请读 [移植与交接指南](HANDOFF.md)，涵盖 D30 至 D34.1 的实现过程、踩坑记录、参考项目、构建输入、验收和回退。
+
 华为 MateBook E Go，SC8280XP，Adreno 690，26C5035r。[D34 实机启动 #3378](evidence/d34.json) 已确认 WindowServer 使用物理 A690 渲染，1,690 次用户态提交，连同两次内核自检共 1,692 次提交和完成。GOP 实际呈现 1,014 帧。首次早期重启没有留下日志头。
 
 p5 单项 **macOS 27.3 - D34.1 A690 Metal / Touch** 已[写入并回读](evidence/d34.1.json)。这版加入编码色值直出、60 Hz 软件节拍、旋转前的 GPU 完成检查和 IRQ 332 唤醒。机主实测已进桌面，泛白和窗口闪烁均有改善。D34.1 本次启动日志待回读，尚无 IRQ 唤醒统计。
@@ -9,7 +11,7 @@ p5 单项 **macOS 27.3 - D34.1 A690 Metal / Touch** 已[写入并回读](evidenc
 1. 保存工作后手动关机再开机，选择 D34.1。第一次启动会在 p9 的 `/Library/GPUBundles` 安装 NativeAdrenoMetal 插件和发布标记。D34 系列没有 CPU Metal 兜底，若插件加载失败，可能只看到启动文字、黑屏或自动重启。
 2. 看到 Finder 和 Dock 后，检查灰色窗口、壁纸和边框是否仍泛白，轻触图标，连续拖动窗口约 15 秒。保持 2560×1600 横屏和 2 倍缩放。旋转送帧由 CPU 完成，触屏模拟绝对指针。磁吸键盘和触摸板仍待接入。
 3. **测试后回到 Ubuntu p12。** 启动使用较高的共享电源和带宽请求，温控和撤票流程尚未完成。明显发热、黑屏卡住或重启时直接回 p12，无需重跑。
-4. Mac 上运行 `make logs`，只读提取 `GK3LOG.BIN`，默认主机为 `192.168.26.128`，地址变化时用 `make logs HOST=新地址`。默认只解析部署后的新启动。原始文件和结果存入 `.local/journal/`，日志可能含设备信息，请勿公开上传。
+4. Mac 上运行 `make logs HOST=平板的IPv4地址`，只读提取 `GK3LOG.BIN`，默认只解析部署后的新启动。原始文件和结果存入 `.local/journal/`，日志可能含设备信息，请勿公开上传。
 
 [实机记录和日志判读](board/gaokun3/PORTING.md) 区分 `a690_verified` 离屏自检和 `desktop_gpu.verified` 桌面提交。桌面流畅度还要结合触摸期间的出帧间隔和实机操作体验。
 
@@ -27,4 +29,4 @@ p5 单项 **macOS 27.3 - D34.1 A690 Metal / Touch** 已[写入并回读](evidenc
 
 部署不设置 BootNext，不重启。各版共用 p9 Data，恢复启动项不会还原系统运行时写入。保留 Mac 上的 `.build/native/` 及 `.local/backups/`，恢复工具要用到已核验的原始文件和安装清单。
 
-本机使用 Xcode、iPhoneOS SDK、Homebrew LLVM、dtc、Python 3.11 以上版本及 [固定依赖](sources.json)。还需本机已签名的 `.build/build/adreno-metal-plugin-macos27/`、D30 备份、`.local/firmware/` 中三份 GPU 固件及 `.build/gaokun3/ipsw/26C5035r/` 中对应原始镜像。源码包不包含系统镜像、专有固件、设备身份或用户卷。历史实验可查 Git 版本 `9450a07`。
+构建需要 [固定依赖](sources.json)、签名插件、D30 备份、三份 GPU 固件和对应的原始镜像。源码包不包含系统镜像、专有固件、设备身份或用户卷。早期虚拟机和离屏实验可查 [历史记录](https://github.com/gaokun3/macos/blob/9ff0515b257ea72022ed98b06abde32659ce91d3/README.md)。
