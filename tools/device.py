@@ -10,7 +10,7 @@ from pathlib import Path
 import native_volumes
 import rebuild
 from d30 import R, digest, require
-from device_abi import bindings
+from device_abi import bindings, make_transport
 from stack import M, X, ensure_source, read, run
 
 BOARD = R / "board/gaokun3"
@@ -24,6 +24,7 @@ def modules(tree, out, cc):
     """Build all physical components using the current XNU compilation database."""
     includes = [
         f"-I{SOURCE}",
+        f"-I{out}",
         f"-I{OUT}",
         f"-I{tree}/build/storage-abi/include",
         f"-I{M}",
@@ -55,10 +56,14 @@ def modules(tree, out, cc):
     )
     driver = compile_obj(SOURCE / "GaokunNvme.cpp", True)
     metal = compile_obj(BOARD / "package/GaokunCpuMetal.cpp", True)
-    bindings(out, driver, metal)
+    make_transport(out)
+    touch = compile_obj(SOURCE / "GaokunTouch.cpp", True)
+    bindings(out, driver, metal, hid=touch)
     return [
         driver,
         metal,
+        touch,
+        compile_obj(SOURCE / "GaokunPerf.cpp"),
         out / "StorageABI.o",
         out / "StorageAddresses.o",
         compile_obj(SOURCE / "GaokunPolicy.cpp"),
@@ -162,6 +167,9 @@ def build():
             "gaokun::startColdProvider(",
             "gaokun_preempt_sample",
             "gaokun_gpu_launch",
+            "gaokun_touch_start",
+            "gaokun_perf_start",
+            "gaokun_frame_timing",
             "armcpu_gaokun_gpu_reserve",
             "gaokun_gpu_log",
             "gaokun_wait_boot_media",

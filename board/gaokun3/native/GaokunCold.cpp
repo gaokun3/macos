@@ -179,14 +179,26 @@ int resolve(Device &d) {
         if (!(used[n/32]&(1u<<(n%32)))) l.asids[allocated++]=n;
     constexpr unsigned fault=2u<<16;
     uint32_t route[10]={},match[10]={};
-    unsigned found=0;
+    unsigned found=0, preserved=0;
+    if (bool(ctl&8)!=exids) return -130;
+    const uint32_t sidMask=exids?0xffffu:((1u<<((id>>9)&15))-1u);
     for (unsigned i=0;i<10;++i) {
         if (!rd(0x800+4*i,match[i]) || !rd(0xc00+4*i,route[i])) return -127;
-        if ((exids?(route[i]&(1u<<10)):(match[i]>>31)) ||
-            (route[i]!=0 && route[i]!=fault && route[i]!=(1u<<16))) {
-            gaokun_gpu_log("SMR%u occupied smr=%x s2cr=%x",i,match[i],route[i]);
-            return -128;
+        const bool valid=exids?(route[i]&(1u<<10)):(match[i]>>31);
+        if (valid) {
+            // D32.1, boot 2590: SMR9 0x8c000003 maps SID 3 to CB7.
+            // Match two masked patterns by intersecting the fixed bits.
+            const unsigned mask=(match[i]>>16)&(exids?0xffffu:0x7fffu);
+            const unsigned type=(route[i]>>16)&3,cb=route[i]&255;
+            bool conflict=(type==3) || (type==0 && (cb<2 || cb>=10));
+            for (auto &bank:d.bank) for(unsigned j=0;j<bank.count;++j)
+                if (!((match[i]^bank.routes[j].sid)&sidMask&~(mask|0xc00u))) conflict=true;
+            gaokun_gpu_log("SMR%u %s smr=%x s2cr=%x",i,conflict?"conflict":"preserve",match[i],route[i]);
+            if (conflict) return -128;
+            preserved|=1u<<i;
+            continue;
         }
+        if (route[i]!=0 && route[i]!=fault && route[i]!=(1u<<16)) continue;
         if (found<3 && !match[i]) l.slots[found++]=i;
     }
     if (found!=3 || allocated!=2 || !validLease(l.slots,l.asids)) return -129;
@@ -194,13 +206,18 @@ int resolve(Device &d) {
     // Transition ONLY our three invalid entries to FAULT before any valid
     // SMR. Never issue a bypass write, global reset or fault clear.
     const uint32_t want=(ctl&~9u)|0x406u|(exids?8u:0u);
-    if ((ctl^want)&8u) return -130;
+    if (preserved && ctl!=want) return -130;
     for (auto slot:l.slots) {
         uint32_t old=0,smr=0;
         if (!rd(0x800+4*slot,smr) || smr || !rd(0xc00+4*slot,old) ||
             old!=route[slot] || (old!=fault && !set(0xc00+4*slot,fault))) return -131;
     }
     if ((ctl!=want && !set(0,want)) || !rd(0x48,fsr) || fsr) return -132;
+    for (unsigned i=0;i<10;++i) {
+        uint32_t a=0,b=0;
+        if ((preserved&(1u<<i)) && (!rd(0x800+4*i,a) || !rd(0xc00+4*i,b) ||
+                                   a!=match[i] || b!=route[i])) return -133;
+    }
     gaokun_gpu_log("MMU slots=%u,%u,%u mask=c00 CB=0,1 asid=%u,%u PA=36 CR0=%x",
                    l.slots[0],l.slots[1],l.slots[2],l.asids[0],l.asids[1],want);
     return 0;

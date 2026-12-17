@@ -2,6 +2,7 @@
 
 import argparse
 import collections
+import itertools
 import json
 import os
 import re
@@ -49,6 +50,64 @@ def records(data):
     return {k: sorted(v) for k, v in boots.items()}, corrupt
 
 
+def performance(hud):
+    """Separate accepted presents from active scanout duration, without inferring panel FPS."""
+    measurements = []
+    for ms, text in hud:
+        if not re.search(r"^GOP accepted=", text, re.MULTILINE):
+            continue
+        values = {"ms": ms}
+        for row in text.splitlines():
+            group = row.split(" ", 1)[0]
+            if group not in {"GOP", "EPSS", "FRAME", "COST", "TP", "TPERR"}:
+                continue
+            for field, value in re.findall(r"(\w+)=([0-9a-fA-F]+(?:/\d+)?)", row):
+                if field in {"result", "last"}:
+                    data = int(value, 16)
+                elif "/" in value:
+                    data = list(map(int, value.split("/")))
+                else:
+                    data = int(value)
+                values[f"{group}.{field}"] = data
+        measurements.append(values)
+    intervals = []
+    for prev, cur in itertools.pairwise(measurements):
+        dt = cur["ms"] - prev["ms"]
+        if dt <= 0:
+            continue
+
+        def delta(key, a=prev, b=cur):
+            return (
+                b[key] - a[key] if key in a and key in b and b[key] >= a[key] else None
+            )
+
+        n = delta("GOP.copies")
+        if n is None:
+            continue
+        record = {
+            "start_ms": prev["ms"],
+            "duration_ms": dt,
+            "presents": n,
+            "accepted": delta("GOP.accepted"),
+            "rejected": delta("GOP.rejected"),
+            "reports": delta("TP.hid"),
+            "downs": delta("TP.down"),
+            "ups": delta("TP.up"),
+            "requested_khz": cur.get("EPSS.req"),
+            "domain_state_khz": cur.get("EPSS.state"),
+        }
+        flush = delta("COST.flushSumUs")
+        copy = delta("COST.copySumUs")
+        if n and n == delta("FRAME.n") and flush is not None and copy is not None:
+            record.update(
+                flush_mean_us=round(flush / n),
+                copy_mean_us=round(copy / n),
+                measured_scanout_percent=round((flush + copy) / (10 * dt), 2),
+            )
+        intervals.append(record)
+    return {"samples": measurements, "intervals": intervals}
+
+
 def decode(path, after=0, d31=False):
     boots, bad = records(path.read_bytes())
     require(boots, "no intact records")
@@ -66,13 +125,20 @@ def decode(path, after=0, d31=False):
                             b"Gaokun3 D31.1 ",
                             b"Gaokun3 D32 ",
                             b"Gaokun3 D32.1 ",
+                            b"Gaokun3 D33 ",
                         )
                     )
                 )
                 or (
                     kind == 5
                     and body.startswith(
-                        (b"D31 root=", b"D31.1 root=", b"D32 root=", b"D32.1 root=")
+                        (
+                            b"D31 root=",
+                            b"D31.1 root=",
+                            b"D32 root=",
+                            b"D32.1 root=",
+                            b"D33 root=",
+                        )
                     )
                 )
                 for _, _, _, kind, body in rows
@@ -181,7 +247,11 @@ def decode(path, after=0, d31=False):
                 and trial > init > 0
                 and not (src or dst or guard)
             )
+    perf = performance(hud)
+    samples = perf["samples"]
     summary = {
+        "last_performance_sample": samples[-1] if samples else None,
+        "touch_intervals": [v for v in perf["intervals"] if v["reports"]],
         "a690_events": events,
         "a690_submitted": submitted,
         "a690_completed": completed,
@@ -192,7 +262,9 @@ def decode(path, after=0, d31=False):
             and not discontinuities
             and rows[-1][0] - boot + 1 == len(rows)
             and rows[0][3] == 1
-            and rows[0][4].startswith((b"Gaokun3 D32 ", b"Gaokun3 D32.1 "))
+            and rows[0][4].startswith(
+                (b"Gaokun3 D32 ", b"Gaokun3 D32.1 ", b"Gaokun3 D33 ")
+            )
         ),
         "panic_mount_state": mount_failure,
         "root_device_seen": b"Got boot device =" in console,
@@ -262,6 +334,7 @@ def main():
         raise SystemExit(str(exc)) from exc
     out = R / ".local/journal" / f"{summary['boot']}-{summary['sha256'][:12]}"
     out.mkdir(parents=True, exist_ok=True)
+    (out / "performance.json").write_text(json.dumps(performance(hud), indent=2) + "\n")
     (out / "console.log").write_bytes(console)
     (out / "hud.log").write_text("".join(f"{ms}\n{body}\n" for ms, body in hud))
     (out / "critical.json").write_text(json.dumps(critical, indent=2) + "\n")
@@ -280,6 +353,12 @@ def main():
         print(
             "Warning: selected older native record. Latest boot", summary["latest_boot"]
         )
+    if (
+        summary.get("last_performance_sample", None)
+        and "TP.ready" in summary["last_performance_sample"]
+    ):
+        print("Last desktop data", summary["last_performance_sample"])
+        print("Intervals with HID reports", len(summary["touch_intervals"]))
     if summary["last_session_pids"]:
         print(
             "WindowServer/login/Finder/Dock",

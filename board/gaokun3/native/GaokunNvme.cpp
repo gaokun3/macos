@@ -211,7 +211,7 @@ const char *startLog(GaokunNvme::Queue<Bus> &q) {
     journal = {next, next, q.r.dma[15], q.r.nsid, 0, q.pages + 13 * 1024,
                q.pages + 14 * 1024, reinterpret_cast<Log::Record *>(q.pages + 15 * 1024)};
     LogIO io{LogIO::ms() + 500};
-    constexpr char title[] = "Gaokun3 D32.1 macOS 27.3 26C5035r";
+    constexpr char title[] = "Gaokun3 D33 macOS 27.3 26C5035r";
     memcpy(journal.out->text, title, sizeof title - 1);
     if (!journal.commit(io, Log::Start, sizeof title - 1)) {
         setLogState("start-error");
@@ -243,7 +243,7 @@ extern "C" void gaokun_log_tick(char (*rows)[96], unsigned count) {
     lastTick = now;
     LogIO io{now + 200};
     bool ok = journal.drain(io, consoleStream);
-    if (ok && io.live() && now - lastHud >= 10000) {
+    if (ok && io.live() && now - lastHud >= 2000) {
         lastHud = now;
         unsigned length = 0;
         for (unsigned i = 0; i < count && length + 96 < sizeof(journal.out->text); ++i) {

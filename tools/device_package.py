@@ -23,8 +23,8 @@ TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
 
 
-def menu(release="D32.1", *, single=False):
-    require(release in {"D31", "D31.1", "D32", "D32.1"}, "unknown release")
+def menu(release="D33", *, single=False):
+    require(release in {"D31", "D31.1", "D32", "D32.1", "D33"}, "unknown release")
     text = (B / "D30-Screen.toml").read_bytes()
     require(hashlib.sha256(text).hexdigest() == HASH[MENU], "invalid D30 menu")
     old = tomllib.loads(text.decode())
@@ -47,8 +47,11 @@ def menu(release="D32.1", *, single=False):
         a for a in old["entry"][0]["args"].split() if a.partition("=")[0] not in skip
     ]
     args.extend(["gaokun-native=1", "gaokun-cpu-metal=1", "gaokun-timer-check=1"])
-    if release.startswith("D32"):
+    if release.startswith("D32") or release == "D33":
         args.append("gaokun-a690-cold=1")
+    if release == "D33":
+        args[args.index("gaokun3-cpufreq=0")] = "gaokun3-cpufreq=1"
+        args.append("gaokun-touch=1")
     require(
         len(" ".join(args)) < 1024
         and len({a.partition("=")[0] for a in args}) == len(args),
@@ -73,7 +76,9 @@ args = "{" ".join(args)}"
         and cfg == old,
         "D30 changed",
     )
-    if single or release.startswith("D32"):
+    if single or release.startswith("D32") or release == "D33":
+        if release == "D33":
+            new = new.replace(b"Native / Log", b"Touch / EPSS / A690")
         if release.startswith("D32"):
             new = new.replace(b"Native / Log", b"A690 Cold / Log")
         before = new.split(b"[[entry]]", 1)[0].replace(
@@ -130,14 +135,26 @@ def abi(folder):
     for addr, kind, name in re.findall(
         r"^([a-f0-9]+) ([AST]) (\S+)$", nm, re.MULTILINE
     ):
-        if "IOBlockStorageDevice" in name or "IOAccelerator" in name:
+        if (
+            "IOBlockStorageDevice" in name
+            or "IOAccelerator" in name
+            or "IOHIDDevice" in name
+        ):
             exports.setdefault((name, kind), set()).add(int(addr, 16))
     defs = re.findall(
         r"^\.set (\S+), 0x([0-9a-f]+)$",
         (folder / "StorageAddresses.S").read_text(),
         re.MULTILINE,
     )
-    require(len(defs) == 46, "storage ABI list")
+    touch = "_gaokun_touch_start" in nm
+    require(len(defs) == (118 if touch else 46), "native ABI list")
+    if touch:
+        for symbol in (
+            "_gaokun_frame_timing",
+            "_gaokun_perf_start",
+            "__ZTV11GaokunTouch",
+        ):
+            require(symbol in nm, "missing " + symbol)
     for name, address in defs:
         orig = name.removesuffix(".original")
         original = exports.get((orig, "T" if name != orig else "S"), set())
@@ -164,6 +181,7 @@ def abi(folder):
         for marker in (
             b"Gaokun3 D32 macOS 27.3 26C5035r",
             b"Gaokun3 D32.1 macOS 27.3 26C5035r",
+            b"Gaokun3 D33 macOS 27.3 26C5035r",
         )
     ):
         for symbol in (
@@ -184,7 +202,16 @@ def abi(folder):
             and b"submitted=%u completed=%u init=" in contents,
             "no physical reporting",
         )
-        release = "D32.1" if b"Gaokun3 D32.1 macOS" in contents else "D32"
+        if b"Gaokun3 D33 macOS" in contents:
+            require(
+                touch
+                and b"gaokun3-cpufreq" in contents
+                and b"gaokun-touch" in contents,
+                "missing input or EPSS",
+            )
+            release = "D33"
+        else:
+            release = "D32.1" if b"Gaokun3 D32.1 macOS" in contents else "D32"
     elif b"Gaokun3 D31.1 macOS 27.3 26C5035r" in contents:
         for symbol in ("_gaokun_mount_summary", "_gaokun_wait_boot_media"):
             require(symbol in nm, "missing boot volume dependency " + symbol)
@@ -204,7 +231,7 @@ def abi(folder):
     print(
         "Verified",
         len(defs),
-        "linked storage and graphics imports, root policy and physical symbols",
+        "linked native imports, root policy and physical symbols",
     )
     return release
 

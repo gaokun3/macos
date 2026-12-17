@@ -68,7 +68,33 @@
     },
     "journal_before": 2539,
     "native_pm4_verified": false,
-    "submitted": null,
-    "boot_tested": false
+    "submitted": 0,
+    "boot_tested": true,
+    "completed": 0,
+    "journal": "cc4206f939326a3e802bfe45466b20efc60a4bb845bbac5f07b47da007e34184",
+    "boot": 2590,
+    "panics": 0,
+    "gpu": [
+      "GK3GPU provider attached, starting DRV2 claim",
+      "GK3GPU irq claim=0",
+      "GK3GPU RSC id=20400 cfg=800c8104",
+      "GK3GPU RSC v2.4 active=2 total=8 commands=16 en=1 pending=0",
+      "GK3GPU TCS0 idle=1 cmd=0 ctl=0 wait=0 irq=1/0",
+      "GK3GPU TCS1 idle=1 cmd=0 ctl=0 wait=0 irq=1/0",
+      "GK3GPU handoff CX=5ff4 GX=222001",
+      "GK3GPU acquire rc=0",
+      "GK3GPU command database verified=1",
+      "GK3GPU allocating DMA heap and command ring",
+      "GK3GPU firmware verified, DMA pages=1028/8 tables=4/4",
+      "GK3GPU DRV2 phase=0 rc=0 ack=3 irq=0 status=10101/10101/10101",
+      "GK3GPU DRV2 phase=1 rc=0 ack=9 irq=0 status=10101/10101/10101",
+      "GK3GPU IRQ phase=7 lines=78 rc=0",
+      "GK3GPU pre-MMU CM3=1 HFI=0 busy=0 GX=222001",
+      "GK3GPU MMU ID=7c017e0a/3000000a/5511 CR0=220406 FSR=0",
+      "GK3GPU SMR9 occupied smr=8c000003 s2cr=3000007",
+      "GK3GPU status=9 step=7 detail=-128 RSC=9/0 HFI=0 load=0 PAS=0 smc=0 svc=0 irq=0",
+      "GK3GPU submitted=0 completed=0 init=0 trial=0 seen=0 errors=0/0/0 verified=0",
+      "GK3GPU provider result=9"
+    ]
   }
 }

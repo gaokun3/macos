@@ -1,0 +1,178 @@
+{
+  "release": "D33",
+  "profile": "26C5035r",
+  "journal_after": 2590,
+  "boot_tested": false,
+  "verified_p5": {
+    "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
+    "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
+    "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
+    "EFI/UniXNU/Payloads/kernel-d32.macho": "c464d9e21d0caf1df89c502cae2c843272b31b108c5358295b99f54d7383c25a",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "30c8ae3128c0a619613b6132f90932acb46d6806c1aee6339355a0724544d209",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "802515121d27ab8811a0b6eb1d0ba11886dcdaf60f305ad09f82c2dccc8b54d1",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/unixnu.toml": "e0388cde704cd3f48b4f808b501228ceb10a054838714e37795ffd0626ed14b6"
+  },
+  "HID_signed_slots": 334,
+  "linked_imports": 118,
+  "D32_presentation_samples": [
+    [
+      14239,
+      0,
+      0,
+      0
+    ],
+    [
+      25847,
+      0,
+      0,
+      0
+    ],
+    [
+      37436,
+      3,
+      0,
+      3
+    ],
+    [
+      47442,
+      5,
+      0,
+      5
+    ],
+    [
+      57775,
+      23,
+      0,
+      23
+    ],
+    [
+      68377,
+      34,
+      0,
+      34
+    ],
+    [
+      78384,
+      35,
+      0,
+      35
+    ],
+    [
+      88391,
+      35,
+      0,
+      35
+    ],
+    [
+      98398,
+      48,
+      0,
+      48
+    ],
+    [
+      108405,
+      48,
+      0,
+      48
+    ],
+    [
+      118412,
+      49,
+      0,
+      49
+    ],
+    [
+      128419,
+      49,
+      0,
+      49
+    ],
+    [
+      138427,
+      49,
+      0,
+      49
+    ],
+    [
+      148434,
+      49,
+      0,
+      49
+    ]
+  ],
+  "D32_1_nonoverlap": {
+    "SMR9": "0x8c000003",
+    "S2CR9": "0x3000007",
+    "SID": 3,
+    "mask": "0xc00",
+    "CB": 7,
+    "planned_SIDs": [
+      0,
+      1,
+      5
+    ],
+    "planned_banks": [
+      0,
+      1
+    ]
+  },
+  "p12_cpufreq": {
+    "driver": "qcom-cpufreq-hw",
+    "min_max_khz": [
+      [
+        300000,
+        2438400
+      ],
+      [
+        825600,
+        2688000
+      ]
+    ],
+    "p_states_khz": [
+      [
+        1113600,
+        1286400
+      ],
+      [
+        1670400,
+        1747200
+      ],
+      [
+        2112000,
+        2400000
+      ]
+    ]
+  },
+  "p12_cover": {
+    "id": "12d1:10b8",
+    "controller": "a400000.usb",
+    "port": 3,
+    "period_ms": 1,
+    "native_xhci_started": false,
+    "interfaces": [
+      {
+        "interface": 0,
+        "endpoint": "0x83",
+        "report_sha256": "83b3a2828e995b248e567ea3d9f073c223d1acc3a30f334b835f234eb7a2a2f8",
+        "input_sizes": {
+          "0x55": 17,
+          "0x10": 64,
+          "0x4": 6
+        }
+      },
+      {
+        "interface": 2,
+        "endpoint": "0x81",
+        "report_sha256": "0263178fc0f38d58f56ee8c821cc96c6987173f21bdbffde29bae25be4851274",
+        "input_sizes": {
+          "0x2": 9,
+          "0x5": 64,
+          "0x3": 3,
+          "0xc": 6,
+          "0x7": 30
+        }
+      }
+    ]
+  }
+}

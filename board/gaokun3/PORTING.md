@@ -35,6 +35,19 @@ D31.1 的 [挂载入口](patches/xnu/boot-media.patch) 在首次使用 SystemOS�
 
 [原生服务](native/GaokunCold.cpp) 由会话线程在根卷、SystemOS、Data 已就绪，且 Finder、Dock、WindowServer 与一次成功呈现同时可见后触发一次。启动参数是 `gaokun-a690-cold=1`。该流程只测试离屏命令，界面保持原有软件合成。记录由独立 NVMe 队列写入 p5，同步保留控制台输出。
 
+### D32.1 原生读回
+
+[第 2590 号日志](../../evidence/d32.json) 中 DRV2 两个活动槽均空闲，电源与互联合计 9 个应答，命令库与签名镜像文件的摘要正确。CM3 仍在复位，HFI 尚未启动。MMU-500 返回 ID 7c017e0a/3000000a/5511，CR0 为 220406，FSR 为 0。驱动在枚举 SMR9 时以 -128 停止。没有调用 ZAP 认证、CP 提交或 PM4 校验。未运行的检查项即使初值是 0 也不能视为成功。
+
+SMR9 的 8c000003 和 S2CR9 的 03000007 表示 SID 3 及其 0xc00 别名属于 CB7。D33 在锁定三个空槽之前逐个检测有效路由与两个目标上下文的冲突。仅比较双方都未屏蔽的位。保留所有不重叠的固件路由，在设置目标 FAULT 槽后复读旧值。若已有其他路由则不允许修改全局控制寄存器。
+
+### D33 输入、调频和呈现
+
+- [HX83121A](native/GaokunTouch.cpp) 从固定的 Gaokun3-UniXNU 版本取 GENI I²C4 传输和 HID 解析器。验证控制器地址 0x4f、4858:121a、复位 ACK、报告长度和五个触点槽。横屏坐标只转换一次，再由 [PianoTouch](native/PianoTouch/NOTICE) 产生绝对指针、点击、拖动和滚动。记录只含计数和错误码。
+- [EPSS](native/GaokunPerf.cpp) 读取两个硬件频率表和 L3 表，按显示、JIT、触摸活动请求三个档位。交互目标为 E 核 2.112 GHz、P 核 2.4 GHz。不请求单核 turbo 或为 MPIDR 0x100 单独写值。TSENS0 的 CPU 和 CPUSS 通道高于 72°C 时降档，低于 63°C 恢复，读数无效时不提频。门限为本版测试选择。参考 [Linux EPSS](https://github.com/torvalds/linux/blob/master/drivers/cpufreq/qcom-cpufreq-hw.c) 与 [L3](https://github.com/torvalds/linux/blob/master/drivers/interconnect/qcom/osm-l3.c)。日志 req 是软件请求值，state 是硬件域状态的 L 值折算，两者都不能当作逐核实测主频。
+- [D32 采样](../../evidence/d33.json) 记录的是显示交换次数。第 118412–148434 ms 期间接受和拷贝计数均为 49，拒绝数为 0。D32 未记录输入和拷贝耗时。D33 的 performance.json 按时间窗口计算成功呈现、触摸按下与释放次数、缓存刷新、旋转拷贝及二者合计占用的时间比例。nextUs 是触摸报告到下一次新拷贝完成的间隔，不能证明该帧已包含输入造成的变化。
+- p12 的 12d1:10b8 位于 a400000.usb 的端口 3。接口 2 的 IN 0x81 提供 02/07/0c 报告，接口 0 的 IN 0x83 提供 04 鼠标报告。原生 xHCI 需要确认固件交接及独立中断、DMA 状态，保持外部 Type-C 端口不变。D33 未开启旧 xHCI 接管路径。
+
 ### 首次原生读回
 
 [D32 第 2539 号记录](../../evidence/d32.json) 已进入 Finder，完成中断预留，读到 DRV2 的 ID `0x20400` 和配置 `0x800c8104`。设备报告 2.4 版，DRV2 有 8 个 TCS，每个可容纳 16 个命令。原实现把 Linux 的表名 `reg_offset_ver_2_7` 误读为 2.7 版白名单，返回 -3。没有投票或提交。D32.1 在获取和发送两处共用一次版本判定，仅对该新实测组合增加支持，并核对控制、状态和命令寄存器步长。仍要求 TCS 空闲及全部应答。
