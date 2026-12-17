@@ -111,3 +111,31 @@ D34.1 已由机主实测，色彩和窗口闪烁均有改善。本轮同时改�
 ### 后续 GPU 旋转条件
 
 `fb-gpu=1` 目前没有打开。横屏分支跳过 native_legacy_gpu_offer，现有 GpuScanoutPresenter 要求输入输出等宽高。预编译插件只带同方向拷贝及颜色转换，D34 的接口也不允许映射 GOP。要接入 2560×1600 到 1600×2560 的旋转，先在受限的目标缓冲上用分块计算核完成 `(x,y) -> (1599-y,x)`、kEncoded 和 stride 校验，再验证四角、边界及写完成 fence，最后再交还 IOSurface。直接写单缓冲仍可能撕裂。需独立验证扫描同步或可安全切换的显示缓冲。优先复用 Metal 前端现有计算管线，不改变 Mesa/Rust 版本。
+
+### D34.2 实测和 D34.3 启动修复
+
+[#3853](../../evidence/d34.2.json) GPU 使用 ASID 2、3，两个 TTBR 读回一致。WindowServer 完成 5,686 次硬件提交，GOP 呈现 4,167 帧。876.588 秒处记录 `Halt/Restart Timed Out`，退出前的桌面进程已经消失。内核日志在关机超时前不含足以确定阻塞客户端的信息。启动照片末行的 IOCPUInterruptController 警告在 #3512 和 #3853 也出现。照片对应的早期复位没有独立的 NVMe 日志头。
+
+[D34.3](../../evidence/d34.3.json) 把中断控制器接到 IOService 树，先安装向量，再发布服务。副核先安装处理函数再启用 GIC。待注册 CPU 和引导核标志采用一致的原子顺序。正常电源请求遵循 UniXNU-sheng 的 [BootPower 分派](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/BootPower.h)。仅在 SMC 通道且功能探测通过时安装对应关机和重启支持，不覆盖已有回调，不修改看门狗。新日志区分 `notify-restart` 或 `notify-halt`、`notify-complete`、`system-reset` 或 `system-off`。遇到 `firmware-returned` 表明固件请求返回了控制权。电源记录本身无法证明硬件已完成关机。
+
+### 分开验证输入和显示
+
+[本机记录及编译清单](../../evidence/desktop-candidates.json) 中的每个 profile 都相对于 D34.3 单独构建。各候选共用未修改的 Metal 插件和卷校验表，均未把独立的转屏对象加入 WindowServer。编译入口 `make local-digitizer local-spi local-display-irq local-triple local-rotate`，本地核验入口 `make check-candidates`。默认 `make update` 仍读取普通 candidate，候选通过 `tools/device_install.py` 的 `update --variant` 显式选择。每个候选切换都只保留 p5 一个菜单项。
+
+| Profile | 版本和变化 | 实机判据 |
+| --- | --- | --- |
+| stable | D34.3，原有触控和呈现 | 新编号、SMP 记录、正常桌面、正常关闭，单次成功不代表秒重启已解决 |
+| digitizer | D35，I²C 五触点直接进入原生 Digitizer | `DIGIT bus=1 bound=1`、`TP match=1`、双指操作时 `peak>=2`，验证单击、列表滑动、两指缩放和抬手。若获取不到屏幕 UUID，保留旧指针路径 |
+| spi | D35.1，GPIO 软件 SPI 和 Linux 十触点解算 | 只有芯片 ID 和首帧校验通过才发布 SPI。要求 `bus=2`，查看 `raw`、`bad`、`us`、`fw` 和 HID 错误。若初始化失败会尝试恢复 I²C。运行阶段的固件重置会中止 SPI 采集 |
+| display-irq | D34.4，显示工作循环监听已确认的 GPU 完成中断 | `panelArms`、`panelIRQ`、`panelWake`、`panelTimer` 和等待峰值。同一条路径重新读 fence，收到中断不代表可以提前释放 IOSurface |
+| triple | D34.5，仅开启已有前端的 `ca-triple-buffer=1` | 同一拖动动作下比较帧间隔和输入到下一次拷屏的延迟。单缓冲 GOP 仍可能撕裂 |
+
+D35 复用 [PianoTouch 原生触屏](https://github.com/lenzhang/UniXNU-xiaomipad8pro/blob/db63836ae7da5cd70731462f93905010d8fcd364/docs/drivers/touch.md) 的触点槽位分配、掌触取消、抬手和完整报告。把 NativeLegacyDisplay 的 IOMFBUUID 传给 HID 设备和首次发布的事件服务。绑定和接收计数只能证明数据走到内核，应用能否获取手势须单独确认。没有同时向系统发送鼠标拖动和原生触摸。
+
+D35.1 的 [Linux 驱动](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/input/touchscreen/himax-spi-core.c) 每次读取 5,132 字节，前 5,060 字节包含帧头、校验、60×40 矩阵和状态。坏帧不会进入基线学习。由 [hx-algo](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/input/touchscreen/hx-algo.c) 进行检测、掌触过滤和轨迹跟踪。当前传输参照 [EwokOS 同机型](https://github.com/MisaZhu/ewokos.hardwares/tree/865484bf31789dd1777f31230aaf3727c95d2038/qcom/8gen3/3rd/matebook/drivers/himaxd)。软件 SPI 不具备 Linux 的 12 MHz 硬件时钟保证。升级硬件 SPI 需要 SE6、GPI TX/RX 及 apps SMMU 的独立映射。不可把现有 A690 的 CB0 或 NVMe 的 SMMUv3 当作 GPI 使用。
+
+### 转屏和直扫
+
+#3853 每帧平均刷新 4.96 ms 和 CPU 旋转 8.39 ms，合计占 60 Hz 一帧约 80%。p12 的 DRM 只读查询显示主屏为 1600×2560、120 Hz、XR30，8 个平面都未列出 90 度旋转或 RGBA16F。与 [SC8280XP DPU 表](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_8_0_sc8280xp.h) 一致。该结论限于当前驱动公开的能力。
+
+[旋转编码器](../../gpu/display/GaokunRotate.mm) 复用 AdrenoMetal 的 scanout AIR 和 GopFramebuffer 的 kEncoded 查表。它以目标网格调度，将横屏 RGhA/BGRA 的采样、颜色转换和旋转合成一次计算。输入与输出均要求独立、已分配、合法的 IOSurface，只导入共享页，拒绝重叠的内存。生成对象尚未链接入当前插件。下一步是让受限服务提供可复用的面板方向目标池，并在应用 SMMU 配好 MDSS 访问权。命令完成后才能翻页，显示控制器在 vblank 锁存并退休上一页后才能复用它。GPU 后处理仍有一次整帧读写；如果要省掉这次写入，须让合成器的最后一遍绘制直接输出到面板方向、显示控制器可接受的表面。

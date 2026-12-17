@@ -23,6 +23,7 @@ bool native_adreno_fences(uint32_t *,uint32_t *) { return false; }
 bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) { return false; }
 #endif
 bool native_adreno_surface_fence(uint64_t,uint64_t,uint64_t,NativeAdrenoSurfaceFenceInfo *) { return false; }
+#if !GK3_DISPLAY_IRQ
 void native_adreno_register_display_wake(void (*callback)(void *),void *) {
     if (callback) IOLog("Gaokun3: hardware display wake unavailable in offline mode\n");
 }
@@ -30,6 +31,7 @@ void native_adreno_arm_display_watch(uint32_t,uint32_t,uint32_t,bool) {
     IOLog("Gaokun3: display watch unavailable in offline mode\n");
 }
 void native_adreno_disarm_display_watch(void) {}
+#endif
 
 volatile unsigned long long gaokun_gpu_events[256];
 int native_gpu_trace_enabled(void) {

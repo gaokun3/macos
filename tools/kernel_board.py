@@ -65,6 +65,9 @@ def entry(tree):
     out.mkdir(exist_ok=True, parents=True)
     selected = X / "gaokun3-va" if os.environ.get("GK3_USER_VA47") == "1" else Z
     physical = os.environ.get("GK3_DEVICE") == "1"
+    wake = "-DGK3_DISPLAY_IRQ=" + str(
+        int(physical and os.environ.get("GK3_BUILD_KIND") == "display-irq")
+    )
     if physical:
         selected = X / "gaokun3-device"
     require(
@@ -156,6 +159,7 @@ def entry(tree):
                     obj,
                     [
                         *inc,
+                        wake,
                         "-Wno-overloaded-virtual",
                         "-mgeneral-regs-only",
                         "-Wframe-larger-than=4096",
@@ -298,6 +302,7 @@ def entry(tree):
         [
             "-mgeneral-regs-only",
             f"-DGK3_DEVICE={int(physical)}",
+            wake,
             "-DGK3_VERIFIED_VM="
             + str(int(physical or os.environ.get("GK3_VERIFIED_VM") == "1")),
         ],

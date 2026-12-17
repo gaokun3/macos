@@ -20,6 +20,12 @@
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
 #include "GaokunGeni.inc"
+#if GK3_NATIVE_TOUCH
+#include "GaokunDigitizer.h"
+#endif
+#if GK3_SPI
+#include "Himax/GaokunSpi.h"
+#endif
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -31,6 +37,10 @@ void gaokun_input_activity(void);
 GaokunTouchStats gTouch{};
 class GaokunTouch : public IOHIDDevice {
     OSDeclareDefaultStructors(GaokunTouch)
+#if GK3_NATIVE_TOUCH
+    gaokun::Digitizer digitizer{};
+    bool native=false;
+#endif
     gaokun::TouchPointer pointer;
     IONotifier *notification=nullptr;
     uint8_t last=0;
@@ -38,6 +48,15 @@ class GaokunTouch : public IOHIDDevice {
         auto *self=static_cast<GaokunTouch *>(target);
         for (auto *p=event->getProvider();p;p=p->getProvider()) {
             if (p!=self) continue;
+#if GK3_NATIVE_TOUCH
+            if(self->native) {
+                if(auto *uuid=OSDynamicCast(OSString,self->getProperty("displayUUID"))) {
+                    event->setProperty("Built-In",true);
+                    event->setProperty("DisplayIntegrated",true);
+                    GaokunTouchStats::set(gTouch.bound,event->setProperty("displayUUID",uuid)?1u:0u);
+                }
+            }
+#endif
             GaokunTouchStats::set(gTouch.matched,1);
             IOLog("GK3Touch: event service attached\n");
             break;
@@ -53,6 +72,9 @@ class GaokunTouch : public IOHIDDevice {
             GaokunTouchStats::bump(gTouch.hidErrors);
             return false;
         }
+#if GK3_NATIVE_TOUCH
+        if(native) { GaokunTouchStats::bump(gTouch.reports); return true; }
+#endif
         if ((bytes[0]&1) && !(last&1)) GaokunTouchStats::bump(gTouch.down);
         if (!(bytes[0]&1) && (last&1)) GaokunTouchStats::bump(gTouch.up);
         last=bytes[0];
@@ -60,21 +82,57 @@ class GaokunTouch : public IOHIDDevice {
         return true;
     }
 public:
-    OSString *newTransportString() const override { return OSString::withCString("Virtual"); }
-    OSString *newProductString() const override { return OSString::withCString("Gaokun3 Touch Pointer"); }
+    OSString *newTransportString() const override {
+#if GK3_NATIVE_TOUCH
+        if(native)return OSString::withCString(gTouch.bus==2?"SPI":"I2C");
+#endif
+        return OSString::withCString("Virtual");
+    }
+    OSString *newProductString() const override {
+#if GK3_NATIVE_TOUCH
+        if(native)return OSString::withCString("Gaokun3 HX83121A Touch Screen");
+#endif
+        return OSString::withCString("Gaokun3 Touch Pointer"); }
     OSNumber *newVendorIDNumber() const override { return OSNumber::withNumber(0x4858,32); }
-    OSNumber *newProductIDNumber() const override { return OSNumber::withNumber(0x121a,32); }
+    OSNumber *newProductIDNumber() const override {
+#if GK3_NATIVE_TOUCH
+        if(native)return OSNumber::withNumber(0x121b,32);
+#endif
+        return OSNumber::withNumber(0x121a,32); }
     OSNumber *newLocationIDNumber() const override { return OSNumber::withNumber(0x4004f,32); }
-    OSNumber *newPrimaryUsagePageNumber() const override { return OSNumber::withNumber(1,32); }
-    OSNumber *newPrimaryUsageNumber() const override { return OSNumber::withNumber(2,32); }
+    OSNumber *newPrimaryUsagePageNumber() const override {
+#if GK3_NATIVE_TOUCH
+        if(native)return OSNumber::withNumber(pianotouch::kPageDigitizer,32);
+#endif
+        return OSNumber::withNumber(1,32); }
+    OSNumber *newPrimaryUsageNumber() const override {
+#if GK3_NATIVE_TOUCH
+        if(native)return OSNumber::withNumber(pianotouch::kUsageTouchScreen,32);
+#endif
+        return OSNumber::withNumber(2,32); }
     IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
         if (!out) return kIOReturnBadArgument;
+#if GK3_NATIVE_TOUCH
+        if(native) {
+            const auto &hid=pianotouch::kScreenDescriptor;
+            *out=IOBufferMemoryDescriptor::withBytes(hid.bytes,hid.length,kIODirectionNone);
+            return *out?kIOReturnSuccess:kIOReturnNoMemory;
+        }
+#endif
         const auto &mouse=pianotouch::kTouchDescriptorDefault;
         *out=IOBufferMemoryDescriptor::withBytes(mouse.bytes,mouse.length,kIODirectionNone);
         return *out?kIOReturnSuccess:kIOReturnNoMemory;
     }
     bool start(IOService *provider) override {
         pointer.configure(true);
+#if GK3_NATIVE_TOUCH
+        native=gaokun::bindPanel(this);
+        if(native) {
+            setProperty("DisplayIntegrated",true);
+            setProperty("DigitizerCollectionDispatch",true);
+        }
+        IOLog("GK3Touch: bus=%u native=%u display-bound=%u\n",gTouch.bus,unsigned(native),unsigned(native));
+#endif
         setProperty("Built-In",true);
         setProperty("HIDDefaultBehavior",true);
         if (auto *match=IOService::serviceMatching("IOHIDEventService")) {
@@ -93,10 +151,30 @@ public:
         if (notification) {notification->remove(); notification=nullptr;}
         IOHIDDevice::stop(provider);
     }
+#if GK3_NATIVE_TOUCH
+    void direct(const pianotouch::NativeContact *c,unsigned count,bool cancel) {
+        digitizer.update(c,count,cancel,[this](const uint8_t *b,unsigned len){return send(b,len);});
+    }
+    bool isNative()const {return native;}
+#endif
     void frame(unsigned count,const int *ids,const int *xs,const int *ys,bool cancel) {
         uint64_t ns=0;
         absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
         if (!cancel) gaokun_input_activity();
+#if GK3_NATIVE_TOUCH
+        if(native) {
+            pianotouch::NativeContact c[pianotouch::kScreenSlots]{};
+            if(count>pianotouch::kScreenSlots)cancel=true;
+            for(unsigned i=0;i<count && !cancel;++i) {
+                if(ids[i]<0 || ids[i]>=255){cancel=true;break;}
+                const int x=gaokun::project(unsigned(xs[i]),30479,2560);
+                const int y=gaokun::project(unsigned(ys[i]),20319,1600);
+                c[i]={uint8_t(ids[i]+1),false,x,y,x,y};
+            }
+            direct(c,count,cancel);
+            return;
+        }
+#endif
         pointer.frame(count,ids,xs,ys,ns/1000000,cancel,
             [this](const uint8_t *b,unsigned len) {return send(b,len);});
     }
@@ -194,12 +272,72 @@ void poll(GaokunTouch *touch) {
         active=n!=0;
     }
 }
+#if GK3_SPI
+// Do not publish an SPI input device merely because the ID register worked.
+// First require an intact raw scan. A failed handoff restores the I2C pins.
+bool runSpi() {
+    if(!gaokun::openSpi())return false;
+    GkContact track[10]{};
+    int count=gaokun::sampleSpi(track);
+    if(count<0) {
+        IOLog("GK3Touch: rejected SPI first frame rc=%d, reverting to I2C\n",count);
+        gaokun::closeSpi();return false;
+    }
+    auto *touch=publishHid();
+    if(!touch) {gaokun::closeSpi();return true;}
+    bool active=false;
+    while(GaokunTouchStats::get(gTouch.ready)) {
+        GaokunTouchStats::bump(gTouch.polls);
+        if(count<0) {
+            if(active)touch->frame(0,nullptr,nullptr,nullptr,true);
+            active=false;
+            if(count==-3)break;
+        } else {
+            GaokunTouchStats::bump(gTouch.packets);
+            if(count)GaokunTouchStats::bump(gTouch.contacts);
+            if(count || active) {
+                pianotouch::NativeContact native[10]{};
+                int ids[10],xs[10],ys[10];
+                unsigned n=0;
+                for(int i=0;i<count;++i) {
+                    const auto &t=track[i];
+                    native[i]={uint8_t(t.id),t.palm,t.x,t.y,t.x,t.y};
+                    if(!t.palm) {
+                        ids[n]=t.id-1;
+                        xs[n]=gaokun::project(unsigned(t.x),2559,30480);
+                        ys[n++]=gaokun::project(unsigned(t.y),1599,20320);
+                    }
+                }
+                if(touch->isNative()) {
+                    gaokun_input_activity();
+                    touch->direct(native,unsigned(count),false);
+                } else touch->frame(n,ids,xs,ys,false);
+            }
+            active=count!=0;
+        }
+        // This software master shares the CPU with composition. Idle reads
+        // are bounded; the dedicated GPI engine is a separate transport.
+        IOSleep(active?1:24);
+        if(!GaokunTouchStats::get(gTouch.ready))break;
+        count=gaokun::sampleSpi(track);
+    }
+    touch->release();
+    gaokun::closeSpi();
+    return true;
+}
+#endif
 void start(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"gaokun-touch");
+#if GK3_SPI
+    if(runSpi()) { thread_terminate(current_thread()); return; }
+#endif
+#if GK3_NATIVE_TOUCH
+    GaokunTouchStats::set(gTouch.bus,1);
+#endif
     if (configurePanel()) {
         auto *device=publishHid();
         if (device) {
-            IOLog("GK3Touch: absolute HID ready display=2560x1600\n");
+            IOLog("GK3Touch: HID ready display=2560x1600\n");
             poll(device);
             device->release();
         } else IOLog("GK3Touch: HID registration failed\n");

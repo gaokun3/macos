@@ -1,0 +1,77 @@
+"""Read back native build artifacts and check their isolation. No device access."""
+
+import json
+import tomllib
+
+from d30 import MENU, R, digest, require
+from device import OUT
+from device_package import D31, package
+from native_releases import VARIANTS
+from stack import read
+
+
+def check():
+    stats = {}
+    baseline = None
+    args = None
+    for name, release in VARIANTS.items():
+        marker = OUT / ("candidate" if name == "stable" else "candidate-" + name)
+        ref = marker.read_text().strip()
+        root, hashes = package(reference=ref)
+        entries = tomllib.loads((root / MENU).read_text())["entry"]
+        require(
+            len(entries) == 1 and " - " + release + " " in entries[0]["title"],
+            "wrong test menu",
+        )
+        boot = entries[0]["args"].split()
+        metadata = json.loads((OUT / ref / "device.json").read_text())
+        if name == "stable":
+            args = boot
+            baseline = hashes
+        extra = {
+            "display-irq": ["gaokun-display-irq=1"],
+            "triple": ["ca-triple-buffer=1"],
+        }.get(name, [])
+        require(boot == args + extra, "unexpected argument change " + name)
+        for ext in [".vroot", ".gpuaddon", ".trustcache"]:
+            require(hashes[D31 + ext] == baseline[D31 + ext], "payload drift " + name)
+        contents = (root / D31).read_bytes()
+        for marker, present in [
+            (b"GK3Touch: bus=", name in ("spi", "digitizer")),
+            (b"GK3Touch: SPI probe=", name == "spi"),
+            (b"panelArms=", name == "display-irq"),
+        ]:
+            require(
+                (marker in contents) == present, "unexpected kernel feature " + name
+            )
+        stats[name] = {
+            "release": release,
+            "kernel_sha256": ref,
+            "extra_boot_args": extra,
+            "missing": metadata["missing"],
+            "stubs": metadata["prelink_stubs"],
+            "page_bytes": metadata["page_bytes"],
+        }
+    require(
+        len({v["kernel_sha256"] for v in stats.values()}) == len(stats),
+        "candidate collision",
+    )
+    rotate = OUT / "rotate"
+    obj = rotate / "GaokunRotate.o"
+    require(read("xcrun", "lipo", "-archs", obj) == "arm64e", "wrong encoder target")
+    info = {
+        "profiles": stats,
+        "board_sha256": digest(R / "board/gaokun3.json"),
+        "rotation_object": digest(obj),
+        "rotation_air": digest(rotate / "GaokunRotate.air"),
+    }
+    (OUT / "local-profiles.json").write_text(json.dumps(info, indent=2) + "\n")
+    print(
+        "Verified",
+        len(stats),
+        "single-entry native packages; isolated rotation object; no device changes.",
+    )
+
+
+if __name__ == "__main__":
+    check()

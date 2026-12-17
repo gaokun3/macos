@@ -148,6 +148,13 @@ def scaled_gop():
         if physical
         else ""
     )
+    wake = (
+        Z / "display/interrupt-wake.patch"
+        if physical and os.environ.get("GK3_BUILD_KIND") == "display-irq"
+        else None
+    )
+    if wake:
+        suffix += "-" + digest(wake)[:10]
     path = C / (
         "GopFramebuffer-"
         + rev[:9]
@@ -166,6 +173,8 @@ def scaled_gop():
         if physical:
             run("git", "apply", "--no-index", rotate, cwd=stage)
             run("git", "apply", "--no-index", fence, cwd=stage)
+            if wake:
+                run("git", "apply", "--no-index", wake, cwd=stage)
             shutil.copyfile(extra, stage / extra.name)
         if not path.exists():
             stage.rename(path)

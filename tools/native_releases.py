@@ -14,8 +14,20 @@ RELEASES = (
     "D34.1",
     "D34.2",
     "D34.3",
+    "D34.4",
+    "D34.5",
+    "D35",
+    "D35.1",
 )
 STABLE = "D34.3"
 STARTS = {f"Gaokun3 {v} macOS 27.3 26C5035r".encode(): v for v in RELEASES}
 HEADERS = tuple(f"Gaokun3 {v} ".encode() for v in RELEASES)
 HUD_STARTS = tuple(f"{v} root=".encode() for v in RELEASES)
+
+VARIANTS = {
+    "stable": STABLE,
+    "display-irq": "D34.4",
+    "triple": "D34.5",
+    "digitizer": "D35",
+    "spi": "D35.1",
+}

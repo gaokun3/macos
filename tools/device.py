@@ -1,5 +1,6 @@
 """Build the physical D31 tree. No guest disks, test devices, installation or reboot."""
 
+import argparse
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import native_volumes
 import rebuild
 from d30 import R, digest, require
 from device_abi import bindings, make_transport
+from native_releases import VARIANTS
 from stack import M, X, ensure_source, read, run
 
 BOARD = R / "board/gaokun3"
@@ -24,7 +26,14 @@ LLVM = Path("/opt/homebrew/opt/llvm/bin")
 
 def modules(tree, out, cc):
     """Build all physical components using the current XNU compilation database."""
+    kind = os.environ.get("GK3_BUILD_KIND", "stable")
+    digitizer = kind in ("digitizer", "spi")
     includes = [
+        f'-DGK3_RELEASE="{VARIANTS[kind]}"',
+        f"-DGK3_NATIVE_TOUCH={int(digitizer)}",
+        f"-DGK3_SPI={int(kind == 'spi')}",
+        f"-DGK3_DISPLAY_IRQ={int(kind == 'display-irq')}",
+        f"-I{SOURCE}/Himax",
         f"-I{SOURCE}",
         f"-I{out}",
         f"-I{OUT}",
@@ -57,6 +66,17 @@ def modules(tree, out, cc):
         )
     )
     shutil.copyfile(X / "src/UniXNU-sheng/package/BootPower.h", out / "BootPower.h")
+    extra = []
+    if digitizer:
+        import native_touch
+
+        native_touch.digitizer(out)
+        if kind == "spi":
+            sources = native_touch.himax(out) + [
+                SOURCE / "Himax/HimaxFrame.c",
+                SOURCE / "Himax/GaokunSpi.cpp",
+            ]
+            extra = [compile_obj(src) for src in sources]
     driver = compile_obj(SOURCE / "GaokunNvme.cpp", True)
     metal = desktop_gpu.accelerator(tree)
     make_transport(out)
@@ -65,6 +85,7 @@ def modules(tree, out, cc):
     return [
         driver,
         metal,
+        *extra,
         touch,
         compile_obj(SOURCE / "GaokunPerf.cpp"),
         out / "StorageABI.o",
@@ -145,7 +166,8 @@ def configure():
     )
 
 
-def build():
+def build(kind="stable"):
+    os.environ["GK3_BUILD_KIND"] = kind
     os.umask(0o077)
     configure()
     rebuild.configure()
@@ -225,8 +247,20 @@ def build():
     require(ref is None or digest(rebuild.KERNEL) == ref, "old kernel changed")
     report["previous_sha256"] = ref
     (dest / "device.json").write_text(json.dumps(report, indent=2) + "\n")
-    (OUT / "candidate").write_text(dest.name + "\n")
+    marker = "candidate"
+    if kind != "stable":
+        from device_package import package
+
+        root, _ = package(reference=dest.name)
+        release = tomllib.loads((root / "EFI/UniXNU/unixnu.toml").read_text())["entry"][
+            0
+        ]["title"]
+        require(" - " + VARIANTS[kind] + " " in release, "build variant mismatch")
+        marker += "-" + kind
+    (OUT / marker).write_text(dest.name + "\n")
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--variant", choices=VARIANTS, default="stable")
+    build(parser.parse_args().variant)

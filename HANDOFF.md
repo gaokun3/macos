@@ -8,6 +8,8 @@
 
 **对照基准是 [D34 启动 #3378](evidence/d34.json)。** WindowServer 向 A690 提交 1,690 次任务，连同两次内核自检，1,692 次全部完成。桌面进程号连续约 152 秒没变，GOP 拷屏 1,014 次，零拒绝、零 panic。另一次早期重启没留下日志头，原因未明。
 
+**触摸和显示实验独立保存。** 见[具体候选及指标](board/gaokun3/PORTING.md#分开验证输入和显示)。先测 D35 的内屏 UUID 绑定与原生事件，再分开验证 D35.1 的 HX83121A SPI 原始帧。D35.1 是软件 SPI。Linux 当前后端为 QUP0 SE6 加 GPI DMA，专用 SID 为 0x576。不要把这条通道与显示的 0x1000 混用。
+
 ## 一帧画面怎样到达内屏
 
 UEFI 从 p5 加载 UniXNU，依次运行 `Gaokun3SlBounce.efi` 和 DarwinBoot。后者把内核、设备树、信任缓存、卷校验表和图形插件包交给 XNU。内核接管 NVMe，挂载系统卷和原有 Data，在 `/Library/GPUBundles` 安装或核对插件，启动 GPU，随后 WindowServer 才能创建设备。

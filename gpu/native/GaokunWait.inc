@@ -6,11 +6,17 @@
 #include <kern/sched_prim.h>
 #include <kern/cpu_data.h>
 #include <IOKit/IOLib.h>
+#if GK3_DISPLAY_IRQ
+#include "GaokunDisplayWake.inc"
+#endif
 
 namespace {
 uint32_t flushEpoch, sleeping, wakeCount, elapsedCount, raceCount;
 void signalFlush() {
     __atomic_add_fetch(&flushEpoch,1u,__ATOMIC_RELEASE);
+#if GK3_DISPLAY_IRQ
+    signalPanel(false);
+#endif
     if(__atomic_load_n(&sleeping,__ATOMIC_ACQUIRE))
         thread_wakeup(reinterpret_cast<event_t>(&flushEpoch));
 }

@@ -18,6 +18,7 @@ from d30 import HASH, KERNEL, MENU, R, digest, require
 from device import OUT
 from device_package import BACKUP, D31, menu, package
 from journal import MARK, records
+from native_releases import VARIANTS
 from probe import GUARD, ssh
 
 # Fixed filenames, no archive extraction, no change to the EFI variables.
@@ -270,11 +271,17 @@ def main():
         action="store_true",
         help="Restore the ASID-corrected D34.2 used on boot 3853",
     )
+    restore.add_argument(
+        "--variant",
+        choices=tuple(VARIANTS),
+        help="Select one already-built local kernel profile for update",
+    )
     args = parser.parse_args()
     ip = args.ip
     require(
         not (
-            args.restore_desktop
+            args.variant
+            or args.restore_desktop
             or args.restore_d334
             or args.restore_d34
             or args.restore_d341
@@ -324,6 +331,11 @@ def main():
     if args.mode == "update":
         slot = ALT if slot == D31 else D31
         ref = None
+        if args.variant:
+            marker = (
+                "candidate" if args.variant == "stable" else "candidate-" + args.variant
+            )
+            ref = (OUT / marker).read_text().strip()
         if args.restore_d342:
             ref = json.loads((R / "evidence/d34.2.json").read_text())[
                 "installed_readback"
@@ -345,6 +357,11 @@ def main():
                 "installed_readback"
             ][D31]
         new, files = deployment(slot, installed=False, reference=ref)
+        if args.variant:
+            title = tomllib.loads(files[MENU].read_text())["entry"][0]["title"]
+            require(
+                " - " + VARIANTS[args.variant] + " " in title, "variant pointer changed"
+            )
         require(
             new[slot] != (OUT / "installed").read_text().strip(), "already installed"
         )

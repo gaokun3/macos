@@ -14,3 +14,8 @@ https://github.com/lenzhang/UniXNU-xiaomipad8pro/tree/db63836ae7da5cd70731462f93
 Gaokun3 reuses the D30 touch pointer adapter. The HX83121A reports
 tracked contact IDs directly. Rotation happens in the I2C adapter.
 The matrix tracker and Piano screen rotation helper have been omitted.
+
+For the optional digitizer and spi profiles, tools/native_touch.py also
+obtains TouchNative.h and TouchScreenHid.h from that same BSD-2-Clause-Patent
+revision. The adaptation changes the panel dimensions and connects the
+router to board-supplied tracks. See the local LICENSE.

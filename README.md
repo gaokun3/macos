@@ -15,11 +15,17 @@ p5 单项 **macOS 27.3 - D34.3 A690 Metal / Touch** 已[写入并回读](evidenc
 
 [实机记录和日志判读](board/gaokun3/PORTING.md) 区分 `a690_verified` 离屏自检和 `desktop_gpu.verified` 桌面提交。桌面流畅度还要结合触摸期间的出帧间隔和实机操作体验。
 
+## 独立候选
+
+[候选对照与验收](board/gaokun3/PORTING.md#分开验证输入和显示) 和 [本机能力记录](evidence/desktop-candidates.json) 区分 D34.4 显示唤醒、D34.5 三缓冲、D35 原生触屏、D35.1 软件 SPI。它们均已在本地构建，普通构建和部署不会自动选择实验版。旋转计算核单独编译，尚未接入显示。D35 首次构建按固定摘要取 PianoTouch 头文件。D35.1 还需要 Linux Himax 解算源码和固定版本的 EwokOS 触控协议。
+
 ## 构建和部署
 
 | 入口 | 作用 |
 | --- | --- |
 | `make native` | 构建原生内核并打包，核验 118 个导入地址与 334 个 HID 虚函数槽、固件、卷校验表及 ADT，不访问平板 |
+| `make local-digitizer local-spi local-display-irq local-triple local-rotate` | 分别编译候选和旋转对象，保留默认部署指针 |
+| `make check-candidates` | 本地核对五个包及各自开关，检查转屏对象架构 |
 | `make package` | 校验已有本地包，不部署 |
 | `make verify` | 用已部署版本的本地清单只读核对 p5 |
 | `make update` | 从 p12 更新单个测试项，校验新载荷后切换菜单，重新只读挂载核验后清掉旧测试载荷 |

@@ -1,0 +1,11 @@
+The optional spi profile compiles a local adaptation of the HX83121A
+algorithm from gaokun3-dev/linux 63f4921e1189c5f6b5686feb732efdaf31d4b557,
+drivers/input/touchscreen/hx-algo.c and hx-algo.h (GPL-2.0-only).
+The frame validation and reporting order follow himax-spi-core.c there.
+The SPI protocol files are sourced from MisaZhu/ewokos.hardwares
+865484bf31789dd1777f31230aaf3727c95d2038, qcom/8gen3/3rd/matebook/drivers/himaxd.
+Those files acknowledge the GPL-2.0 EGoTouchRev-Linux implementation.
+See tools/native_touch.py for precise inputs and transformations. Upstream
+source headers are retained in the local build tree. None of the resulting
+kernel collections, Apple files, firmware, or third-party binaries are
+included in this source tree.

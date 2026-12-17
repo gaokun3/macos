@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+#if GK3_NATIVE_TOUCH
+#include "GaokunTouchStats.h"
+#endif
 // Keep logging independent of both WindowServer and the on-screen HUD.
 #include <IOKit/IOLib.h>
 #include <kern/thread.h>
@@ -9,6 +12,9 @@ extern "C" {
 void gaokun_log_tick(char (*)[96],unsigned);
 void gaokun_session_start(void);
 void gaokun_gpu_sample(char (*)[96]);
+#if GK3_DISPLAY_IRQ
+void gaokun_display_sample(char *,size_t);
+#endif
 void gaokun_touch_start(void);
 void gaokun_perf_start(void);
 void gaokun_perf_sample(char (*)[96]);
@@ -94,9 +100,9 @@ void run(void *,wait_result_t) {
     for (;;) {
         Sample now{};
         proc_iterate(1,visit,&now,nullptr,nullptr);
-        char rows[19][96]={};
+        char rows[20][96]={};
         auto *p=now.pid;
-        snprintf(rows[0],96,"D34.3 root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
+        snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
             native_owner_root_accepted,gk_storage_verified,native_owner_cache_stage,native_owner_cache_status,
             native_owner_data_stage,native_owner_data_status,native_owner_app_cryptex_stage,native_owner_app_cryptex_status);
         snprintf(rows[1],96,"WS %d login %d Finder %d Dock %d SecurityAgent %d Setup %d",p[0],p[1],p[2],p[3],p[4],p[5]);
@@ -113,7 +119,18 @@ void run(void *,wait_result_t) {
         previous=now;
         gaokun_perf_sample(rows+6);
         gaokun_gpu_sample(rows+12);
+#if GK3_NATIVE_TOUCH
+        const auto get=GaokunTouchStats::get;
+        snprintf(rows[19],96,"DIGIT bus=%u bound=%u peak=%u palm=%u raw=%u bad=%u us=%u fw=%u",
+            get(gTouch.bus),get(gTouch.bound),get(gTouch.peak),get(gTouch.palms),get(gTouch.rawOk),
+            get(gTouch.checksum),get(gTouch.rawUs),get(gTouch.fwReset));
+        gaokun_log_tick(rows,20);
+#elif GK3_DISPLAY_IRQ
+        gaokun_display_sample(rows[19],96);
+        gaokun_log_tick(rows,20);
+#else
         gaokun_log_tick(rows,19);
+#endif
         if (!inputs && p[0] && native_owner_data_stage==5) {
             inputs=true;
             gaokun_touch_start();

@@ -12,7 +12,7 @@ import zlib
 from pathlib import Path
 
 from d30 import PROFILE, R, digest, require
-from native_releases import HEADERS, HUD_STARTS, STARTS
+from native_releases import HEADERS, HUD_STARTS, STARTS, VARIANTS
 
 BLOCK = 4096
 SLOTS = 1023
@@ -70,6 +70,7 @@ def performance(hud):
                 "TP",
                 "TPERR",
                 "CONTACT",
+                "DIGIT",
                 "GPU",
             }:
                 continue
@@ -241,6 +242,11 @@ def presentation_summary(summary, perf):
         "gate_waited": last.get("GPU.pending"),
         "gate_peak_us": last.get("GPU.peakUs"),
         "gate_slow": last.get("GPU.slow"),
+        "panel_armed": last.get("GPU.panelArms"),
+        "panel_irqs": last.get("GPU.panelIRQ"),
+        "panel_arm_races": last.get("GPU.panelRace"),
+        "panel_wakes": last.get("GPU.panelWake"),
+        "panel_timer_fallbacks": last.get("GPU.panelTimer"),
         "irq332_flush": last.get("GPU.flushIRQ"),
         "wait_requests": requests,
         "polls": polls[0],
@@ -398,7 +404,7 @@ def decode(path, after=0, d31=False, selected=None):
     )
     live = asid_pair(r"GK3GPU ASID readback CB0=(\d+) CB1=(\d+)")
     release = STARTS.get(rows[0][4], "")
-    needs_readback = release in ("D34.2", "D34.3")
+    needs_readback = release == "D34.2" or release in VARIANTS.values()
     matched = bool(
         asids
         and live == asids
@@ -450,7 +456,7 @@ def decode(path, after=0, d31=False, selected=None):
             and not discontinuities
             and rows[-1][0] - boot + 1 == len(rows)
             and rows[0][3] == 1
-            and release.startswith(("D32", "D33", "D34"))
+            and release.startswith(("D32", "D33", "D34", "D35"))
         ),
         "panic_mount_state": mount_failure,
         "root_device_seen": b"Got boot device =" in console,
@@ -500,11 +506,31 @@ def decode(path, after=0, d31=False, selected=None):
         "last_hud": hud[-1][1] if hud else None,
     }
     summary["a690_verified"] = summary["pm4_observed"] and not critical
-    if release.startswith("D34"):
+    if release.startswith(("D34", "D35")):
         gpu = desktop_evidence(samples, events, summary)
         gpu["verified"] = gpu["rendering_observed"] and not critical
         summary["desktop_gpu"] = gpu
         summary["presentation"] = presentation_summary(summary, perf)
+    if release.startswith("D35"):
+        last = summary["last_performance_sample"] or {}
+        bound = last.get("DIGIT.bound") == 1 and last.get("TP.match") == 1
+        summary["touch_digitizer"] = {
+            "transport": {1: "I2C", 2: "GPIO-SPI"}.get(
+                last.get("DIGIT.bus"), "unknown"
+            ),
+            "display_bound": bound,
+            "peak_fingers": last.get("DIGIT.peak"),
+            "multiple_contacts_observed": bool(
+                bound
+                and last.get("DIGIT.peak", 0) >= 2
+                and last.get("TP.hid", 0) > 0
+                and last.get("TPERR.hid") == 0
+            ),
+            "valid_scans": last.get("DIGIT.raw"),
+            "rejected_scans": last.get("DIGIT.bad"),
+            "last_scan_us": last.get("DIGIT.us"),
+            "firmware_resets": last.get("DIGIT.fw"),
+        }
     return summary, console, hud, critical
 
 
@@ -602,6 +628,8 @@ def main():
             len(gpu["fault_ms"]),
         )
         print("Presentation", summary["presentation"])
+    if "touch_digitizer" in summary:
+        print("Touch digitizer", summary["touch_digitizer"])
     if critical:
         print("First panic or reset", critical[0][3][:320])
 

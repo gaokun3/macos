@@ -1,0 +1,152 @@
+{
+  "profiles": {
+    "stable": {
+      "release": "D34.3",
+      "kernel_sha256": "bf481f15fdf24f23d4df4b3f72acd943e76aa17783d52bf895a8b316994a957a",
+      "extra_boot_args": [],
+      "missing": 0,
+      "stubs": 0,
+      "page_bytes": 16384
+    },
+    "display-irq": {
+      "release": "D34.4",
+      "kernel_sha256": "3c7324a0b486791e3425e8f1013e5e32991d61578c839d3140001bfbc388c95d",
+      "extra_boot_args": [
+        "gaokun-display-irq=1"
+      ],
+      "missing": 0,
+      "stubs": 0,
+      "page_bytes": 16384
+    },
+    "triple": {
+      "release": "D34.5",
+      "kernel_sha256": "4904fa5aa7040056be8344cdc8e7101097e2e58ef03c4995df5b249a781c5e8b",
+      "extra_boot_args": [
+        "ca-triple-buffer=1"
+      ],
+      "missing": 0,
+      "stubs": 0,
+      "page_bytes": 16384
+    },
+    "digitizer": {
+      "release": "D35",
+      "kernel_sha256": "cdb5e7eea39f0665c2b936985328015159955e0f4499722f760cb42b9cba59ea",
+      "extra_boot_args": [],
+      "missing": 0,
+      "stubs": 0,
+      "page_bytes": 16384
+    },
+    "spi": {
+      "release": "D35.1",
+      "kernel_sha256": "eb2120b22bd5b89135c76cab31b095ef711bb2eaa774b243af5c35b7ed4e6cfd",
+      "extra_boot_args": [],
+      "missing": 0,
+      "stubs": 0,
+      "page_bytes": 16384
+    }
+  },
+  "board_sha256": "d494c5ee5d15effd857a24db0997f178bd6e82e265c65a7edd63bed6fb8f043d",
+  "rotation_object": "bd423a444f695e5824e063406d5ce13c30530a5ab60757ed8a4d0266f642076c",
+  "rotation_air": "672c22b43f6e7dece90562c6d66b56053397f124850b1af5baff73031f3c62a8",
+  "linux_p12": {
+    "kernel": "7.4.0-rc7-gaokun3-1",
+    "controller": "himax-spi spi1.0 998000.spi",
+    "DTS": "gaokun3-dev/linux@63f4921e1189c5f6b5686feb732efdaf31d4b557",
+    "spi_max_hz": 12000000,
+    "spi_cs": 0,
+    "gpio": {
+      "irq": 175,
+      "reset": 99,
+      "interface": 174,
+      "miso": 154,
+      "mosi": 155,
+      "clk": 156,
+      "cs": 157
+    },
+    "gpi": {
+      "base": "0x900000",
+      "se": 6,
+      "sid": "0x576",
+      "group": 2
+    },
+    "apps_smmu": "0x15000000",
+    "display": {
+      "mdss": "0xae00000",
+      "sid": "0x1000",
+      "mask": "0x402",
+      "group": 8,
+      "active_format": "XR30",
+      "mode": [
+        1600,
+        2560,
+        120
+      ],
+      "connector": "DSI-1",
+      "planes": [
+        43,
+        49,
+        55,
+        61,
+        67,
+        73,
+        79,
+        85
+      ],
+      "active": [
+        43
+      ],
+      "common_rotation": [
+        "rotate-0",
+        "rotate-180",
+        "reflect-x",
+        "reflect-y"
+      ],
+      "common_formats": [
+        "AR24",
+        "AB24",
+        "RA24",
+        "BX24",
+        "BA24",
+        "AR30",
+        "XR30",
+        "AB30",
+        "XB30",
+        "XR24",
+        "XB24",
+        "RX24",
+        "RG24",
+        "BG24",
+        "RG16",
+        "BG16",
+        "AR15",
+        "AB15",
+        "RA15",
+        "BA15",
+        "XR15",
+        "XB15",
+        "RX15",
+        "BX15",
+        "AR12",
+        "AB12",
+        "RA12",
+        "BA12",
+        "XR12",
+        "XB12",
+        "RX12",
+        "BX12",
+        "P010",
+        "NV12",
+        "NV21",
+        "NV16",
+        "NV61",
+        "VYUY",
+        "UYVY",
+        "YUYV",
+        "YVYU",
+        "YU12",
+        "YV12"
+      ]
+    }
+  },
+  "qualification": "Compiled, packaged, read back locally. Linux KMS capabilities are observations of the running Linux driver. No claim of native DPU flip, native multitouch or SPI throughput."
+}

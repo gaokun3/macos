@@ -1,5 +1,5 @@
 PYTHON ?= python3
-HOST ?= 192.168.26.128
+HOST ?= 192.168.6.188
 
 # No SSH, installation or reboot in the default build.
 .NOTPARALLEL:
@@ -40,3 +40,15 @@ verify:
 
 logs:
 	$(PYTHON) -B tools/device_install.py "$(HOST)" logs
+
+
+.PHONY: local-digitizer local-spi local-display-irq local-triple local-rotate
+local-digitizer local-spi local-display-irq local-triple:
+	$(PYTHON) -B tools/device.py --variant $(@:local-%=%)
+
+local-rotate:
+	$(PYTHON) -B tools/rotate_gpu.py
+
+.PHONY: check-candidates
+check-candidates:
+	$(PYTHON) -B tools/check_candidates.py
