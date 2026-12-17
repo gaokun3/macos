@@ -80,6 +80,7 @@ def main():
             *cp_includes(Path(t)),
             kit / "NativeAdrenoCpInit.cpp",
             R / "gpu/native/GaokunCp.cpp",
+            R / "gpu/native/GaokunGx.cpp",
             R / "tests/cp.cpp",
             kit / "NativeAdrenoRing.cpp",
             kit / "NativeAdrenoPreempt.cpp",

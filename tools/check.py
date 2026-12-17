@@ -77,6 +77,9 @@ def main():
     if (R / ".local/firmware").is_dir():
         expected.extend(
             [
+                "PASS DRV2 simulated",
+                "PASS host-only PAS13",
+                "PASS both context banks",
                 "PASS Huawei GMU/SQE/ZAP",
                 "PASS MC0/SH0/ACV/MX",
                 "PASS test peer only",

@@ -1,0 +1,155 @@
+{
+  "date": "2026-12-17",
+  "linux": {
+    "probe": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f",
+    "before": {
+      "before": "suspended",
+      "after": "suspended",
+      "peak_kBps": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "clocks_count_hz": {
+        "gpu_cc_hlos1_vote_gpu_smmu_clk": [
+          0,
+          0
+        ],
+        "gcc_gpu_memnoc_gfx_clk": [
+          0,
+          0
+        ],
+        "gcc_ddrss_gpu_axi_clk": [
+          0,
+          0
+        ],
+        "gpu_cc_hub_clk_src": [
+          0,
+          200000000
+        ],
+        "gpu_cc_gmu_clk_src": [
+          0,
+          200000000
+        ],
+        "gpu_cc_cx_gmu_clk": [
+          0,
+          200000000
+        ]
+      }
+    },
+    "active": [
+      {
+        "before": "active",
+        "after": "active",
+        "peak_kBps": [
+          6220000,
+          6220000,
+          6220000,
+          6220000
+        ],
+        "clocks_count_hz": {
+          "gpu_cc_hlos1_vote_gpu_smmu_clk": [
+            2,
+            0
+          ],
+          "gcc_gpu_memnoc_gfx_clk": [
+            2,
+            0
+          ],
+          "gcc_ddrss_gpu_axi_clk": [
+            1,
+            0
+          ],
+          "gpu_cc_hub_clk_src": [
+            3,
+            200000000
+          ],
+          "gpu_cc_gmu_clk_src": [
+            1,
+            200000000
+          ],
+          "gpu_cc_cx_gmu_clk": [
+            2,
+            200000000
+          ]
+        }
+      }
+    ],
+    "sample_description": "p12 debugfs, before and during the unprivileged Metal AIR to Turnip probe. Clock tuples contain enable count and Hz. Zero rate on gates is not a measured frequency. Interconnect peaks are requests in kB/s, not measured throughput.",
+    "probe_result": "BGRA8 2560x1600 frames=32 pixels=131072000 mismatches=0 warmup=2 encode_blit_wait_median_us=2392 p95_us=2826 max_us=3407",
+    "layout": "board/a690-msm.json"
+  },
+  "kernel": {
+    "darwin": "25.5.0",
+    "xnu": "12377.121.6",
+    "build": "26C5035r",
+    "sha256": "1b770392fa224ae654d65232b3dfad372ffed60c15014fe4b2b0147ba222ea48",
+    "bytes": 142819328,
+    "page_bytes": 16384,
+    "closure_count": 88,
+    "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+    "missing": 0,
+    "prelink_stubs": 0,
+    "runtime_qualified": false,
+    "prelink_loadable": false,
+    "symbols": {
+      "_gaokun_platform_probe": "fffffff00c226248",
+      "_gaokun_check_timers": "fffffff00c226a1c",
+      "_gaokun_timer_fired": "fffffff00c9932ac",
+      "_A690GmuColdStart": "fffffff00c22e724",
+      "_A690GmuPowerGx": "fffffff00c22eb08",
+      "_unixnu_kernel_stack_shift": "fffffff007dd0808",
+      "_native_legacy_display_late_probe": "fffffff00c2178a4",
+      "__ZN6gaokun7prepareERNS_6DeviceERKNS_6InputsE": "fffffff00c22ef08",
+      "__ZN6gaokun8startKitERNS_6DeviceERNS_8PlatformE": "fffffff00c233398",
+      "__ZN16NativeAdrenoRing11submitWordsEPKjmjbbPj": "fffffff00c235e90"
+    },
+    "board_adt": {
+      "nodes": 19,
+      "cpu_affinity": [
+        "0x0",
+        "0x200",
+        "0x300",
+        "0x400",
+        "0x500",
+        "0x600",
+        "0x700"
+      ],
+      "owned_bytes": 12348030976,
+      "match": "all D30 properties except unique-chip-id and random-seed; not a deployment ADT"
+    },
+    "gpu_functions": {
+      "startHardware": "fffffff00c239430",
+      "startKit": "fffffff00c233398",
+      "voteRsc": "fffffff00c2323b0",
+      "configureGx": "fffffff00c23890c",
+      "authenticate": "fffffff00c232f84",
+      "startCp": "fffffff00c237778"
+    },
+    "preserved_kernel": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+    "scope": "Local XNU prelink only. No hardware lease, no activation, no install."
+  },
+  "hvf": {
+    "sample_seconds": 50,
+    "sha256": "1b770392fa224ae654d65232b3dfad372ffed60c15014fe4b2b0147ba222ea48",
+    "page_size": 16384,
+    "accelerator": "hvf",
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "hand_off": true,
+    "panic": false,
+    "panic_bytes": 0,
+    "root_wait": true,
+    "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0"
+  },
+  "limitations": [
+    "No platform owner called startHardware. Offline GPU preparation only.",
+    "No real PAS or RSC changes, no IOSurface or WindowServer tested.",
+    "The XNU object compile reported an upstream signed conversion in ArmSmmu4KStreams.c line 40."
+  ]
+}

@@ -108,6 +108,33 @@ int observe(Device &d) {
     }
     return 0;
 }
+// The upstream programming primitive checks just one bank at a time. A busy
+// GMU bank must stop this transaction before modifying the graphics bank.
+static int idleBanks(Device &d) {
+    auto &io = d.lease.io;
+    uint32_t id1 = 0, id2 = 0;
+    if (io.read32(io.cookie, 0x24, &id1) || io.read32(io.cookie, 0x28, &id2))
+        return ArmSmmu4KIoError;
+    const size_t stride = size_t(1) << ((id1 >> 31) ? 16 : 12);
+    const size_t pages = size_t(1) << (((id1 >> 28) & 7) + 1);
+    if (2 * pages * stride > io.register_bytes || (id1 & 255) < 2 ||
+        (id1 & 255) > pages || (id1 & 0xff0000))
+        return ArmSmmu4KUnsupported;
+    for (unsigned i = 0; i < 2; ++i) {
+        auto cfg = d.bank[i].ctx;
+        cfg.id0 = d.bank[i].report.id0;
+        cfg.id2 = id2;
+        ArmSmmu4KContextImage image{};
+        if (int rc = ArmSmmu4KEncodeContext(&cfg, &image)) return rc;
+        const size_t offset = (pages + i) * stride;
+        uint32_t ctrl = 0, fsr = 0;
+        if (health(d) || io.read32(io.cookie, offset, &ctrl) ||
+            io.read32(io.cookie, offset + 0x58, &fsr)) return ArmSmmu4KIoError;
+        if (ctrl & 1) return ArmSmmu4KBusy;
+        if (fsr & 0xc00001feu) return ArmSmmu4KFault;
+    }
+    return io.barrier(io.cookie) ? ArmSmmu4KIoError : 0;
+}
 int activate(Device &d) {
     auto &io = d.lease.io;
     // Check all 12 faulting slots before changing either bank.
@@ -118,6 +145,7 @@ int activate(Device &d) {
         if (int rc = ArmSmmu4KCheckFaultedStreams(&io, b.routes, b.count, n, &b.report))
             return rc;
     }
+    if (int rc = idleBanks(d)) return rc;
     const Span *spans[] = {&d.in.pt[0], &d.in.pt[1], &d.in.heap, &d.in.command};
     for (auto *s : spans)
         if (health(d) || d.owner.publish(d.owner.cookie, s))
@@ -162,21 +190,31 @@ Failure start(Device &d, const Owner &owner) {
     if (health(d) || !bind(d))
         return halt(d, Failure::Ownership);
     d.step = Step::Power;
-    if (int rc = owner.power(owner.cookie, &d.request, &d.grant))
+    if (int rc = owner.power(owner.cookie, Vote::Rails, &d.request, &d.grant))
         return halt(d, Failure::Rails, rc);
-    // Only proceed after the owner confirms the aggregate floor, not merely
-    // that a vote was enqueued. Inadequate grants stop before the first clock write.
     const auto &g = d.grant;
     const auto &req = d.request;
-    if (g.gfx < req.gfx_index || g.cx < req.cx_index || g.mx < req.mx_index || g.peakKbps < req.peak_kbps ||
-        g.mc0 < req.bcm[0].peak || g.sh0 < req.bcm[1].peak ||
-        (g.acv & req.bcm[2].peak) != req.bcm[2].peak || health(d))
+    auto rails = [&]() {
+        return g.gfx >= req.gfx_index && g.cx >= req.cx_index && g.mx >= req.mx_index;
+    };
+    if (!rails() || health(d))
         return halt(d, Failure::Rails, -15);
     d.step = Step::Clocks;
     Clocks clocks{d};
     if (int rc = clocks.adreno_gpucc_init())
         return halt(d, Failure::Clock, rc);
-    if (d.poisoned || clocks.adreno_gpucc_validate_runtime() || health(d))
+    if (d.poisoned || health(d))
+        return halt(d, Failure::Clock);
+    // a6xx_gmu_resume: the NoC branches must exist before the bandwidth
+    // request. Validate their running state only after the RSC acknowledges.
+    d.step = Step::Bandwidth;
+    d.grant.peakKbps = d.grant.mc0 = d.grant.sh0 = d.grant.acv = 0;
+    if (int rc = owner.power(owner.cookie, Vote::Bandwidth, &d.request, &d.grant))
+        return halt(d, Failure::Rails, rc);
+    if (!rails() || g.peakKbps < req.peak_kbps || g.mc0 < req.bcm[0].peak ||
+        g.sh0 < req.bcm[1].peak || (g.acv & req.bcm[2].peak) != req.bcm[2].peak || health(d))
+        return halt(d, Failure::Rails, -15);
+    if (clocks.adreno_gpucc_validate_runtime() || d.poisoned || health(d))
         return halt(d, Failure::Clock);
     d.step = Step::Translation;
     if (int rc = activate(d))

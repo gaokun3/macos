@@ -554,6 +554,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cpus", type=int, choices=[1, 2, 7], default=2)
     ap.add_argument("--seconds", type=int, default=40)
+    ap.add_argument("--gpu-build", help="SHA-256 of a locally prelinked offline GPU build")
     ap.add_argument(
         "--control", action="store_true", help="run backed-up D30 on identical virtual hardware"
     )
@@ -712,6 +713,17 @@ def main():
         work = work.with_name(work.name + "-6g")
     if a.display_only:
         work = work.with_name(work.name + "-notrace")
+    kernel = WORK / "kernel/kernel.macho"
+    if a.gpu_build is not None:
+        if a.storage or a.control or not a.hvf or not re.fullmatch("[0-9a-f]{64}", a.gpu_build):
+            ap.error("--gpu-build needs an isolated HVF boot and a full digest")
+        folder = ROOT / "gpu-cp" / a.gpu_build
+        report = json.loads((folder / "gpu-report.json").read_text())
+        kernel = folder / "kernel.macho"
+        require(report["sha256"] == digest(kernel) == a.gpu_build
+                and not report["missing"] and not report["prelink_stubs"]
+                and "startHardware" in report["gpu_functions"], "unverified GPU build")
+        work = folder / work.name
     work.mkdir(exist_ok=True, parents=True)
     for name in [
         "qemu.log",
@@ -725,7 +737,6 @@ def main():
         "result.json",
     ]:
         (work / name).unlink(missing_ok=True)
-    kernel = WORK / "kernel/kernel.macho"
     if a.control:
         key = "EFI/UniXNU/Payloads/kernel-test.macho"
         kernel = max((R / ".local/backups").glob("D30-Screen-*")) / key

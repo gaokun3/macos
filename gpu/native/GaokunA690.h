@@ -15,6 +15,7 @@ enum class Step : unsigned {
     Claim,
     Power,
     Clocks,
+    Bandwidth,
     Translation,
     Gmu,
     Gx,
@@ -68,6 +69,7 @@ struct Lease {
 struct BcmDemand {
     uint32_t address, peak;
 };
+enum class Vote { Rails, Bandwidth };
 struct Grant {
     uint32_t gfx, cx, mx, peakKbps, mc0, sh0, acv;
 };
@@ -83,7 +85,7 @@ struct Owner {
     int (*claim)(void *, const Inputs *, Lease *);
     int (*healthy)(void *);
     // Aggregate the requests with existing SoC votes and wait for actual ACKs.
-    int (*power)(void *, const Power *, Grant *);
+    int (*power)(void *, Vote, const Power *, Grant *);
     int (*publish)(void *, const Span *);
     int (*read32)(void *, Window, size_t, uint32_t *);
     int (*write32)(void *, Window, size_t, uint32_t);

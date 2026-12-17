@@ -4,7 +4,7 @@
 
 **真实 A690 已在 Ubuntu p12 上通过 Metal AIR 计算和绘图测试。** [实测输出](evidence/p12.json) 来自平板的 Linux MSM 和 Mesa Turnip。现有 macOS 桌面仍使用 CPU 合成。D30 Screen 的启动载荷和日志已取回，原 Git 历史、完整板级源码与旧回退包尚未恢复。请勿单独替换 p9 的图形插件。
 
-**A690 命令处理器已在 p12 完成一次独立回读。** [实测记录](evidence/p12-cp.json) 同时保存了 Turnip 复测和直接向 MSM 提交 PM4 的输出。Linux 负责启动设备、地址映射和 fence。XNU 仅完成模块编译和主机测试。
+**A690 命令处理器已在 p12 完成一次独立回读。** [实测记录](evidence/p12-cp.json) 同时保存了 Turnip 复测和直接向 MSM 提交 PM4 的输出。Linux 负责启动设备、地址映射和 fence。[XNU 硬件启动路径](gpu/native/GaokunLaunch.cpp) 已独立预链接。[七核 HVF 测试](evidence/gpu-bringup.json) 进入根盘等待，未激活物理 GPU。
 
 **本地 HVF 已显示软件合成画面。** 七核来宾的 800×600 屏幕出现了彩色背景和鼠标指针，仍未看到登录控件或 Finder 桌面。[D30 差异审计和复测说明](board/gaokun3/PORTING.md) 与 [实测记录](evidence/metal.json) 分开列出了内核服务、TimeSync、插件映射、JIT 和显示拷贝。这些步骤未在平板上复测。
 
@@ -96,16 +96,28 @@ make verified-check
 - [板上实读](board/a690-live.json) 来自 Ubuntu p12 的设备树与 cmd-db。更新时可在已授权连接下运行 `python3 tools/gpu_profile.py <平板IP>`。该命令只读，核对机型和分区，配置不同会停止，不覆盖已记录的数据。
 - [准备阶段](gpu/native/GaokunPlan.cpp) 校验本机 GMU、SQE、ZAP 的 SHA-256，解析签名固件布局，检查 8 KiB ZAP 保留区。哈希与布局验证不能替代安全固件认证。按照 [高昆 Linux 的 GMU 分配](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_gmu.c#L2381-L2448)，0x60000000 的占位区长 16 KiB。日志和 HFI 队列分别从 0x60004000 和 0x60008000 开始。CB1 共 4,111 个 4 KiB 映射，CB0 的启动区有 21 个，仅供指令环、读指针、暂存与 SQE，不含用户态图形缓冲。三个 SID 各按掩码 0xc00 展开成四条精确匹配。
 - [时钟与启动](gpu/native/GaokunStart.cpp) 复用 [EwokOS 的 SC8280XP 时钟代码](https://github.com/MisaZhu/ewokos.hardwares/blob/865484bf31789dd1777f31230aaf3727c95d2038/qcom/8gen3/system/libs/adreno/src/adreno_gpucc.c) 和 [Pipa 的 GMU 流程](https://github.com/xVanTuring/UniXNU-pipa/blob/cdb3d62771e31d48d832853ee0c90964346d78da/package/A650Gmu.c)。A690 使用 8 档 GPU 和 2 档 GMU，另各有一个关闭档。启动请求采用最低活动档 270/200 MHz，峰值带宽 1,804,000 kB/s。[GMU 带宽消息](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_hfi.c#L556-L585) 与 [系统互连请求](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/interconnect/qcom/bcm-voter.c#L80-L113) 分开。平台需合并其他客户端的请求并提供确认值。
-- [IOKit 适配](gpu/native/GaokunKit.cpp) 只接受由板级服务持有、地址和长度匹配的映射。板级服务还需实现独占资源、故障中断、电源与带宽仲裁、缓存同步。之后才能验收真机 GMU 应答、签名 ZAP 认证、CP 初始化、独立提交和 IOSurface 送帧。当前不开放写入入口，不通过启动参数强行通电。
-- [主机验证](tests/platform.cpp) 用真实固件字节和模拟寄存器测试，覆盖 12 个拒绝或中断分支和一次模拟成功。测试应答仅存在于主机测试文件。对 D30 的离线符号比较仅说明同名符号存在，未验证链接、ABI 或硬件运行。
+- [IOKit 适配](gpu/native/GaokunKit.cpp) 只接受由板级服务持有、地址和长度匹配的映射。板级服务还需提供独占资源、故障中断、共享电源投票基线、缓存同步和经过验证的 PAS 服务。之后才能验收真机 GMU 应答、签名 ZAP 认证、CP 初始化、独立提交和 IOSurface 送帧。当前不开放写入入口，不通过启动参数强行通电。
+- [主机验证](tests/platform.cpp) 用真实固件字节和模拟寄存器测试，覆盖 15 个拒绝或中断分支和一次模拟成功。测试应答仅存在于主机测试文件。对 D30 的离线符号比较仅说明同名符号存在，未验证链接、ABI 或硬件运行。
 
 `make platform` 使用本地私有固件重建并执行平台测试。只有源码时先执行 `python3 tools/stack.py prepare`，再运行 `python3 tools/platform_a690.py --compile-only`。仅编译不会验证固件或执行测试。上述命令都不会访问平板。
+
+### A690 独立启动实验
+
+[高昆 Linux 的 GMU 恢复顺序](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_gmu.c#L1331-L1365) 要求时钟先于初始带宽请求。[原生入口](gpu/native/GaokunLaunch.cpp) 使用已持有的板级资源，先由 [DRV2](gpu/native/GaokunRsc.cpp) 合并既有电源请求，开启时钟后再合并互连带宽。任一请求未收到全部应答则停止。写页表前先检查两个 SMMU 上下文，避免在第二个上下文被占用时先改动第一个。
+
+[GX 初始化](gpu/native/GaokunGx.cpp) 复用 [EwokOS 的 A690 数据表](https://github.com/MisaZhu/ewokos.hardwares/blob/865484bf31789dd1777f31230aaf3727c95d2038/qcom/8gen3/system/libs/adreno/src/adreno_a6xx.c)。50 项时钟和 35 项保护范围已与 [Linux 对应型号](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_catalog.c#L1218-L1239) 逐项比对。压缩布局按[本机 MSM 读数](board/a690-msm.json) 使用 HBB 16、swizzle 6、8 通道。[ZAP 路径](gpu/native/GaokunZap.cpp) 只处理固定签名固件，保留独立的 16 KiB 元数据页，要求受信任的加载服务在 8 KiB 保留区内暂存 4 KiB 镜像并解除 CPU 映射。认证未成功时不会继续提交。
+
+[硬件与内核证据](evidence/gpu-bringup.json) 区分了三种验证。Ubuntu 负载下 GMU 和 Hub 时钟源均为 200 MHz，互连请求为 6,220,000 kB/s。该采样不代表实际吞吐量。主机测试验证寄存器顺序、超时、拒绝和回读。七核 HVF 中的 50 秒测试仅验证新内核早期启动到根盘等待。当前入口仍未获得板级服务提供的独占租约，不能上机刷写。
+
+- `python3 tools/gpu_profile.py --layout <平板IP>` 以普通用户读取 Linux MSM 布局。加 `--load` 代替 `--layout` 时以普通用户跑离屏程序，另一个只读进程以 sudo 读取 debugfs 时钟及带宽。
+- `python3 tools/scratch.py kernel` 独立构建，保存到 `.build/gaokun3/gpu-cp/<SHA256>/`，还原本地基础内核并核对哈希。
+- `python3 tools/bootcheck.py --hvf --no-text --cpus 7 --seconds 50 --gpu-build <SHA256>` 使用该目录的内核和独立的虚拟启动盘。此命令需要已有 HVF 加载器。
 
 ### 只验证命令处理器
 
 [共享 PM4 命令](gpu/native/GaokunScratch.h) 在 GPU 虚拟地址 `0x10400c000` 的单个私有页写入 8×8 图案，再逐字旋转复制。两端用同一编码器。主机检查 67 个包的操作码、地址和数量。Linux 以普通用户从 [MSM render 节点](gpu/msm_scratch.c) 提交，等待 fence，比较 64 个源字、64 个结果字和 896 个保护字，并比对前后的 MSM 故障计数。该测试只验证命令处理器的数据搬运，不衡量渲染或帧率。
 
-[原生调用](gpu/native/GaokunCp.cpp) 采用 [Pipa 的启动顺序](https://github.com/xVanTuring/UniXNU-pipa/blob/cdb3d62771e31d48d832853ee0c90964346d78da/package/GpuProbe.cpp#L762-L839) 和 [Adreno650 的单环 CP_ME_INIT](https://github.com/xVanTuring/Adreno650/blob/01db67e0620fe0e70ab8cbce533cbdb1369f5922/NativeAdrenoCpInit.cpp#L50-L59)。A690 的 APRIV 配置参照 [Gaokun3 Linux 设备表](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_catalog.c#L1218-L1237)。必须先在相同租约下完成 GX 配置和 SQE 内容校验，随后初始化单个命令环，确认初始化 fence 和签名 ZAP 认证后，才允许提交回读。失败保留缓冲区并停止。当前板级管理器尚未实现这些硬件操作，启动入口仍仅执行离线检查。
+[原生调用](gpu/native/GaokunCp.cpp) 采用 [Pipa 的启动顺序](https://github.com/xVanTuring/UniXNU-pipa/blob/cdb3d62771e31d48d832853ee0c90964346d78da/package/GpuProbe.cpp#L762-L839) 和 [Adreno650 的单环 CP_ME_INIT](https://github.com/xVanTuring/Adreno650/blob/01db67e0620fe0e70ab8cbce533cbdb1369f5922/NativeAdrenoCpInit.cpp#L50-L59)。A690 的 APRIV 配置参照 [Gaokun3 Linux 设备表](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_catalog.c#L1218-L1237)。必须先在相同租约下完成 GX 配置和 SQE 内容校验，随后初始化单个命令环，确认初始化 fence 和签名 ZAP 认证后，才允许提交回读。失败保留缓冲区并停止。启动参数仅调用离线检查，实际硬件测试需要板级服务交接。
 
 - `python3 tools/scratch.py build` 需要已准备的 Mesa 源码及 Zig，检查地址范围，交叉编译 Linux 程序。
 - `python3 tools/scratch.py run <平板IP>` 会重新编译并只在 p12 的 tmpfs 运行一次，不需要 sudo。测试需要已登录桌面和 GPU 渲染权限。直接提交命令有触发 GPU 恢复的风险。

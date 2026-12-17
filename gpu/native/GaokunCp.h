@@ -21,12 +21,13 @@ struct CpPlatform {
     NativeAdrenoRingCache cache;
     NativeAdrenoRingClock clock;
     // Called under the same exclusive lock and lease as startKit. The former
-    // must complete A690 GX configuration with SQE stopped and ring 0 idle.
+    // confirms GX ownership, interrupt routing, SQE stopped and ring 0 idle.
     // The latter must authenticate the board ZAP and confirm normal mode.
     // No direct secure register fallback. Both return zero only on success.
-    int (*prepareGx)(void *owner, const Device &);
+    int (*confirmIdle)(void *owner, const Device &);
     int (*authenticateZap)(void *owner, const Device &, NativeAdrenoRing &);
 };
 
+int configureGx(const Device &, const NativeAdrenoRingIo &);
 Failure startCp(Device &, Cp &, const CpPlatform &);
 } // namespace gaokun

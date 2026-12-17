@@ -15,7 +15,10 @@ struct Expected {
 // are below 0x03d90000. Do not let GMU offsets name clock controller registers.
 constexpr Expected expected[] = {{0x100000, 0x1f0000, 0x80000}, {0x3d90000, 0x9000, 0x9000},
                                  {0x3d6a000, 0x34000, 0x26000}, {0x3de0000, 0x10000, 0x10000},
-                                 {0xb290000, 0x10000, 0x10000}, {0x3da0000, 0x20000, 0x20000}};
+                                 {0xb290000, 0x10000, 0x10000}, {0x3da0000, 0x20000, 0x20000},
+                                 {0x18220000, 0x10000, 0x10000}, {0x3d00000, 0x40000, 0x40000}};
+int micros(void *, uint64_t *);
+int wait(void *, unsigned);
 int check(void *cookie) {
     auto &p = *static_cast<Platform *>(cookie);
     return !p.held || p.healthy(p.cookie);
@@ -24,7 +27,7 @@ int acquire(void *cookie, const Inputs *inputs, Lease *out) {
     auto &p = *static_cast<Platform *>(cookie);
     if (p.held || p.clocksAllowed)
         return -1;
-    for (unsigned i = 0; i < 6; i++) {
+    for (unsigned i = 0; i < sizeof(expected)/sizeof(*expected); i++) {
         auto *m = p.map[i];
         const auto &window = expected[i];
         if (!m || m->getPhysicalAddress() != window.pa || m->getLength() != window.size)
@@ -33,17 +36,22 @@ int acquire(void *cookie, const Inputs *inputs, Lease *out) {
         if (ArmSmmu4KBindMmio(&p.mmio[i], &p.io[i]))
             return -3;
     }
-    if (int rc = p.reserve(p.cookie, inputs, out))
+    if (int rc = p.reserve(p.cookie, inputs, out, &p.rsc.lease))
         return rc;
     out->io = p.io[5];
+    p.rsc.io = p.io[6];
+    p.rsc.cookie = &p;
+    p.rsc.healthy = check;
+    p.rsc.nowUs = micros;
+    p.rsc.waitUs = wait;
     p.held = 1;
     return 0;
 }
-int vote(void *cookie, const Power *power, Grant *grant) {
+int vote(void *cookie, Vote phase, const Power *power, Grant *grant) {
     auto &p = *static_cast<Platform *>(cookie);
-    if (check(cookie) || p.clocksAllowed)
+    if (check(cookie) || p.clocksAllowed != unsigned(phase == Vote::Bandwidth))
         return -1;
-    if (int rc = p.vote(p.cookie, power, grant))
+    if (int rc = voteRsc(p.rsc, phase, *power, *grant))
         return rc;
     if (check(cookie))
         return -2;
@@ -88,7 +96,7 @@ int micros(void *cookie, uint64_t *out) {
     return 0;
 }
 int wait(void *cookie, unsigned us) {
-    // Only the bounded GMU register polls on the owner's worker thread.
+    // Only the bounded RSC and GMU register polls on the owner's worker thread.
     if (!us || us > 100 || check(cookie))
         return -1;
     IODelay(us);
@@ -96,7 +104,7 @@ int wait(void *cookie, unsigned us) {
 }
 } // namespace
 Failure startKit(Device &d, Platform &p) {
-    if (!p.reserve || !p.healthy || !p.vote || !p.publish)
+    if (!p.reserve || !p.healthy || !p.publish)
         return Failure::NoOwner;
     if (p.held || p.clocksAllowed)
         return Failure::State;

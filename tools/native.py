@@ -63,6 +63,8 @@ def build():
             kit / "NativeAdrenoPreempt.cpp",
             kit / "NativeAdrenoCpInit.cpp",
             a690.GPU / "GaokunCp.cpp",
+            a690.GPU / "GaokunGx.cpp",
+            a690.GPU / "GaokunLaunch.cpp",
         ]:
             extra = (
                 ["-std=c++23", "-fno-rtti", "-fno-exceptions", "-fapple-kext"]

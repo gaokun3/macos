@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Linux rpmh-rsc.c and bcm-voter.c, SC8280XP DRV2. Active requests only.
+// The platform owns interrupt routing and cleanup after any uncertain command.
+#include "GaokunRsc.h"
+#include "Profile.inc"
+
+namespace gaokun {
+namespace {
+constexpr size_t tcsBase = 0xd00;
+constexpr uint32_t response = (1u << 16) | (1u << 8);
+constexpr uint32_t bcmMax = 0x3fff;
+uint32_t larger(uint32_t a, uint32_t b) { return a > b ? a : b; }
+bool valid(const RscLease &l, const Power &p) {
+    if (!l.exclusive || !l.known || l.tcs > 1 ||
+        p.gpu_hz != gpu_hz[1] || p.gmu_hz != gmu_hz[1] || p.peak_kbps != gpu_peak[1] ||
+        p.bcm[0].address != MC0 || p.bcm[1].address != SH0 || p.bcm[2].address != ACV ||
+        p.bcm[2].peak != 8 || p.gfx_index != 1 || p.cx_index != 2 || p.mx_index != 2)
+        return false;
+    if (l.gfx >= gfxCount || l.cx >= cxCount || l.mx >= mxCount) return false;
+    for (unsigned i = 0; i < 3; ++i)
+        if (!p.bcm[i].peak ||
+            (l.average[i] | l.peak[i] | p.bcm[i].peak) > bcmMax)
+            return false;
+    return true;
+}
+
+int send(Rsc &r, const uint32_t (&addr)[3], const uint32_t (&data)[3]) {
+    auto &io = r.io;
+    auto read = [&](size_t off, uint32_t &v) {
+        return !r.healthy(r.cookie) && !io.read32(io.cookie, off, &v) &&
+               !io.barrier(io.cookie) && v != UINT32_MAX;
+    };
+    auto write = [&](size_t off, uint32_t value, bool verify) {
+        uint32_t seen = 0;
+        return !r.healthy(r.cookie) && !io.write32(io.cookie, off, value) &&
+               !io.barrier(io.cookie) && (!verify || (read(off, seen) && value == seen));
+    };
+    uint32_t id = 0, cfg = 0;
+    if (!read(0, id) || !read(12, cfg)) return -42;
+    const unsigned major = (id >> 16) & 255, minor = (id >> 8) & 255;
+    if (!((major == 2 && minor == 7) || major == 3) ||
+        ((cfg >> 12) & 63) < 2 || (cfg >> 27) < 3 || (r.drvId && r.drvId != id))
+        return -43;
+    r.drvId = id;
+    const QcomRscLayout layout = qcom_rsc_layout(id);
+    const unsigned slot = r.lease.tcs, mask = 1u << slot;
+    // The two active slots share one address space. Never erase stale events
+    // or interfere with commands left in flight by another client.
+    uint32_t enabled = 0;
+    if (!read(tcsBase, enabled) || !(enabled & mask) ||
+        !read(tcsBase + layout.irq_status, r.irq) || (r.irq & 3)) return -44;
+    for (unsigned t = 0; t < 2; t++) {
+        size_t base = tcsBase + t * layout.tcs_stride;
+        uint32_t idle = 0, commands = 0, ctrl = 0;
+        if (!read(base + layout.status, idle) || !idle ||
+            !read(base + layout.cmd_enable, commands) || commands ||
+            !read(base + layout.control, ctrl) || (t == slot && ctrl)) return -45;
+    }
+    QcomRpmhWrite words[15]{};
+    const unsigned n = qcom_rpmh_active_request(&layout, slot, addr, data, 3, words, 15);
+    if (n != 15) return -46;
+    for (unsigned i = 0; i < n; ++i) {
+        const auto &w = words[i];
+        const bool clear = w.offset == layout.irq_clear;
+        if (!write(tcsBase + w.offset, w.value, !clear && i + 1 != n)) return -47;
+        if (clear && (!read(tcsBase + layout.irq_status, r.irq) || (r.irq & mask))) return -48;
+    }
+    uint64_t begin = 0;
+    if (r.nowUs(r.cookie, &begin)) return -49;
+    for (unsigned poll = 0; ; ++poll) {
+        uint64_t now = 0;
+        if (!read(tcsBase + layout.irq_status, r.irq)) return -50;
+        if (r.irq & mask) break;
+        if (poll >= 10000 || r.nowUs(r.cookie, &now) || now < begin ||
+            now - begin >= 100000 || r.waitUs(r.cookie, 10)) return -51;
+    }
+    // Require a fresh done IRQ and both ISSUED and COMPL on every command.
+    const size_t base = tcsBase + slot * layout.tcs_stride;
+    for (unsigned c = 0; c < 3; ++c) {
+        const size_t status = base + c * layout.cmd_stride + layout.cmd_data + 4;
+        if (!read(status, r.status[c]) || (r.status[c] & response) != response) return -52;
+    }
+    if (qcom_rpmh_finish(&layout, slot, words, 15) != 3) return -53;
+    // Drop trigger before AMC enable, and acknowledge the owned IRQ last.
+    if (!write(base + layout.control, 1u << 16, true) ||
+        !write(tcsBase + words[1].offset, words[1].value, true) ||
+        !write(tcsBase + words[2].offset, words[2].value, true) ||
+        !write(base + layout.wait_for_cmpl, 0, true) ||
+        !write(tcsBase + words[0].offset, words[0].value, false)) return -54;
+    uint32_t idle = 0;
+    if (!read(tcsBase + layout.irq_status, r.irq) || (r.irq & mask) ||
+        !read(base + layout.status, idle) || !idle || r.healthy(r.cookie)) return -55;
+    r.confirmed += 3;
+    return 0;
+}
+} // namespace
+
+int voteRsc(Rsc &r, Vote phase, const Power &p, Grant &g) {
+    const auto &l = r.lease;
+    if (!valid(l, p) || r.io.register_bytes != 65536 || !r.io.read32 || !r.io.write32 ||
+        !r.io.barrier || !r.healthy || !r.nowUs || !r.waitUs ||
+        (phase == Vote::Rails ? r.stage != Rsc::Idle :
+         phase != Vote::Bandwidth || r.stage != Rsc::RailsAck)) return -40;
+    Grant agreed{};
+    agreed.mx = larger(l.mx, p.mx_index);
+    agreed.cx = larger(l.cx, p.cx_index);
+    agreed.gfx = larger(l.gfx, p.gfx_index);
+    // Dependency first. The TCS wait mask serializes dependent requests.
+    uint32_t addresses[] = {mxAddress, cxAddress, gfxAddress};
+    uint32_t values[] = {agreed.mx, agreed.cx, agreed.gfx};
+    if (phase == Vote::Bandwidth) {
+        if (g.gfx != agreed.gfx || g.mx != agreed.mx || g.cx != agreed.cx) return -41;
+        for (unsigned i = 0; i < 3; ++i) {
+            addresses[i] = p.bcm[i].address;
+            uint32_t peak = i == 2 ? (l.peak[i] | p.bcm[i].peak) : larger(l.peak[i], p.bcm[i].peak);
+            // Each resource ends its own virtual clock domain (0, 1, 15).
+            values[i] = 0x60000000u | (l.average[i] << 14) | peak;
+        }
+        agreed.mc0 = values[0] & bcmMax;
+        agreed.sh0 = values[1] & bcmMax;
+        agreed.acv = values[2] & bcmMax;
+        agreed.peakKbps = p.peak_kbps;
+    }
+    r.stage = Rsc::Sending;
+    r.error = send(r, addresses, values);
+    if (r.error) {
+        r.stage = Rsc::Failed;
+        return r.error;
+    }
+    r.stage = phase == Vote::Rails ? Rsc::RailsAck : Rsc::Ready;
+    g = agreed;
+    return 0;
+}
+} // namespace gaokun

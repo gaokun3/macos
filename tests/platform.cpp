@@ -86,8 +86,15 @@ static int claim(void *, const Inputs *, Lease *l) {
     l->io = {nullptr, sizeof mmu, srd, s64, swr, w64, ok};
     return 0;
 }
-static int power(void *, const Power *p, Grant *grant) {
+static int power(void *, Vote phase, const Power *p, Grant *grant) {
     ++powerCalls;
+    if (phase == Vote::Rails) {
+        assert(powerCalls == 1 && !writes);
+        *grant = {1, 2, mode == 13 ? 1u : 2u, 0, 0, 0, 0};
+        return mode == 2 ? -90 : 0;
+    }
+    assert(powerCalls == 2 && (cc[0x5000 / 4] & 1) && (gcc[0x71010 / 4] & 1));
+    assert(!doorbells && !grant->mc0 && !grant->peakKbps);
     assert(p->gfx_index == 1 && p->cx_index == 2 && p->mx_index == 2);
     assert(p->gpu_hz == 270000000 && p->gmu_hz == 200000000 && p->peak_kbps == 1804000);
     assert(p->bcm[0].address == 0x50000 && p->bcm[0].peak == 3436);
@@ -100,9 +107,7 @@ static int power(void *, const Power *p, Grant *grant) {
         --grant->sh0;
     if (mode == 12)
         grant->acv = 1;
-    if (mode == 13)
-        --grant->mx;
-    return mode == 2 ? -90 : 0;
+    return 0;
 }
 static int publish(void *, const Span *) { return 0; }
 static uint32_t &cell(Window w, size_t off) {
@@ -209,6 +214,8 @@ static void checkPlan(Device &d) {
     assert(!AdrenoHfiStartupEncode(&d.hfi, AdrenoHfiStageStart, &id, msg, 159, &count) && id == 10 &&
            !count);
 }
+void rscTests(const Power &);
+void zapTests(const Device &);
 int main(int argc, char **argv) {
     assert(argc == 2);
     auto file = [&](const char *n) {
@@ -245,10 +252,12 @@ int main(int argc, char **argv) {
             d.bank[1].tables.leaf_pages);
     assert(initial == Failure::None);
     checkPlan(d);
+    rscTests(d.request);
+    zapTests(d);
     assert(start(d, {}) == Failure::NoOwner && !writes && !d.retain);
     puts("PASS Huawei GMU/SQE/ZAP pinned, MDT span 4096, 6708 metadata bytes, 21/4111 leaves, 12 SIDs, 9/3 "
          "HFI levels");
-    for (unsigned i = 1; i <= 13; i++) {
+    for (unsigned i = 1; i <= 16; i++) {
         initialize();
         mode = i;
         Device boot{};
@@ -257,6 +266,9 @@ int main(int argc, char **argv) {
             mmu[0x800 / 4 + 16] = (1u << 31) | 0xc05;
         if (i == 4)
             mmu[0xc00 / 4 + 16] = 3;
+        if (i == 14) mmu[0x11000 / 4] = 1;
+        if (i == 15) mmu[0x11058 / 4] = 2;
+        if (i == 16) mmu[9] = 0x30000001;
         Failure result = start(boot, provider);
         printf("control=%u step=%u result=%u detail=%d writes=%u load=%u messages=%u\n", i,
                unsigned(boot.step), unsigned(result), boot.detail, writes, boot.start.load.phase,
@@ -265,7 +277,10 @@ int main(int argc, char **argv) {
         assert(boot.retain && requests == 1);
         if (i != 9)
             assert(boot.poisoned);
-        if (i >= 10)
+        if (i >= 10 && i <= 12)
+            assert(result == Failure::Rails && boot.detail == -15 && boot.step == Step::Bandwidth &&
+                   writes && !doorbells && !boot.bank[0].program.writes && !boot.bank[1].program.writes);
+        if (i == 13)
             assert(result == Failure::Rails && boot.detail == -15 && !writes);
         if (i == 7)
             assert(result == Failure::Hfi && doorbells == 2 && boot.start.protocol.firmware_error == 37);
@@ -281,7 +296,7 @@ int main(int argc, char **argv) {
             assert(result == Failure::Rails && !writes);
         if (i == 3)
             assert(result == Failure::Clock && !writes);
-        if (i == 4)
+        if (i == 4 || i >= 14)
             assert(result == Failure::Smmu && !boot.bank[0].program.writes && !boot.bank[1].program.writes);
         if (i == 5)
             assert(result == Failure::Hfi && boot.start.load.phase == 2 && !doorbells);
@@ -295,7 +310,8 @@ int main(int argc, char **argv) {
         unsigned last = writes;
         assert(start(boot, provider) == Failure::State && last == writes);
     }
-    puts("PASS MC0/SH0/ACV/MX under-grant stopped before first clock write");
+    puts("PASS both context banks checked before writes, including busy/faulted/missing CB1");
+    puts("PASS MC0/SH0/ACV/MX insufficient votes stopped before SMMU, MX checked before clocks");
     puts("PASS test peer only: 4 HFI startup messages + initial vote + GX handshake; firmware rejection "
          "and stale ACK stopped");
     puts("PASS isolated failures: invalid lease, denied power, clock read, conflicting SID, RSCC timeout, "

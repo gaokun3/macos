@@ -23,7 +23,7 @@ Failure startCp(Device &d, Cp &cp, const CpPlatform &p) {
         return Failure::State;
     if (!d.owner.healthy || !io.read32 || !io.write32 || !io.barrier || !io.fence_status ||
         !cache.publish || !cache.acquire || !p.clock.now_us || !p.clock.idle ||
-        !p.prepareGx || !p.authenticateZap)
+        !p.confirmIdle || !p.authenticateZap)
         return Failure::NoOwner;
     auto unhealthy = [&]() { return d.owner.healthy(d.owner.cookie) != 0; };
     auto stop = [&](int reason) {
@@ -45,7 +45,8 @@ Failure startCp(Device &d, Cp &cp, const CpPlatform &p) {
         if (code[i] != d.in.sqe.data[4 + i]) return stop(-21);
     if (cache.publish(cache.cookie, sqe, 0xb000) || io.barrier(io.cookie) || unhealthy())
         return stop(-22);
-    if (int rc = p.prepareGx(d.owner.cookie, d)) return stop(rc);
+    if (int rc = p.confirmIdle(d.owner.cookie, d)) return stop(rc);
+    if (int rc = configureGx(d, io)) return stop(rc);
     d.step = Step::CpRing;
     uint32_t lo = 0, hi = 0;
     if (unhealthy() || io.write32(io.cookie, sqeBase, uint32_t(sqeVa)) ||

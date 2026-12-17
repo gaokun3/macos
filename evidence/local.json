@@ -1,5 +1,5 @@
 {
-  "time": "2026-12-17T15:40:51+08:00",
+  "time": "2026-12-17T16:05:53+08:00",
   "scope": "Local Mac only. IOKit and completion are simulated. No A690 pixels or macOS boot verified.",
   "mesa": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
   "platform_profile": "c7d4bc5b879919657d3c8c6055ea7930cfa753bad855a50db32be74ff32f2c54",
@@ -39,15 +39,18 @@
     "host": [
       "device: Turnip Adreno (TM) 690 (vendor 0x5143 device 0x6090000)",
       "device destroyed, kernel objects live: 0",
-      "PASS host-only CP init, two fences, 8 failures, no replay",
+      "PASS host-only CP init, GX and two fences, 12 failures, no replay",
       "PASS A690 1024 framed IBs, wrap, 64-bit fences, dropped doorbell stopped without replay"
     ],
     "full-host": [
       "PASS host AIR -> metal2vulkan -> Turnip Darwin -> A690 queue: 0 -> 1 -> 2. Simulated fences only. No pixel claim."
     ],
     "platform": [
+      "PASS DRV2 simulated v2.7 and v3, existing votes preserved, partial/stale/missing ACK rejected",
+      "PASS host-only PAS13 ordering, 4 KiB staging, 16 KiB metadata isolation, 6 rejection paths",
       "PASS Huawei GMU/SQE/ZAP pinned, MDT span 4096, 6708 metadata bytes, 21/4111 leaves, 12 SIDs, 9/3 HFI levels",
-      "PASS MC0/SH0/ACV/MX under-grant stopped before first clock write",
+      "PASS both context banks checked before writes, including busy/faulted/missing CB1",
+      "PASS MC0/SH0/ACV/MX insufficient votes stopped before SMMU, MX checked before clocks",
       "PASS test peer only: 4 HFI startup messages + initial vote + GX handshake; firmware rejection and stale ACK stopped",
       "PASS isolated failures: invalid lease, denied power, clock read, conflicting SID, RSCC timeout, missing HFI ACK, no replay",
       "PASS arm64e A690 platform library. No live mappings or firmware execution."
@@ -69,8 +72,8 @@
     }
   },
   "artifacts": {
-    "libGaokunA690Ring.a": "0467266bf4ba4245c9079ea4f9793a9a1af519efcf21c162904488aedc60222c",
-    "libGaokunA690Platform.a": "4dcf151be36b8df5db5d54c0a281ee17932b537279aaa0c66bb010b2fd4824f9",
+    "libGaokunA690Ring.a": "0e6903d008d5636d60f075c5bd90d81c998372c3f16d223b0b340822fc0e370b",
+    "libGaokunA690Platform.a": "fa9ce98fd687106edd7e3ff769bf569742cbb85028d11bc21d5afc40d97573f6",
     "gk-turnip": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f",
     "gk-msm-scratch": "2498a0890841f41d84e7f630e1ed4079afc852586dc27c83c0ba5acba3d4e2be"
   }

@@ -8,11 +8,11 @@
 
 namespace {
 using namespace gaokun;
-enum Mode { Good, BadSqe, BadBase, LostInit, Denied, LostTrial, Stale, Corrupt, Fault };
+enum Mode { Good, BadSqe, BadBase, LostInit, Denied, LostTrial, Stale, Corrupt, Fault, BusyGx, TsbInUse, Protect, BadLayout };
 Mode mode;
 alignas(16384) uint32_t pool[commandBytes / 4];
 uint8_t fw[43292];
-uint32_t regs[0x900], kicks;
+uint32_t regs[0x10000], kicks;
 bool authenticated;
 uint64_t tick;
 
@@ -23,13 +23,32 @@ int status(void *, int clear, uint32_t *value) {
     *value = 0;
     return 0;
 }
+uint32_t gmu[0x9800];
+int readGmu(void *, Window w, size_t off, uint32_t *v) {
+    assert(w == Window::Gmu && !(off & 3) && off < sizeof gmu);
+    *v = gmu[off/4];
+    return 0;
+}
+int writeGmu(void *, Window w, size_t off, uint32_t v) {
+    assert(w == Window::Gmu && !(off & 3) && off < sizeof gmu);
+    gmu[off/4] = v;
+    return 0;
+}
 int readReg(void *, uint32_t reg, uint32_t *value) {
-    assert(reg < 0x900);
+    assert(reg < 0x10000);
     *value = regs[reg] ^ (reg == 0x831 && mode == BadBase);
+    if ((reg == 0x87f && mode == Protect) || (reg == 0x8e08 && mode == BadLayout)) *value ^= 2;
     return 0;
 }
 int writeReg(void *, uint32_t reg, uint32_t value) {
-    assert(reg < 0x900);
+    assert(reg < 0x10000);
+    assert(reg != 0xf400 && reg != 0xf803 && (reg < 0xf800 || reg > 0xf802));
+    if (reg == 0x808) {
+        assert(regs[0x87f] == 0x80011c00 && regs[0x84f] == 11);
+        assert(regs[0x8e08] == 0x816 && regs[0xb604] == 6 && regs[0xae02] == 0x26);
+        assert(regs[0x534] == 1 && regs[0xe01] == 0x600000 && regs[0xae] == 0x8aa8aa82);
+        assert(gmu[0x9309] == 0x20200 && gmu[0x80] == 1 && regs[0x38] == 0x03d0e242);
+    }
     regs[reg] = value;
     if (reg != 0x807 || !value) return 0;
     uint32_t pos = regs[0x806];
@@ -80,13 +99,16 @@ uint64_t clockUs(void *) { return tick += 100000; }
 } // namespace
 
 void cpTests() {
-    for (auto variant : {Good, BadSqe, BadBase, LostInit, Denied, LostTrial, Stale, Corrupt, Fault}) {
+    for (auto variant : {Good, BadSqe, BadBase, LostInit, Denied, LostTrial, Stale, Corrupt, Fault, BusyGx, TsbInUse, Protect, BadLayout}) {
         mode = variant;
         kicks = 0;
         tick = 0;
         authenticated = false;
         memset(regs, 0, sizeof regs);
+        memset(gmu, 0, sizeof gmu);
         memset(pool, 0, sizeof pool);
+        if (mode == BusyGx) regs[0x806] = 1;
+        if (mode == TsbInUse) regs[0xf802] = 1;
         if (mode == BadSqe) pool[(sqeVa - ringVa) / 4] = 1;
         Cp cp;
         Device d{};
@@ -96,19 +118,25 @@ void cpTests() {
         d.step = Step::GxReady;
         d.gx.gx_on = d.retain = d.claimed = 1;
         d.owner.healthy = health;
+        d.owner.read32 = readGmu;
+        d.owner.write32 = writeGmu;
         d.in.sqe = {fw, sizeof fw};
         d.in.command = {pool, 0x10000000, sizeof pool};
         CpPlatform missing = p;
         missing.authenticateZap = nullptr;
         assert(startCp(d, cp, missing) == Failure::NoOwner && !kicks && !regs[0x830]);
         auto result = startCp(d, cp, p);
-        unsigned expected = mode == BadSqe || mode == BadBase ? 0 :
+        unsigned expected = mode == BadSqe || mode == BadBase || mode >= BusyGx ? 0 :
                             mode == LostInit || mode == Denied ? 1 : 2;
         assert(kicks == expected && d.cpSubmissions == expected && d.retain);
         if (mode == Good) {
             assert(result == Failure::None && d.step == Step::CpVerified && d.cpCompleted == 2);
         } else {
             assert(result == Failure::Runtime && d.poisoned && d.step != Step::CpVerified);
+            if (mode >= BusyGx) assert(!regs[0x830] && !regs[0x808]);
+            if (mode == BusyGx || mode == TsbInUse) assert(!regs[0x8e08] && d.detail == -61);
+            if (mode == Protect) assert(d.detail == -75);
+            if (mode == BadLayout) assert(d.detail == -76);
             if (mode == Stale) assert(cp.check.dst_errors == 64);
             if (mode == Corrupt) assert(cp.check.guard_errors == 1);
             if (mode == LostTrial) assert(d.cpCompleted == 1);
@@ -116,5 +144,5 @@ void cpTests() {
         }
         assert(startCp(d, cp, p) == Failure::State && kicks == expected);
     }
-    puts("PASS host-only CP init, two fences, 8 failures, no replay");
+    puts("PASS host-only CP init, GX and two fences, 12 failures, no replay");
 }

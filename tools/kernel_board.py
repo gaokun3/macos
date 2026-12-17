@@ -90,6 +90,8 @@ def entry(tree):
             gen / "A690Gmu.c",
             a690.GPU / "GaokunPlan.cpp",
             a690.GPU / "GaokunStart.cpp",
+            a690.GPU / "GaokunRsc.cpp",
+            a690.GPU / "GaokunZap.cpp",
             a690.GPU / "GaokunKit.cpp",
         ]
         inc = ["-I" + str(p) for p in (gen, ring, pm4, a690.GPU, a690.KIT, a690.MMU, a690.QCOM)]
@@ -103,6 +105,8 @@ def entry(tree):
                     ring / "NativeAdrenoPreempt.cpp",
                     ring / "NativeAdrenoCpInit.cpp",
                     a690.GPU / "GaokunCp.cpp",
+                    a690.GPU / "GaokunGx.cpp",
+                    a690.GPU / "GaokunLaunch.cpp",
                 ],
             ),
         ]:
