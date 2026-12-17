@@ -3,7 +3,7 @@ HOST ?= 192.168.26.128
 
 # No SSH, installation or reboot in the default build.
 .NOTPARALLEL:
-.PHONY: native package metadata preflight update restore-desktop restore-d334 restore-d34 verify logs
+.PHONY: native package metadata preflight update restore-desktop restore-d334 restore-d34 restore-d341 verify logs
 native:
 	$(PYTHON) -B tools/device.py
 	$(PYTHON) -B tools/device_package.py
@@ -19,6 +19,9 @@ preflight:
 
 update:
 	$(PYTHON) -B tools/device_install.py "$(HOST)" update
+
+restore-d341:
+	$(PYTHON) -B tools/device_install.py "$(HOST)" update --restore-d341
 
 restore-d34:
 	$(PYTHON) -B tools/device_install.py "$(HOST)" update --restore-d34

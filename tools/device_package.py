@@ -24,7 +24,7 @@ TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
 
 
-def menu(release="D34.1", *, single=False):
+def menu(release="D34.2", *, single=False):
     require(
         release
         in {
@@ -39,6 +39,7 @@ def menu(release="D34.1", *, single=False):
             "D33.4",
             "D34",
             "D34.1",
+            "D34.2",
         },
         "unknown release",
     )
@@ -80,7 +81,7 @@ def menu(release="D34.1", *, single=False):
             if a.partition("=")[0] not in ("gaokun-cpu-metal", "cpu-metal-jit")
         ]
         args.append("gpu-addon=1")
-        if release == "D34.1":
+        if release in ("D34.1", "D34.2"):
             require("vsync-fixed=1" in args, "unrecognized display timing")
             args[args.index("vsync=120")] = "vsync=60"
             args.extend(["fb-half=2", "gaokun-present-fence=1"])
@@ -223,6 +224,7 @@ def abi(folder):
             b"Gaokun3 D33.4 macOS 27.3 26C5035r",
             b"Gaokun3 D34 macOS 27.3 26C5035r",
             b"Gaokun3 D34.1 macOS 27.3 26C5035r",
+            b"Gaokun3 D34.2 macOS 27.3 26C5035r",
         )
     ):
         for symbol in (
@@ -251,6 +253,7 @@ def abi(folder):
             or b"Gaokun3 D33.4 macOS" in contents
             or b"Gaokun3 D34 macOS" in contents
             or b"Gaokun3 D34.1 macOS" in contents
+            or b"Gaokun3 D34.2 macOS" in contents
         ):
             require(
                 touch
@@ -259,7 +262,9 @@ def abi(folder):
                 "missing input or EPSS",
             )
             release = (
-                "D34.1"
+                "D34.2"
+                if b"Gaokun3 D34.2 macOS" in contents
+                else "D34.1"
                 if b"Gaokun3 D34.1 macOS" in contents
                 else "D34"
                 if b"Gaokun3 D34 macOS" in contents
@@ -285,7 +290,13 @@ def abi(folder):
             "unrecognized journal version",
         )
         release = "D31"
-    if release == "D34.1":
+    if release == "D34.2":
+        require(
+            b"ASID readback CB0=%u CB1=%u" in contents
+            and b"ASID mismatch lease=" in contents,
+            "missing board ASID checks",
+        )
+    if release in ("D34.1", "D34.2"):
         for symbol in (
             "_gaokun_await_flush",
             "_gaokun_flush_epoch",

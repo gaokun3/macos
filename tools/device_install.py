@@ -260,10 +260,20 @@ def main():
         action="store_true",
         help="Restore the verified D34 hardware desktop from boot 3378",
     )
+    restore.add_argument(
+        "--restore-d341",
+        action="store_true",
+        help="Restore the D34.1 package from boot 3512",
+    )
     args = parser.parse_args()
     ip = args.ip
     require(
-        not (args.restore_desktop or args.restore_d334 or args.restore_d34)
+        not (
+            args.restore_desktop
+            or args.restore_d334
+            or args.restore_d34
+            or args.restore_d341
+        )
         or args.mode == "update",
         "restoration requires update mode",
     )
@@ -308,6 +318,10 @@ def main():
     if args.mode == "update":
         slot = ALT if slot == D31 else D31
         ref = None
+        if args.restore_d341:
+            ref = json.loads((R / "evidence/d34.1.json").read_text())[
+                "installed_readback"
+            ][ALT]
         if args.restore_d34:
             ref = json.loads((R / "evidence/d34.json").read_text())[
                 "installed_readback"

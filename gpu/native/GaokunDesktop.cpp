@@ -59,7 +59,16 @@ Desktop *desktop;
 Desktop *published;
 }
 int programDesktopBank(Device &d) {
-    if(desktop || d.bank[0].ctx.asid!=1 || d.bank[1].ctx.asid!=2)return -201;
+    // CB numbers are fixed. ASIDs are selected after reading all ten TTBRs
+    // on this boot. Never reuse an ID that resolve() deliberately skipped.
+    if(desktop)return -219;
+    const auto &lease=d.lease;
+    if(!validLease(lease.slots,lease.asids) ||
+       d.bank[0].ctx.asid!=lease.asids[0] || d.bank[1].ctx.asid!=lease.asids[1]) {
+        gaokun_gpu_log("ASID mismatch lease=%u,%u context=%u,%u",
+            lease.asids[0],lease.asids[1],d.bank[0].ctx.asid,d.bank[1].ctx.asid);
+        return -201;
+    }
     auto *s=new Desktop;
     if(!s)return -202;
     desktop=s; // Pin even after an incomplete hardware write.
@@ -88,6 +97,21 @@ int checkDesktopBank(Device &d) {
 }
 int attachDesktopBank(Device &d,const ArmSmmu4KRange *fixed,size_t count) {
     if(checkDesktopBank(d))return -206;
+    // Both banks are programmed but the streams have not been connected.
+    // Compare hardware readback with the lease, not with a previous boot.
+    unsigned live[2]{};
+    for(unsigned n=0;n<2;++n) {
+        const auto &bank=d.bank[n];
+        const auto &result=bank.program;
+        live[n]=unsigned(result.readback.ttbr0>>48);
+        if(!result.readback_valid || !result.enabled || live[n]!=d.lease.asids[n] ||
+           bank.ctx.asid!=live[n]) {
+            gaokun_gpu_log("ASID readback mismatch CB%u lease=%u context=%u hw=%u valid=%u enabled=%u",
+                n,d.lease.asids[n],bank.ctx.asid,live[n],result.readback_valid,result.enabled);
+            return -220;
+        }
+    }
+    gaokun_gpu_log("ASID readback CB0=%u CB1=%u",live[0],live[1]);
     auto &b=d.bank[0];
     auto &s=*desktop;
     if(s.smmu.attach(b.routes,b.count))return -207;

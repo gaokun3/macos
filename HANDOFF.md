@@ -2,9 +2,9 @@
 
 2026-12-17 · 华为 MateBook E Go（SC8280XP / Adreno 690）· 系统版本固定为 `26C5035r`。
 
-**[D34.1](evidence/d34.1.json) 已在实机进入桌面，机主反馈泛白和窗口闪烁都有改善。** 这次同时改了色值转换、显示节拍和同步方式，尚未回读启动日志，无法单独归因。
+**[D34.2](evidence/d34.2.json) 已更新到 p5，保留 Linux 运行，尚未启动验证。** [D34.1](evidence/d34.1.json) 两次实测均有完整日志。#3512 的 ASID 为 1、2，进入桌面并有 3,426 次中断唤醒。#3685 分配到 2、3，内核返回 `step=7 detail=-201`，没有发布 GPU，WindowServer 三次异常退出。D34.2 修复了这个固定编号检查。
 
-**接手原机先取日志，暂时不用重编或更新。** 平板回到 Ubuntu p12，在 Mac 上运行 `make logs HOST=平板的IPv4地址`。打开 `.local/journal/<启动号>-<摘要前缀>/summary.json`，只接受 `boot > 3378` 且 `start` 为 `Gaokun3 D34.1 macOS 27.3 26C5035r` 的样本。新克隆没有 `journal-before` 时，脚本从 #2280 之后选取，可能仍显示上次的 D34。
+**下次只核对 D34.2 的新记录。** 回到 Ubuntu p12 后运行 `make logs HOST=平板的IPv4地址`，在 `.local/journal/<启动号>-<摘要前缀>/summary.json` 核对 `boot > 3685` 和 `Gaokun3 D34.2 macOS 27.3 26C5035r`。比较 `gpu_asids` 和 `gpu_asid_readback`，再查桌面提交。若恰好分到 1、2，只能确认原路径正常。早于存储初始化的秒重启还没有足够证据。
 
 **对照基准是 [D34 启动 #3378](evidence/d34.json)。** WindowServer 向 A690 提交 1,690 次任务，连同两次内核自检，1,692 次全部完成。桌面进程号连续约 152 秒没变，GOP 拷屏 1,014 次，零拒绝、零 panic。另一次早期重启没留下日志头，原因未明。
 
@@ -75,8 +75,8 @@ PY
 
 1. **核对设备。** Ubuntu 根卷为 p12，p5 是未挂载的 FAT32 `MAC27EFI`，日志文件连续预分配 4 MiB，p6–p8 只读，p9 为可写 Data。[SSH 脚本](tools/probe.py) 固定了非 root 账号，需密钥登录并核验主机指纹。部署还需远端 Python 3.11+ 和 tmpfs 格式的 `/tmp`。工具要求已有单项菜单和安装清单，不支持从 D30 或空盘首次安装。换板须重新适配 GPT、卷 UUID、日志簇链、固件和设备树。
 2. **先读后写。** 设 `export HOST=平板的IPv4地址`，先 `make logs`，再 `make preflight` 核对 p5。若清单不符，停在只读步骤。只有换包时才运行 `make update`，完成后用 `make verify` 核对已装包。工具验证载荷后切换菜单，回读成功后清理旧载荷，不设置 BootNext、不重启。文件名里的 d31、d32 是轮换槽，版本看菜单、哈希和日志头。
-3. **手动冷启动。** 关机再开机，选 D34.1。记录是否一次进 Finder 和 Dock，观察灰色窗口、边框和壁纸，轻点图标，连续拖窗约 15 秒。共享电源和带宽请求偏高，GPU 温控与撤票未完成，只做短测。遇明显发热、黑屏卡住或重启就回 Ubuntu。
-4. **回 p12 再取日志。** 运行 `make logs`。可用 `python3 -B tools/journal.py .local/journal/摘要.bin --d31 --after 3378` 排除 D34 及更早的样本，多次启动时追加 `--boot 启动号`。复测时把 3378 换成测试前的最新编号。若无新日志，记录最后可见画面，早于 NVMe 就绪的故障可能没有日志。原始文件留在本地。
+3. **手动冷启动。** 关机再开机，选 D34.2。记录是否一次进 Finder 和 Dock，观察灰色窗口、边框和壁纸，轻点图标，连续拖窗约 15 秒。共享电源和带宽请求偏高，GPU 温控与撤票未完成，只做短测。遇明显发热、黑屏卡住或重启就回 Ubuntu。
+4. **回 p12 再取日志。** 运行 `make logs`。可用 `python3 -B tools/journal.py .local/journal/摘要.bin --d31 --after 3685` 排除 D34.1 及更早的样本，多次启动时追加 `--boot 启动号`。复测时把 3685 换成测试前的最新编号。若无新日志，记录最后可见画面，早于 NVMe 就绪的故障可能没有日志。原始文件留在本地。
 
 | 看哪里 | 如何判断下一步 |
 | --- | --- |
@@ -85,11 +85,11 @@ PY
 | `desktop_gpu.verified` | Finder 和 Dock 已出现，同一 WindowServer 的 `images=6`、`mark=6803`（原始日志为十六进制，JSON 中为 26627）。自检后提交、完成和 GOP 拷贝须连续两个区间增长，无故障。CB0/CB1 的 `0x400` 是格式位，按 `FSR & 0xc00001fe` 判错。 |
 | `presentation`、`performance.json` | #3378 在有输入的区间内共 62.112 秒拷贝 946 帧，约 15.23 次/秒。平均每帧缓存刷新 5.03 ms、旋转 8.43 ms。按同样动作比较，60 Hz 软件节拍无法保证面板帧率。 |
 
-**回退时让平板停在 p12，在 Mac 上任选一个目标。** `make restore-d34` 回到已验证的硬件桌面，`make restore-d334` 保留离屏自检和 CPU 桌面，`make restore-desktop` 回到不启动 A690 的 D31.1。后两者依赖 p9 原有的 GaokunCpuMetal26。回退只换 p5 启动项，无法还原 p9。执行后再 `make verify`。
+**回退时让平板停在 p12，在 Mac 上任选一个目标。** `make restore-d341` 恢复 D34.1（仍有 ASID 限制），`make restore-d34` 回到已验证的硬件桌面，`make restore-d334` 保留离屏自检和 CPU 桌面，`make restore-desktop` 回到不启动 A690 的 D31.1。后两者依赖 p9 原有的 GaokunCpuMetal26。回退只换 p5 启动项，无法还原 p9。执行后再 `make verify`。
 
 ## 接下来按什么顺序做
 
-1. **先查闪烁和泛白。** 对比 D34.1 的 `gate_ready`、`gate_checked`、`gate_waited` 和 `half_frames`。没有半浮点帧时，`fb-half=2` 无法解释色差。确认等待生效后若仍闪，单独排查单缓冲扫描撕裂和局部纹理更新。后续每次只改一个变量。
+1. **先验证冷启动。** 关注动态 ASID 与两个上下文读回是否一致，以及是否再出现 WindowServer 反复退出。若开机几秒内复位且无新日志头，单独定位 NVMe 就绪前的阶段。不要把没有证据的复位归因于 ASID。
 2. **再查等待和旋转。** 对比 `polls_per_request`、`wakeups`、`deadline_wakes`。IRQ 只负责唤醒，完成以命令环时间戳为准。要把旋转移到 GPU，先离屏验证 `(x,y) → (1599-y,x)`、四角、行跨度和写完成信号。现有 `fb-gpu=1` 只支持同尺寸路径。
 3. **键盘盖单独推进。** [内部 USB 原型](board/gaokun3/native/GaokunCover.cpp) 尚未接入启动。完整构建后用 `python3 -B tools/cover_abi.py` 检查 427 个槽和 180 个导入，再确认内部 xHCI 的固件交接、DMA 与中断归属。键盘和触摸板还没有实机验收。
 

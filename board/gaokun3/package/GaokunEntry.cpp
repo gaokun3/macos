@@ -201,6 +201,8 @@ gaokun::Failure gaokun::attachResident(Platform &p) {
                     io.read32(io.cookie,cb+0x68,&syn0) ||
                     io.read32(io.cookie,cb+0x6c,&syn1) ||
                     io.read32(io.cookie,0x1400+4*bank,&sid) || io.barrier(io.cookie)) continue;
+                // FAR and syndrome registers are not fault evidence when FSR is clear.
+                if(!gfsr && !(fsr&0xc00001feu))continue;
                 gaokun_gpu_log("fault CB%u gfsr=%x fsr=%x far=%llx syn=%x/%x sid=%x write=%u priv=%u insn=%u",
                     bank,gfsr,fsr,(unsigned long long)far,syn0,syn1,sid,
                     (syn0>>4)&1u,(syn0>>5)&1u,(syn0>>6)&1u);

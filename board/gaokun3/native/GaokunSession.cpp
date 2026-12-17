@@ -96,7 +96,7 @@ void run(void *,wait_result_t) {
         proc_iterate(1,visit,&now,nullptr,nullptr);
         char rows[19][96]={};
         auto *p=now.pid;
-        snprintf(rows[0],96,"D34.1 root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
+        snprintf(rows[0],96,"D34.2 root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
             native_owner_root_accepted,gk_storage_verified,native_owner_cache_stage,native_owner_cache_status,
             native_owner_data_stage,native_owner_data_status,native_owner_app_cryptex_stage,native_owner_app_cryptex_status);
         snprintf(rows[1],96,"WS %d login %d Finder %d Dock %d SecurityAgent %d Setup %d",p[0],p[1],p[2],p[3],p[4],p[5]);

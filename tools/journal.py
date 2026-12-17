@@ -275,6 +275,7 @@ def decode(path, after=0, d31=False, selected=None):
                             b"Gaokun3 D33.4 ",
                             b"Gaokun3 D34 ",
                             b"Gaokun3 D34.1 ",
+                            b"Gaokun3 D34.2 ",
                         )
                     )
                 )
@@ -293,6 +294,7 @@ def decode(path, after=0, d31=False, selected=None):
                             b"D33.4 root=",
                             b"D34 root=",
                             b"D34.1 root=",
+                            b"D34.2 root=",
                         )
                     )
                 )
@@ -415,17 +417,48 @@ def decode(path, after=0, d31=False, selected=None):
                 and trial > init > 0
                 and not (src or dst or guard)
             )
+
+    # Keep the resolved lease and TTBR readback separate: the latter only
+    # exists after both banks are programmed, starting in D34.2.
+    def asid_pair(pattern):
+        matches = {
+            tuple(map(int, m.groups()))
+            for line in events
+            if (m := re.fullmatch(pattern, line))
+        }
+        return list(matches.pop()) if len(matches) == 1 else None
+
+    asids = asid_pair(
+        r"GK3GPU MMU slots=.+ CB=0,1 asid=(\d+),(\d+) PA=36 CR0=[a-fA-F0-9]+"
+    )
+    live = asid_pair(r"GK3GPU ASID readback CB0=(\d+) CB1=(\d+)")
+    needs_readback = rows[0][4].startswith(b"Gaokun3 D34.2 ")
+    matched = bool(
+        asids
+        and live == asids
+        and asids[0] != asids[1]
+        and all(0 < n < 256 for n in asids)
+    )
     perf = performance(hud)
     samples = perf["samples"]
     summary = {
         "last_performance_sample": samples[-1] if samples else None,
         "touch_intervals": [v for v in perf["intervals"] if v["reports"]],
         "a690_events": events,
+        "gpu_asids": asids,
+        "gpu_asid_readback": live,
+        "windowserver_abort_pids": [
+            int(pid)
+            for pid in re.findall(
+                rb"exit: pid (\d+) WindowServer status 0x6\b", console
+            )
+        ],
         "a690_submitted": submitted,
         "a690_completed": completed,
         "a690_trust": trust,
         "a690_verified": bool(
             trust
+            and (not needs_readback or matched)
             and "GK3GPU GMU HFI ack=c6 GX=1" in events
             and "GK3GPU provider result=0" in events
             and not any(e.startswith("GK3GPU fault CB") for e in events)
@@ -446,6 +479,7 @@ def decode(path, after=0, d31=False, selected=None):
                     b"Gaokun3 D33.4 ",
                     b"Gaokun3 D34 ",
                     b"Gaokun3 D34.1 ",
+                    b"Gaokun3 D34.2 ",
                 )
             )
         ),
@@ -496,7 +530,9 @@ def decode(path, after=0, d31=False, selected=None):
         "first_finder_ms": first(r"Finder [1-9]"),
         "last_hud": hud[-1][1] if hud else None,
     }
-    if (summary["start"] or "").startswith(("Gaokun3 D34 ", "Gaokun3 D34.1 ")):
+    if (summary["start"] or "").startswith(
+        ("Gaokun3 D34 ", "Gaokun3 D34.1 ", "Gaokun3 D34.2 ")
+    ):
         summary["desktop_gpu"] = desktop_evidence(samples, events, summary)
         summary["presentation"] = presentation_summary(summary, perf)
     return summary, console, hud, critical
@@ -565,6 +601,10 @@ def main():
     for event in summary["a690_events"]:
         print(event)
     if summary["a690_events"]:
+        print(
+            "ASID lease", summary["gpu_asids"], "hardware", summary["gpu_asid_readback"]
+        )
+        print("WindowServer abort PIDs", summary["windowserver_abort_pids"])
         print("A690 PM4", summary["a690_verified"], summary["a690_trust"])
     if "desktop_gpu" in summary:
         gpu = summary["desktop_gpu"]

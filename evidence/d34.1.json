@@ -39,6 +39,175 @@
     "colour": "improved",
     "window_flicker": "improved"
   },
-  "journal_readback": "deferred",
-  "irq_wakeup_observed": null
+  "journal_readback": "complete",
+  "irq_wakeup_observed": true,
+  "observations": [
+    {
+      "boot": 3512,
+      "sha256": "ad431855c6a1170e5f56a7138a6e24a9fb1bc7cb67a7bfd687e9d029adc1b558",
+      "first_seq": 3512,
+      "last_seq": 3684,
+      "records": 173,
+      "last_ms": 259747,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "panics": 0,
+      "resets": 0,
+      "first_finder_ms": 40414,
+      "same_desktop_pids_observed_ms": 219333,
+      "windowserver_abort_pids": [],
+      "gpu_asids": [
+        1,
+        2
+      ],
+      "a690_verified": true,
+      "last_swap_accepted": 2996,
+      "last_swap_rejected": 0,
+      "presentation": {
+        "active_intervals": 64,
+        "active_ms": 137256,
+        "active_copies": 2063,
+        "active_copies_per_second": 15.03,
+        "mean_flush_us": 4939.8,
+        "mean_rotate_us": 8178.6,
+        "half_frames": 2996,
+        "gate_ready": true,
+        "gate_checked": 2996,
+        "gate_waited": 2892,
+        "gate_peak_us": 115781,
+        "gate_slow": 0,
+        "irq332_flush": 4459,
+        "wait_requests": 21329,
+        "polls": 54616,
+        "polls_incomplete_or_error": 45821,
+        "polls_per_request": 2.56,
+        "wakeups": 3426,
+        "deadline_wakes": 29858,
+        "race_avoided": 3
+      },
+      "desktop_gpu_verified": true,
+      "gpu_last": {
+        "GPU.WS": 182,
+        "GPU.images": 6,
+        "GPU.submitted": 4459,
+        "GPU.completed": 4459,
+        "GPU.irq": 0,
+        "GPU.alloc": [
+          541,
+          0
+        ],
+        "GPU.map": [
+          597,
+          0
+        ],
+        "GPU.import": [
+          56,
+          0
+        ],
+        "GPU.submit": [
+          4457,
+          0
+        ],
+        "GPU.wait": [
+          54616,
+          45821
+        ],
+        "GPU.opens": 2,
+        "GPU.closes": 1,
+        "GPU.selectors": 39897,
+        "GPU.op": 0,
+        "GPU.rc": 3758097095,
+        "GPU.call": 0,
+        "GPU.mark": 26627,
+        "GPU.global": 0,
+        "GPU.CB0": 1024,
+        "GPU.CB1": 1024,
+        "GPU.flushIRQ": 4459,
+        "GPU.wakes": 3426,
+        "GPU.expired": 29858,
+        "GPU.races": 3,
+        "GPU.requests": 21329,
+        "GPU.waitUs": 64632915,
+        "GPU.pauses": 33287,
+        "GPU.longestUs": 53932,
+        "GPU.gate": 1,
+        "GPU.pending": 2892,
+        "GPU.checked": 2996,
+        "GPU.half": 2996,
+        "GPU.peakUs": 115781,
+        "GPU.slow": 0
+      },
+      "startup": [
+        "GK3GPU MMU slots=0,1,2 mask=c00 CB=0,1 asid=1,2 PA=36 CR0=220406",
+        "GK3GPU CB0 dynamic rc=0 tables=3 leaves=21",
+        "GK3GPU status=0 step=17 detail=0 RSC=9/0 HFI=c6 load=8 PAS=6 smc=0 svc=0 irq=0",
+        "GK3GPU submitted=2 completed=2 init=1 trial=2 seen=2 errors=0/0/0 verified=1",
+        "GK3GPU desktop publish=0",
+        "GK3GPU provider result=0"
+      ]
+    },
+    {
+      "boot": 3685,
+      "sha256": "ad431855c6a1170e5f56a7138a6e24a9fb1bc7cb67a7bfd687e9d029adc1b558",
+      "first_seq": 3685,
+      "last_seq": 3852,
+      "records": 168,
+      "last_ms": 146445,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "panics": 0,
+      "resets": 0,
+      "first_finder_ms": null,
+      "same_desktop_pids_observed_ms": 0,
+      "windowserver_abort_pids": [
+        182,
+        361,
+        398
+      ],
+      "gpu_asids": [
+        2,
+        3
+      ],
+      "a690_verified": false,
+      "last_swap_accepted": 0,
+      "last_swap_rejected": 0,
+      "presentation": {
+        "active_intervals": 0,
+        "active_ms": 0,
+        "active_copies": 0,
+        "active_copies_per_second": null,
+        "mean_flush_us": null,
+        "mean_rotate_us": null,
+        "half_frames": null,
+        "gate_ready": null,
+        "gate_checked": null,
+        "gate_waited": null,
+        "gate_peak_us": null,
+        "gate_slow": null,
+        "irq332_flush": null,
+        "wait_requests": null,
+        "polls": 0,
+        "polls_incomplete_or_error": 0,
+        "polls_per_request": null,
+        "wakeups": null,
+        "deadline_wakes": null,
+        "race_avoided": null
+      },
+      "desktop_gpu_verified": false,
+      "gpu_last": {
+        "GPU.WS": 0,
+        "GPU.images": 0,
+        "GPU.submitted": 0,
+        "GPU.completed": 0,
+        "GPU.irq": 0
+      },
+      "startup": [
+        "GK3GPU MMU slots=0,1,2 mask=c00 CB=0,1 asid=2,3 PA=36 CR0=220406",
+        "GK3GPU status=9 step=7 detail=-201 RSC=9/0 HFI=0 load=0 PAS=0 smc=0 svc=0 irq=0",
+        "GK3GPU submitted=0 completed=0 init=0 trial=0 seen=0 errors=0/0/0 verified=0",
+        "GK3GPU provider result=9"
+      ]
+    }
+  ],
+  "diagnosis": "The D34 desktop bank setup required ASIDs 1,2 even when the cold allocator selected other valid IDs. Boot 3685 chose 2,3 and failed at step 7 with -201 before GPU publication. No journal record identifies the cause of resets before NVMe startup."
 }
