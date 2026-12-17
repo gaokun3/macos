@@ -11,7 +11,7 @@ p5 单项 **macOS 27.3 - D34.1 A690 Metal / Touch** 已[写入并回读](evidenc
 1. 保存工作后手动关机再开机，选择 D34.1。第一次启动会在 p9 的 `/Library/GPUBundles` 安装 NativeAdrenoMetal 插件和发布标记。D34 系列没有 CPU Metal 兜底，若插件加载失败，可能只看到启动文字、黑屏或自动重启。
 2. 看到 Finder 和 Dock 后，检查灰色窗口、壁纸和边框是否仍泛白，轻触图标，连续拖动窗口约 15 秒。保持 2560×1600 横屏和 2 倍缩放。旋转送帧由 CPU 完成，触屏模拟绝对指针。磁吸键盘和触摸板仍待接入。
 3. **测试后回到 Ubuntu p12。** 启动使用较高的共享电源和带宽请求，温控和撤票流程尚未完成。明显发热、黑屏卡住或重启时直接回 p12，无需重跑。
-4. Mac 上运行 `make logs HOST=平板的IPv4地址`，只读提取 `GK3LOG.BIN`，默认只解析部署后的新启动。原始文件和结果存入 `.local/journal/`，日志可能含设备信息，请勿公开上传。
+4. Mac 上运行 `make logs HOST=平板的IPv4地址`，只读提取 `GK3LOG.BIN`。新克隆缺少部署记录时可能读到旧启动。这次要核对 `summary.json` 中的版本为 D34.1，启动号大于 3378。原始文件和结果存入 `.local/journal/`，请勿公开上传。
 
 [实机记录和日志判读](board/gaokun3/PORTING.md) 区分 `a690_verified` 离屏自检和 `desktop_gpu.verified` 桌面提交。桌面流畅度还要结合触摸期间的出帧间隔和实机操作体验。
 
@@ -27,6 +27,6 @@ p5 单项 **macOS 27.3 - D34.1 A690 Metal / Touch** 已[写入并回读](evidenc
 | `make restore-d334` | 从本机已校验备份恢复 D33.4 单项，沿用 CPU Metal 桌面和离屏 PM4 |
 | `make restore-desktop` | 通过 p12 把单项菜单恢复到 D31.1，不启动 A690 |
 
-部署不设置 BootNext，不重启。各版共用 p9 Data，恢复启动项不会还原系统运行时写入。保留 Mac 上的 `.build/native/` 及 `.local/backups/`，恢复工具要用到已核验的原始文件和安装清单。
+部署不设置 BootNext，不重启。各版共用 p9 Data，恢复启动项不会还原系统运行时写入。请保留 `.build/native/`、`.local/backups/` 和配套的签名插件。重编的候选包无法代替原安装清单。
 
 构建需要 [固定依赖](sources.json)、签名插件、D30 备份、三份 GPU 固件和对应的原始镜像。源码包不包含系统镜像、专有固件、设备身份或用户卷。早期虚拟机和离屏实验可查 [历史记录](https://github.com/gaokun3/macos/blob/9ff0515b257ea72022ed98b06abde32659ce91d3/README.md)。
