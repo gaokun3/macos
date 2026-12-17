@@ -79,6 +79,7 @@ def main():
             [
                 "PASS cmd-db raw",
                 "PASS SMMU walks",
+                "PASS leased SMR reorder",
                 "PASS IRQ phases",
                 "PASS DRV2 simulated",
                 "PASS host-only PAS13",

@@ -59,6 +59,17 @@ struct Inputs {
     Image gmu, sqe, zap;
     Span heap, command, pt[2]; // GMU shared, dedicated CP, CB0 and CB1
 };
+// Admission is independent of slot ordering. No register access is needed
+// to reject malformed leases before mapping any device windows.
+inline bool validLease(const unsigned (&slots)[12], const unsigned (&asids)[2]) {
+    if (!asids[0] || !asids[1] || asids[0]>255 || asids[1]>255 || asids[0]==asids[1])
+        return false;
+    for (unsigned i=0;i<12;++i) {
+        if (slots[i]>=128) return false;
+        for (unsigned j=0;j<i;++j) if (slots[j]==slots[i]) return false;
+    }
+    return true;
+}
 struct Lease {
     unsigned slots[12]; // 8 graphics streams + 4 GMU streams, assigned by the platform
     unsigned asids[2];

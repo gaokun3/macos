@@ -175,7 +175,7 @@ static int wr(void *, Window w, size_t off, uint32_t v) {
                 if (mode >= 7)
                     reply();
             } else {
-                assert(v == (1u << 30) && mode == 9 && doorbells == 5);
+                assert(v == (1u << 30) && (mode == 9 || mode == 21 || mode == 22) && doorbells == 5);
                 regs[0][0x5192] |= 1u << 31;
             }
         }
@@ -294,7 +294,7 @@ int main(int argc, char **argv) {
     assert(start(d, {}) == Failure::NoOwner && !writes && !d.retain);
     puts("PASS Huawei GMU/SQE/ZAP pinned, MDT span 4096, 6708 metadata bytes, 21/4111 leaves, 12 SIDs, 9/3 "
          "HFI levels");
-    for (unsigned i = 1; i <= 20; i++) {
+    for (unsigned i = 1; i <= 26; i++) {
         initialize();
         mode = i;
         Device boot{};
@@ -306,13 +306,29 @@ int main(int argc, char **argv) {
         if (i == 14) mmu[0x11000 / 4] = 1;
         if (i == 15) mmu[0x11058 / 4] = 2;
         if (i == 16) mmu[9] = 0x30000001;
+        if (i==21 || i==22) {
+            const bool exids=i==22;
+            if (exids) { mmu[8] |= 1u<<8; mmu[0] |= 8; }
+            // Reverse order across banks. For the EXIDS case, leave the
+            // middle six entries disabled to exercise the mixed algorithm.
+            for (unsigned j=0;j<12;++j) {
+                if (exids && j>=3 && j<=8) continue;
+                const auto sid=boot.bank[j>=8].routes[j<8 ? j : j-8].sid;
+                mmu[0x800/4 + 11-j] = sid | (exids ? 0 : 1u<<31);
+                if (exids) mmu[0xc00/4 + 11-j] |= 1u<<10;
+            }
+        }
+        if (i==23) mmu[0x800/4+1]=mmu[0x800/4+2]=1u<<31;
+        if (i==24) mmu[0x800/4+2]=(1u<<31) | 0xc00u<<16;
+        if (i==25) mmu[0xc00/4+2]=0;
+        if (i==26) mmu[8] = (mmu[8]&~255u)|11;
         Failure result = start(boot, provider);
         printf("control=%u step=%u result=%u detail=%d writes=%u load=%u messages=%u\n", i,
                unsigned(boot.step), unsigned(result), boot.detail, writes, boot.start.load.phase,
                doorbells);
         fflush(stdout);
         assert(boot.retain && requests == 1);
-        if (i != 9)
+        if (i != 9 && i!=21 && i!=22)
             assert(boot.poisoned);
         if (i >= 10 && i <= 12)
             assert(result == Failure::Rails && boot.detail == -15 && boot.step == Step::Bandwidth &&
@@ -323,6 +339,18 @@ int main(int argc, char **argv) {
             assert(result == Failure::Hfi && doorbells == 2 && boot.start.protocol.firmware_error == 37);
         if (i == 8)
             assert(result == Failure::Graphics && doorbells == 5 && !boot.gx.gx_on);
+        if (i==21 || i==22) {
+            assert(result==Failure::None && boot.step==Step::GxReady);
+            unsigned used=0;
+            for (unsigned j=0;j<12;++j) {
+                const auto &route=boot.bank[j>=8].routes[j<8 ? j : j-8];
+                const unsigned wanted=(i==22 && j>=3 && j<=8) ? j : 11-j;
+                assert(route.slot==wanted && !(used & (1u<<wanted)));
+                assert((mmu[0x800/4+wanted]&0xffff)==route.sid);
+                used |= 1u<<wanted;
+            }
+            assert(used==0xfff);
+        }
         if (i == 9)
             assert(result == Failure::None && boot.step == Step::GxReady && boot.gx.gx_on &&
                    !boot.poisoned && doorbells == 5 && boot.start.protocol.published_commands == 4 &&
@@ -335,7 +363,7 @@ int main(int argc, char **argv) {
             assert(result == Failure::Clock && !writes);
         if (i == 17 || i == 18)
             assert(result == Failure::Ownership && boot.detail == -104 && doorbells == (i==17 ? 0u : 4u));
-        if (i == 4 || (i >= 14 && i <= 16) || i >= 19)
+        if (i == 4 || (i >= 14 && i <= 16) || (i>=19 && i<=20) || i>=23)
             assert(result == Failure::Smmu && !boot.bank[0].program.writes && !boot.bank[1].program.writes);
         if (i == 5)
             assert(result == Failure::Hfi && boot.start.load.phase == 2 && !doorbells);
@@ -349,6 +377,7 @@ int main(int argc, char **argv) {
         unsigned last = writes;
         assert(start(boot, provider) == Failure::State && last == writes);
     }
+    puts("PASS leased SMR reorder, mixed EXIDS, duplicates, masks, occupied slots and short bank");
     puts("PASS both context banks checked before writes, including busy/faulted/missing CB1");
     puts("PASS MC0/SH0/ACV/MX insufficient votes stopped before SMMU, MX checked before clocks");
     puts("PASS test peer only: 4 HFI startup messages + initial vote + GX handshake; firmware rejection "

@@ -26,7 +26,7 @@ struct BoardAuthority {
     unsigned slots[12], asids[2];
     RscLease rails;
     decltype(Zap::pas) pas;
-    // Nonblocking lifetime and cold-reset checks from the service holding
+    // Nonblocking lifetime and cold-reset checks receive the provider holding
     // the grant. Zero indicates success. Never called by a primary handler.
     int (*health)(IOService *);
     int (*quiescent)(IOService *);

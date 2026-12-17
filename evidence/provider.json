@@ -16,5 +16,98 @@
       "fired": 127,
       "wrong": 0
     }
+  },
+  "regular_kernel": {
+    "darwin": "25.5.0",
+    "xnu": "12377.121.6",
+    "build": "26C5035r",
+    "sha256": "4faa834ad48a16edc32f22a8105167c64c844f9d3f5bd30c24ee964442dceb8a",
+    "bytes": 142835712,
+    "page_bytes": 16384,
+    "closure_count": 88,
+    "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+    "missing": 0,
+    "prelink_stubs": 0,
+    "runtime_qualified": false,
+    "prelink_loadable": false,
+    "symbols": {
+      "_gaokun_platform_probe": "fffffff00c22680c",
+      "_gaokun_check_timers": "fffffff00c228d14",
+      "_gaokun_timer_fired": "fffffff00c9932ac",
+      "_A690GmuColdStart": "fffffff00c2318e8",
+      "_A690GmuPowerGx": "fffffff00c231ccc",
+      "_unixnu_kernel_stack_shift": "fffffff007dd0808",
+      "_native_legacy_display_late_probe": "fffffff00c2178a4",
+      "__ZN6gaokun7prepareERNS_6DeviceERKNS_6InputsE": "fffffff00c23263c",
+      "__ZN6gaokun8startKitERNS_6DeviceERNS_8PlatformE": "fffffff00c2375e0",
+      "__ZN16NativeAdrenoRing11submitWordsEPKjmjbbPj": "fffffff00c23a2c8"
+    },
+    "board_adt": {
+      "nodes": 19,
+      "cpu_affinity": [
+        "0x0",
+        "0x200",
+        "0x300",
+        "0x400",
+        "0x500",
+        "0x600",
+        "0x700"
+      ],
+      "owned_bytes": 12348030976,
+      "match": "all D30 properties except unique-chip-id and random-seed; not a deployment ADT"
+    },
+    "relay_vm": false,
+    "provider_vm": false,
+    "irq_vm": false,
+    "gpu_functions": {
+      "auditTables": "fffffff00c23222c",
+      "startProvider": "fffffff00c228448",
+      "attachBoard": "fffffff00c22759c",
+      "syncOwned": "fffffff00c227204",
+      "armEvents": "fffffff00c236c14",
+      "attachResident": "fffffff00c226248",
+      "startHardware": "fffffff00c23d868",
+      "startKit": "fffffff00c2375e0",
+      "voteRsc": "fffffff00c235f44",
+      "configureGx": "fffffff00c23cd44",
+      "authenticate": "fffffff00c2371cc",
+      "startCp": "fffffff00c23bbb0"
+    },
+    "preserved_kernel": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+    "scope": "Local XNU prelink only. No hardware lease, no activation, no install."
+  },
+  "regular": {
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "panic_bytes": 0,
+    "sample_seconds": 26,
+    "root_wait": true,
+    "lines": [
+      "GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0"
+    ]
+  },
+  "regular_dma": {
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "panic_bytes": 0,
+    "sample_seconds": 35,
+    "root_wait": true,
+    "lines": [
+      "GaokunA690: dma pass=1 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+      "GaokunA690: dma pass=2 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+      "GaokunA690: DMA sync allowed=11 refused=9",
+      "GaokunA690: private descriptors=1536/6656 leaves=21/4111",
+      "GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+      "GaokunA690: resident status=6 step=2 detail=0 submitted=0 completed=0 pinned=0",
+      "GaokunA690: absent owner refused=1 retained=0"
+    ]
   }
 }

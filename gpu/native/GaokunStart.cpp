@@ -78,25 +78,59 @@ struct Clocks {
 bool bind(Device &d) {
     auto &l = d.lease;
     if (!l.io.read32 || !l.io.read64 || !l.io.write32 || !l.io.write64 || !l.io.barrier ||
-        l.io.register_bytes != 0x20000 || l.asids[0] == l.asids[1] || l.cmdDb.bytes != 0x20000 ||
+        l.io.register_bytes != 0x20000 || !validLease(l.slots,l.asids) || l.cmdDb.bytes != 0x20000 ||
         !verifyCmdDb(l.cmdDb.data, l.cmdDb.bytes))
         return false;
-    for (unsigned i = 0; i < 12; i++) {
-        if (l.slots[i] >= 128)
-            return false;
-        for (unsigned j = 0; j < i; j++)
-            if (l.slots[j] == l.slots[i])
-                return false;
-    }
-    for (unsigned n = 0; n < 2; n++) {
+    for (unsigned n=0;n<2;++n) {
         Bank &b = d.bank[n];
-        if (!l.asids[n] || l.asids[n] > 255 || b.ctx.lower != &b.cfg || b.ctx.lower_tables != &b.tables)
+        if (b.ctx.lower != &b.cfg || b.ctx.lower_tables != &b.tables || b.count != (n ? 4u : 8u))
             return false;
         b.ctx.asid = l.asids[n];
-        for (unsigned k = 0; k < b.count; k++)
-            b.routes[k].slot = l.slots[(n ? 8 : 0) + k];
     }
     return true;
+}
+
+// Resolve a permutation only within the lease. Keep each live, exact FAULT
+// entry paired with its own SID, then allocate unused FAULT entries in grant
+// order. Never move a firmware route or infer ownership from an empty slot.
+// The full ArmSmmu4K scan below also checks every other slot for conflicts.
+int matchSlots(Device &d) {
+    const auto &io=d.lease.io;
+    uint32_t id=0;
+    if (health(d) || io.read32(io.cookie,0x20,&id)) return ArmSmmu4KIoError;
+    if (!(id & (1u<<27)) || id==UINT32_MAX || (id & 255)<12) return ArmSmmu4KUnsupported;
+    const bool exids=id & (1u<<8);
+    const uint32_t validSmr=exids ? 0 : 1u<<31, validS2cr=exids ? 1u<<10 : 0;
+    unsigned chosen[12]{}, unused[12]{}, assigned=0, freeCount=0;
+    auto route=[&](unsigned i) -> ArmSmmu4KStream & {
+        return d.bank[i>=8].routes[i<8 ? i : i-8];
+    };
+    for (unsigned slot : d.lease.slots) {
+        if (slot >= (id & 255)) return ArmSmmu4KBadRange;
+        uint32_t smr=0,s2cr=0;
+        if (health(d) || io.read32(io.cookie,0x800+4*slot,&smr) ||
+            io.read32(io.cookie,0xc00+4*slot,&s2cr)) return ArmSmmu4KIoError;
+        if ((s2cr & ~validS2cr)!=(2u<<16)) return ArmSmmu4KBusy;
+        if (!((smr & validSmr) || (s2cr & validS2cr))) {
+            unused[freeCount++]=slot;
+            continue;
+        }
+        unsigned i=0;
+        while (i<12 && smr!=(validSmr | route(i).sid)) ++i;
+        if (i==12) return ArmSmmu4KBusy;
+        if (assigned & (1u<<i)) return ArmSmmu4KOverlap;
+        chosen[i]=slot;
+        assigned |= 1u<<i;
+    }
+    if (io.barrier(io.cookie) || health(d)) return ArmSmmu4KIoError;
+    unsigned next=0;
+    for (unsigned i=0;i<12;++i) {
+        if (assigned & (1u<<i)) continue;
+        if (next==freeCount) return ArmSmmu4KCapacity;
+        chosen[i]=unused[next++];
+    }
+    for (unsigned i=0;i<12;++i) route(i).slot=chosen[i];
+    return 0;
 }
 int observe(Device &d) {
     for (auto &b : d.bank) {
@@ -137,6 +171,7 @@ static int idleBanks(Device &d) {
 }
 int activate(Device &d) {
     auto &io = d.lease.io;
+    if (int rc=matchSlots(d)) return rc;
     // Check all 12 faulting slots before changing either bank.
     for (unsigned n = 0; n < 2; n++) {
         auto &b = d.bank[n];

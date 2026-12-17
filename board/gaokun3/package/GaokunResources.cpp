@@ -69,11 +69,11 @@ Board *active;
 unsigned attempt;
 int health(void *cookie) {
     auto &b=*static_cast<Board *>(cookie);
-    return !b.held || b.g.health(b.g.client);
+    return !b.held || b.g.health(b.g.provider);
 }
 int quiet(void *cookie) {
     auto &b=*static_cast<Board *>(cookie);
-    return health(cookie) || b.g.quiescent(b.g.client);
+    return health(cookie) || b.g.quiescent(b.g.provider);
 }
 int reserve(void *cookie,const Inputs *in,Lease *out,RscLease *rails) {
     auto &b=*static_cast<Board *>(cookie);
@@ -124,7 +124,7 @@ bool mapBoard(Board &b) {
     auto &g=b.g;
     if (!g.provider || !g.client || !g.pas || !g.quiescent || !g.health ||
         !g.rails.known || !g.rails.exclusive || g.rails.tcs>1 ||
-        !g.provider->isOpen(g.client) || g.health(g.client) || g.quiescent(g.client) ||
+        !g.provider->isOpen(g.client) || g.health(g.provider) || g.quiescent(g.provider) ||
         !matches(g.db,commandDb) || !matches(g.zap,zapRegion)) return false;
     for (unsigned i=0;i<8;++i)
         if (!matches(g.regions[i],windows[i])) return false;
@@ -176,7 +176,8 @@ Failure attachBoard(const BoardGrant &g, bool &pinned) {
     pinned=false;
     // A missing contract cannot consume the one-shot hardware startup.
     if (!g.provider || !g.client || !g.pas || !g.health || !g.quiescent ||
-        !g.rails.exclusive || !g.rails.known || g.rails.tcs>1) return Failure::NoOwner;
+        !g.rails.exclusive || !g.rails.known || g.rails.tcs>1 ||
+        !validLease(g.slots,g.asids)) return Failure::NoOwner;
     if (__atomic_exchange_n(&attempt,1u,__ATOMIC_ACQ_REL)) return Failure::State;
     Board *b=new Board;
     if (!b) return Failure::InvalidMemory;

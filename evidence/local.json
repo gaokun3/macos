@@ -1,5 +1,5 @@
 {
-  "time": "2026-12-17T16:43:03+08:00",
+  "time": "2026-12-17T17:03:56+08:00",
   "scope": "Local Mac only. IOKit and completion are simulated. No A690 pixels or macOS boot verified.",
   "mesa": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
   "platform_profile": "c7d4bc5b879919657d3c8c6055ea7930cfa753bad855a50db32be74ff32f2c54",
@@ -54,6 +54,7 @@
       "PASS host-only PAS13 ordering, 4 KiB staging, 16 KiB metadata isolation, 6 rejection paths",
       "PASS IRQ phases, ownership conflict, attach race, fenced GX, error+completion, W1C failure and CB1 fault",
       "PASS Huawei GMU/SQE/ZAP pinned, MDT span 4096, 6708 metadata bytes, 21/4111 leaves, 12 SIDs, 9/3 HFI levels",
+      "PASS leased SMR reorder, mixed EXIDS, duplicates, masks, occupied slots and short bank",
       "PASS both context banks checked before writes, including busy/faulted/missing CB1",
       "PASS MC0/SH0/ACV/MX insufficient votes stopped before SMMU, MX checked before clocks",
       "PASS test peer only: 4 HFI startup messages + initial vote + GX handshake; firmware rejection and stale ACK stopped",
@@ -61,6 +62,7 @@
       "PASS arm64e A690 platform library. No live mappings or firmware execution."
     ],
     "scratch": [
+      "PASS 453 single-word mutations and stale RGB rejected",
       "PASS 67 PM4 packets, 453 words, one 4 KiB page, stale/corrupt/guard rejection"
     ]
   },
@@ -78,8 +80,9 @@
   },
   "artifacts": {
     "libGaokunA690Ring.a": "edb20b428f26fa43c6b4f359257c3a5abbe99a29fa5bf95c8cf4cee46150dc8a",
-    "libGaokunA690Platform.a": "af16d2cbebef9b19f49ebaf6431b1d8792d5c55334de41304309a474db02b19c",
+    "libGaokunA690Platform.a": "b46e9dbe75cc2e6ea23f1e6b21603c05fad739b348c573d22a3437ae2d6c9bfc",
     "gk-turnip": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f",
-    "gk-msm-scratch": "2498a0890841f41d84e7f630e1ed4079afc852586dc27c83c0ba5acba3d4e2be"
+    "gk-msm-scratch": "745ef30e03b8b5929c2978abaf9e46563ac9e7416664f9a4ecbf03758c8c8841",
+    "gk-msm-relay": "dbfa1ab53aec59c94116b1ce92f34201a1093fc867f0198c547488e6a62510a6"
   }
 }

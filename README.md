@@ -4,7 +4,7 @@
 
 **真实 A690 已在 Ubuntu p12 上通过 Metal AIR 计算和绘图测试。** [实测输出](evidence/p12.json) 来自平板的 Linux MSM 和 Mesa Turnip。现有 macOS 桌面仍使用 CPU 合成。D30 Screen 的启动载荷和日志已取回，原 Git 历史、完整板级源码与旧回退包尚未恢复。请勿单独替换 p9 的图形插件。
 
-**A690 命令处理器已在 p12 完成一次独立回读。** [实测记录](evidence/p12-cp.json) 同时保存了 Turnip 复测和直接向 MSM 提交 PM4 的输出。Linux 负责启动设备、地址映射和 fence。[XNU 硬件启动路径](gpu/native/GaokunLaunch.cpp) 已独立预链接。[七核 HVF 测试](evidence/gpu-bringup.json) 进入根盘等待，未激活物理 GPU。
+**两轮联测均由七核 XNU 来宾生成 PM4，平板 Linux MSM 在实际 A690 上执行，XNU 收到结果并通过校验。** [两轮证据](evidence/pm4-relay.json) 只覆盖 8×8 写入和旋转拷贝，不代表 WindowServer 已经使用硬件合成。 [实测记录](evidence/p12-cp.json) 同时保存了 Turnip 复测和直接向 MSM 提交 PM4 的输出。Linux 负责启动设备、地址映射和 fence。[XNU 硬件启动路径](gpu/native/GaokunLaunch.cpp) 已独立预链接。[七核 HVF 测试](evidence/gpu-bringup.json) 进入根盘等待，未激活物理 GPU。
 
 **本地 HVF 已显示软件合成画面。** 七核来宾的 800×600 屏幕出现了彩色背景和鼠标指针，仍未看到登录控件或 Finder 桌面。[D30 差异审计和复测说明](board/gaokun3/PORTING.md) 与 [实测记录](evidence/metal.json) 分开列出了内核服务、TimeSync、插件映射、JIT 和显示拷贝。这些步骤未在平板上复测。
 
@@ -97,7 +97,7 @@ make verified-check
 - [准备阶段](gpu/native/GaokunPlan.cpp) 校验本机 GMU、SQE、ZAP 的 SHA-256，解析签名固件布局，检查 8 KiB ZAP 保留区。哈希与布局验证不能替代安全固件认证。按照 [高昆 Linux 的 GMU 分配](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_gmu.c#L2381-L2448)，0x60000000 的占位区长 16 KiB。日志和 HFI 队列分别从 0x60004000 和 0x60008000 开始。CB1 共 4,111 个 4 KiB 映射，CB0 的启动区有 21 个，仅供指令环、读指针、暂存与 SQE，不含用户态图形缓冲。三个 SID 各按掩码 0xc00 展开成四条精确匹配。
 - [时钟与启动](gpu/native/GaokunStart.cpp) 复用 [EwokOS 的 SC8280XP 时钟代码](https://github.com/MisaZhu/ewokos.hardwares/blob/865484bf31789dd1777f31230aaf3727c95d2038/qcom/8gen3/system/libs/adreno/src/adreno_gpucc.c) 和 [Pipa 的 GMU 流程](https://github.com/xVanTuring/UniXNU-pipa/blob/cdb3d62771e31d48d832853ee0c90964346d78da/package/A650Gmu.c)。A690 使用 8 档 GPU 和 2 档 GMU，另各有一个关闭档。启动请求采用最低活动档 270/200 MHz，峰值带宽 1,804,000 kB/s。[GMU 带宽消息](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_hfi.c#L556-L585) 与 [系统互连请求](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/interconnect/qcom/bcm-voter.c#L80-L113) 分开。平台需合并其他客户端的请求并提供确认值。
 - [IOKit 适配](gpu/native/GaokunKit.cpp) 只接受由板级服务持有、地址和长度匹配的映射。板级服务还需提供持有独占资源的 IOKit 客户端、共享电源请求的基线和可用的 PAS 服务。之后才能验收真机 GMU 应答、签名 ZAP 认证、CP 初始化、独立提交和 IOSurface 送帧。当前不开放写入入口，不通过启动参数强行通电。
-- [主机验证](tests/platform.cpp) 用真实固件字节和模拟寄存器测试，覆盖 19 个拒绝或中断分支和一次模拟成功。测试应答仅存在于主机测试文件。对 D30 的离线符号比较仅说明同名符号存在，未验证链接、ABI 或硬件运行。
+- [主机验证](tests/platform.cpp) 用真实固件字节和模拟寄存器测试，覆盖 23 个拒绝或中断分支和 3 种模拟成功路径。测试应答仅存在于主机测试文件。对 D30 的离线符号比较仅说明同名符号存在，未验证链接、ABI 或硬件运行。
 
 `make platform` 使用本地私有固件重建并执行平台测试。只有源码时先执行 `python3 tools/stack.py prepare`，再运行 `python3 tools/platform_a690.py --compile-only`。仅编译不会验证固件或执行测试。上述命令都不会访问平板。
 
@@ -125,7 +125,15 @@ make verified-check
 
 [资源适配层](board/gaokun3/package/GaokunResources.cpp) 接收设备服务授予的 [BoardGrant](gpu/native/GaokunResources.h)。它检查内存描述符、限定八个 MMIO 窗口、核实电源表原始数据，并为 ZAP 创建限时的 4 KiB 映射。GMU 窗口按实际使用的前 0x26000 字节映射，避免覆盖 GPUCC。DMA 同步只允许已验证的非缓存数据和一致性页表，拒绝错误方向、地址及范围。[资源实验](evidence/board-resources.json) 在真实 XNU 分配的虚拟机内存上检查了 11 个允许和 9 个拒绝条件，未操作物理寄存器。
 
-仍缺平板端的资源提供方。它需要在设备复位且静止时交付独占窗口、SMMU 的两个上下文及 12 个流槽、DRV2 已有的共享投票和串行化的安全固件服务。Linux 的资源授予状态不能跨重启复用。当前没有让真机自动调用 `attachBoard` 的代码，D30 单项启动菜单不变。
+Linux 的资源授予状态不能跨重启复用。D30 单项启动菜单不变。
+
+### IOKit 独占打开
+
+[GaokunProvider](board/gaokun3/package/GaokunProvider.cpp) 由内核的 `startProvider` 调用。它附加专用客户端，以普通方式独占打开提供方，根据物理起点和完整长度识别八个设备窗口、cmd-db 和 ZAP。无授权时在映射前释放所有引用。[独立 HVF 实验](evidence/provider.json) 通过真实 IOService 检查了逆序资源、第二个客户端打开失败、三个错误描述符和缺失授权的退出路径。该实验没有访问物理寄存器。可用 `python3 tools/scratch.py provider-kernel` 构建，随后运行 `python3 tools/bootcheck.py --hvf --no-text --cpus 7 --seconds 25 --gpu-build <SHA256>`。
+
+授权和描述符分别核验。板级代码仍须在本次冷启动中提供真实的 `BoardAuthority`，包括独占 SMMU 槽位与 ASID、共享电源请求快照、设备静止检查和签名固件认证服务。仅成功打开 IOService 不能代替这些条件。常规内核没有在启动时主动接管平板 GPU。
+
+[槽位解析](gpu/native/GaokunStart.cpp) 在时钟就绪后读取本次授予的 12 个槽位。已有的精确 FAULT 项按实际 SID 配对，其余路由使用授权范围内的空闲 FAULT 项。掩码、重复匹配、翻译已开启或容量不足均停止。两种有效位格式和异常输入通过主机测试，未在裸机切换真实 SMMU。
 
 ### GPU 中断与页表验证
 
@@ -134,6 +142,14 @@ make verified-check
 - `python3 tools/gpu_irq.py <平板IP>` 以普通用户在离屏程序前后读取 Linux 计数器。采样涵盖整机的渲染客户端。实测 GPU INTID 332 增加 174 次，336、337、704、705、712、713 均无增加。不能由此推算桌面帧率。
 - `python3 tools/scratch.py irq-kernel` 构建专用测试内核。以 `python3 tools/bootcheck.py --hvf --no-text --cpus 7 --seconds 30 --gpu-build <SHA256> --gpu-irq` 在 QEMU 里驱动 7 个外部输入。虚拟 INTID 为 192 至 198，XNU 实际处理分发，设备状态由测试提供。[中断记录](evidence/p12-irq.json) 分开保存两组结果。常规内核不编入该测试入口。
 - 普通 `kernel` 变体使用 UniXNU 的 ArmSmmu4KAudit 和 ArmSmmu4KTableMemory 读取实际描述符，检查叶子、空槽、权限和目标地址。硬件路径在写入上下文前复核，写完两个上下文后会按观察到的 TTBR 再核对一次，完成后才连接流。HVF 验证只覆盖私有内存中的页表，真实 SMMU 回读仍待上机。
+
+### XNU 与平板 A690 的单次联测
+
+[联测内核](tests/relay_vm.cpp) 每次启动选一个 24 位颜色标记，并生成 453 个命令字。[主机](tools/gpu_relay.py) 从私有虚拟内存读取 1,812 字节。平板端用普通用户运行 [MSM 工具](gpu/msm_scratch.c)，在打开设备前逐字比较完整程序，只允许指定图案、地址和操作。MSM 负责真实设备和 fence。主机独立检查返回的 4 KiB 页，写回原始数据，通过虚拟 GIC 唤醒 XNU，再由来宾校验。普通内核和通用离屏工具不包含联测入口。
+
+- `python3 tools/scratch.py relay-kernel` 在本机构建隔离版本，保留输出目录名中的完整散列。
+- `python3 tools/bootcheck.py --hvf --no-text --cpus 7 --seconds 40 --gpu-build <SHA256> --gpu-relay <平板IP>` 会连接已登录 p12 桌面的平板，执行一次离屏任务。临时执行文件仅在 tmpfs 中。无需 sudo，不写 EFI。
+- [两轮原始结果](evidence/pm4-relay.json) 分别使用 `332571` 和 `680421`，程序和回读页的哈希均不同。两次保护区、源像素和旋转像素错误数均为 0。来宾日志的 `offline ... submitted=0` 属于原生冷启动检查。另行记录的 `relay` 数据经过 Linux MSM，包含主机拷贝和网络传输，不可作为原生显示性能指标。
 
 ### 只验证命令处理器
 

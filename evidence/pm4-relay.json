@@ -90,5 +90,16 @@
         "GaokunA690: relay tag=680421 words=453 errors=0/0/0 first=ff007c99"
       ]
     }
+  ],
+  "p12_standalone_after_relay": [
+    "PASS 453 single-word mutations and stale RGB rejected",
+    "PASS 67 PM4 packets, 453 words, one 4 KiB page, stale/corrupt/guard rejection",
+    "msm_scratch sha256 745ef30e03b8b5929c2978abaf9e46563ac9e7416664f9a4ecbf03758c8c8841",
+    "7.4.0-rc7-gaokun3-1",
+    "driver=msm chip=0xffff06090000 page=4096 faults_before=0",
+    "iova=0x10400c000 words=453 fence=1",
+    "wait=ok src_errors=0 dst_errors=0 guard_errors=0 faults_after=0",
+    "PASS A690 PM4 fill + clockwise copy + DRM fence + guarded readback",
+    "p12 boot unchanged, p5 unmounted"
   ]
 }
