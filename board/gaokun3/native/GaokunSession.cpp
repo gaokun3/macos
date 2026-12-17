@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Keep logging independent of both WindowServer and the on-screen HUD.
+#include <IOKit/IOLib.h>
+#include <kern/thread.h>
+#include <sys/proc.h>
+#include <sys/systm.h>
+#include <pexpert/pexpert.h>
+extern "C" {
+void gaokun_log_tick(char (*)[96],unsigned);
+void gaokun_session_start(void);
+void gaokun_preempt_sample(unsigned,uint64_t,uint64_t,uint64_t,uintptr_t,uintptr_t,uintptr_t,uintptr_t);
+void gaokun_preempt_summary(char *,size_t);
+void proc_iterate(unsigned, int (*)(proc_t,void *),void *, int (*)(proc_t,void *),void *);
+extern uint32_t gk_storage_verified,gk_ws_jit_seen,gk_ws_jit_denied,gk_ws_jit_ok,gk_metal_stage;
+extern uint32_t gk_clock_stage;
+extern volatile uint32_t native_legacy_swap_accepted_count,native_legacy_swap_rejected_count;
+extern volatile uint32_t native_legacy_transfer_calls;
+extern volatile int native_legacy_transfer_status;
+extern uint64_t gk_scaled_frames;
+extern uint32_t gaokun_timer_fired,gaokun_timer_wrong;
+extern int native_owner_data_stage,native_owner_data_status;
+extern int native_owner_cache_stage,native_owner_cache_status;
+extern int native_owner_app_cryptex_stage,native_owner_app_cryptex_status;
+extern int native_owner_root_accepted;
+}
+
+namespace {
+// The writer is the outermost measured transition on this CPU. Readers never
+// wait for a stopped CPU and reject torn snapshots using the sequence count.
+struct alignas(128) Window {
+    uint64_t seq, start, end, intr, a, b, c, exit;
+};
+Window samples[8];
+}
+extern "C" void gaokun_preempt_sample(unsigned cpu,uint64_t start,uint64_t end,uint64_t intr,
+                                      uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t exit) {
+    if (cpu>=8 || end<start || intr>end-start) return;
+    Window &w=samples[cpu];
+    __atomic_add_fetch(&w.seq,1ULL,__ATOMIC_ACQ_REL);
+    __atomic_store_n(&w.start,start,__ATOMIC_RELAXED);
+    __atomic_store_n(&w.end,end,__ATOMIC_RELAXED);
+    __atomic_store_n(&w.intr,intr,__ATOMIC_RELAXED);
+    __atomic_store_n(&w.a,a,__ATOMIC_RELAXED);
+    __atomic_store_n(&w.b,b,__ATOMIC_RELAXED);
+    __atomic_store_n(&w.c,c,__ATOMIC_RELAXED);
+    __atomic_store_n(&w.exit,exit,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&w.seq,1ULL,__ATOMIC_RELEASE);
+}
+extern "C" void gaokun_preempt_summary(char *buf,size_t size) {
+    if (!buf || !size) return;
+    *buf=0;
+    size_t used=0;
+    for(unsigned i=0;i<8;++i) {
+        auto &w=samples[i];
+        auto seq=__atomic_load_n(&w.seq,__ATOMIC_ACQUIRE);
+        if (!seq || (seq & 1)) continue;
+        auto start=__atomic_load_n(&w.start,__ATOMIC_RELAXED);
+        auto end=__atomic_load_n(&w.end,__ATOMIC_RELAXED);
+        auto intr=__atomic_load_n(&w.intr,__ATOMIC_RELAXED);
+        auto a=__atomic_load_n(&w.a,__ATOMIC_RELAXED);
+        auto b=__atomic_load_n(&w.b,__ATOMIC_RELAXED);
+        auto c=__atomic_load_n(&w.c,__ATOMIC_RELAXED);
+        auto ret=__atomic_load_n(&w.exit,__ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&w.seq,__ATOMIC_RELAXED)!=seq) continue;
+        int n=snprintf(buf+used,size-used,
+            "cpu%u #%llu start=%llu end=%llu irq=%llu net=%llu enter=%llx/%llx/%llx exit=%llx\n",
+            i,seq/2,start,end,intr,end-start-intr,a,b,c,ret);
+        if (n<=0 || size_t(n)>=size-used) break;
+        used+=size_t(n);
+    }
+}
+namespace {
+constexpr const char *names[]={"WindowServer","loginwindow","Finder","Dock","SecurityAgent",
+                               "Setup Assistant","opendirectoryd","audiomxd","authd","coreauthd"};
+struct Sample { int pid[10]; };
+int visit(proc_t p,void *opaque) {
+    char comm[32]={};
+    int pid=proc_pid(p);
+    proc_name(pid,comm,sizeof(comm));
+    for (unsigned i=0;i<10;++i)
+        if (!strcmp(names[i],comm)) static_cast<Sample *>(opaque)->pid[i]=pid;
+    return 0;
+}
+void run(void *,wait_result_t) {
+    thread_set_thread_name(current_thread(),"gaokun-session");
+    Sample previous{};
+    for (;;) {
+        Sample now{};
+        proc_iterate(1,visit,&now,nullptr,nullptr);
+        char rows[6][96]={};
+        auto *p=now.pid;
+        snprintf(rows[0],96,"D31 root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
+            native_owner_root_accepted,gk_storage_verified,native_owner_cache_stage,native_owner_cache_status,
+            native_owner_data_stage,native_owner_data_status,native_owner_app_cryptex_stage,native_owner_app_cryptex_status);
+        snprintf(rows[1],96,"WS %d login %d Finder %d Dock %d SecurityAgent %d Setup %d",p[0],p[1],p[2],p[3],p[4],p[5]);
+        snprintf(rows[2],96,"directory %d audiomxd %d authd %d coreauthd %d",p[6],p[7],p[8],p[9]);
+        snprintf(rows[3],96,"clock=%u renderer=%u JIT=%u/%u deny=%u",
+                 gk_clock_stage,gk_metal_stage,gk_ws_jit_ok,gk_ws_jit_seen,gk_ws_jit_denied);
+        snprintf(rows[4],96,"SMP timer=%x wrong=%x",gaokun_timer_fired,gaokun_timer_wrong);
+        snprintf(rows[5],96,"GOP accepted=%u rejected=%u transfer=%u result=%x copies=%llu",
+                 native_legacy_swap_accepted_count,native_legacy_swap_rejected_count,
+                 native_legacy_transfer_calls,native_legacy_transfer_status,
+                 __atomic_load_n(&gk_scaled_frames,__ATOMIC_RELAXED));
+        for (unsigned i=0;i<10;++i)
+            if (p[i]!=previous.pid[i]) IOLog("GK3Session: %s pid %d -> %d\n",names[i],previous.pid[i],p[i]);
+        previous=now;
+        gaokun_log_tick(rows,6);
+        IOSleep(2000);
+    }
+}
+}
+extern "C" void gaokun_session_start(void) {
+    unsigned enabled=0;
+    if (!PE_parse_boot_argn("gaokun-log",&enabled,sizeof(enabled)) || enabled!=1) return;
+    thread_t t=nullptr;
+    if (kernel_thread_start(run,nullptr,&t)==KERN_SUCCESS) thread_deallocate(t);
+}

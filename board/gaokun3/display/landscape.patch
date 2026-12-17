@@ -1,0 +1,116 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -384,6 +384,18 @@
+ static inline bool nativeHalf(uint32_t format,uint32_t planes) {return format==0x52476841 && !planes;}
+ static inline bool nativeScanoutFormat(uint32_t format,uint32_t planes) {return nativeBgra(format,planes) || nativeHalf(format,planes);}
+ // One byte per positive half bit pattern (32768); negative values and NaNs give 0, values of 1.0 and above 255.
++#include "GaokunLandscape.h"
++static bool landscapeGop(const PE_Video &video) {
++    unsigned enabled=0;
++    return video.v_width==1600 && video.v_height==2560 && !video.v_rotate &&
++        PE_parse_boot_argn("gaokun-landscape",&enabled,sizeof(enabled)) && enabled==1;
++}
++static bool displayFits(const PE_Video &video,uint32_t width,uint32_t height,uint64_t bytes) {
++    const bool rotate=landscapeGop(video);
++    return video.v_width==(rotate?height:width) && video.v_height==(rotate?width:height) &&
++        video.v_depth==32 && !video.v_rotate &&
++        native_legacy_surface_bounds(video.v_width,video.v_height,video.v_rowBytes,bytes,bytes);
++}
+ static uint8_t *halfTable() {
+     static uint8_t *table;
+     if(table)return table;
+@@ -1562,8 +1574,7 @@
+             uint32_t bw=0,bh=0;getDisplayDimensions(&bw,&bh);
+             uint64_t blankLength=(uint64_t)bw*bh*4;
+             if(PE_current_console(&blank) || blank.v_baseAddr!=bootMapping->getPhysicalAddress() ||
+-               blank.v_width!=bw || blank.v_height!=bh || blank.v_depth!=32 || blank.v_rotate ||
+-               !native_legacy_surface_bounds(bw,bh,blank.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
++               !displayFits(blank,bw,bh,bootMapping->getLength())) {
+                 native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+             }
+             if(snapshotPin.deferFallbackKickIfActive())return;
+@@ -1571,7 +1582,7 @@
+             directToBoot();
+             noteScanTaken(request,&scanBlank);
+             if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
+-                bootMapping->getLength(),blank.v_rowBytes,bw,bh,0xff000000U)) {
++                bootMapping->getLength(),blank.v_rowBytes,blank.v_width,blank.v_height,0xff000000U)) {
+                 native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;
+             }
+             __asm__ volatile("dsb sy" ::: "memory");
+@@ -1598,8 +1609,7 @@
+            native_legacy_surface_width(surface)<sw || native_legacy_surface_height(surface)<sh ||
+            !nativeScanoutFormat(native_legacy_surface_format(surface),native_legacy_surface_planes(surface)) ||
+            PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
+-           video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||
+-           !native_legacy_surface_bounds(width,height,video.v_rowBytes,bootMapping->getLength(),bootMapping->getLength())) {
++           !displayFits(video,width,height,bootMapping->getLength())) {
+             native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;
+         }
+         // The diagnostic renderer repaints the page over the scanout until it is told the system owns the display; the GPU path needs that as much
+@@ -1633,7 +1643,7 @@
+             }
+             obsSet(6,format);obsSet(7,planes);
+         }
+-        if(ratio==1 && directOn && !half && !gpuBypass && !latchRequest) {
++        if(!landscapeGop(video) && ratio==1 && directOn && !half && !gpuBypass && !latchRequest) {
+             const int slot=directSlot(surface,memory);
+             if(!gpuWrote(request,slot>=0?&directSlots[slot]:nullptr,&pendingE1)) {transferred=true;return;}
+             if(slot>=0) {
+@@ -1667,7 +1677,7 @@
+         directToBoot();
+         noteScanTaken(request,&scanBlank);
+         stat(7);note(7,-1,request);
+-        if(ratio==1 && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {
++        if(!landscapeGop(video) && ratio==1 && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {
+             // The GPU writes the scanout memory behind the CPU's back: the differential copy's picture of it is stale from now on.
+             native_legacy_swap_stage(1);countFormat(half?7:6);
+             obsPath(half?3:2);
+@@ -1689,12 +1699,22 @@
+             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
+         }
+         flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
+-        if(ratio==2) {
++        if(ratio==2 || landscapeGop(video)) {
+             auto dst=reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress());
+             auto src=reinterpret_cast<const void *>(source->getVirtualAddress());
+             uint64_t lit=0;
+             const uint64_t before=mach_absolute_time();
+-            const bool copied=half ?
++            bool copied=false;
++            if(landscapeGop(video)) {
++                const auto *lut=half?halfTable():nullptr;
++                if(!half || lut) {
++                    copied=half ?
++                        gaokunLandscape<uint64_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
++                            allocation,sourceStride,width,height,ratio,[lut](uint64_t p){return gkpanel::bgra(p,lut);}) :
++                        gaokunLandscape<uint32_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
++                            allocation,sourceStride,width,height,ratio,[](uint32_t p){return p;});
++                }
++            } else copied=half ?
+                 gkpanel::reduce<uint64_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
+                     allocation,sourceStride,width,height,halfTable(),lit) :
+                 gkpanel::reduce<uint32_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
+@@ -1704,3 +1724,3 @@
+             countFormat(half?9:8);obsPath(half?5:4);
+-            gk_scaled_frames++;gk_scaled_lit=lit;
++            __atomic_add_fetch(&gk_scaled_frames,1ULL,__ATOMIC_RELAXED);gk_scaled_lit=lit;
+             native_legacy_transfer_observed(kIOReturnSuccess,request,length);
+@@ -2109,12 +2129,14 @@
+         bool valid=mapping->getVirtualAddress() && mapping->getPhysicalAddress()==video.v_baseAddr &&
+                    mapping->getLength()==video.v_rowBytes*video.v_height;
+         if(valid) {
+-            installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);
++            const bool rotate=landscapeGop(video);
++            installBootDimensions(rotate?video.v_height:video.v_width,rotate?video.v_width:video.v_height);
+             uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+-            valid=width==video.v_width && height==video.v_height;
++            valid=displayFits(video,width,height,mapping->getLength());
++            if (valid && rotate) IOLog("GaokunGOP: native panel %ux%u\n",width,height);
+             if(valid) {
+                 OSSafeReleaseNULL(bootMapping);bootMapping=mapping;mapping=nullptr;primary=video.v_display==1;
+-                valid=native_legacy_gop_mapping_observed(this,bootMapping,width,height);
++                valid=native_legacy_gop_mapping_observed(this,bootMapping,video.v_width,video.v_height);
+ #if defined(NATIVE_LEGACY_DEFAULT_SURFACE) && NATIVE_LEGACY_DEFAULT_SURFACE
+                 // The family calls its void slot 316 after startHardware. Our backend supplies the client's default surface.
+                 if(valid)valid=installDefaultSurface(width,height);

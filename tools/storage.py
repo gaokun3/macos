@@ -2,13 +2,12 @@
 
 import json
 import os
-import re
 import shutil
 import sys
 import tempfile
 from pathlib import Path
 
-from d30 import HASH, digest, require
+from d30 import digest, require
 from stack import R, X, read, run
 
 BASE = X / "src/Gaokun3-UniXNU"
@@ -30,7 +29,14 @@ def headers(out):
 
     def source(name):
         return (
-            read("git", "-C", BASE, "show", pin + ":" + str((UP / name).relative_to(BASE))) + "\n"
+            read(
+                "git",
+                "-C",
+                BASE,
+                "show",
+                pin + ":" + str((UP / name).relative_to(BASE)),
+            )
+            + "\n"
         )
 
     h = source("GaokunNvme.h")
@@ -66,7 +72,11 @@ def headers(out):
     )
     block = cut(block, "        void *raw;", "    };")
     block = cut(block, "    // RamBlock owns", "    template <typename Bus>")
-    block = cut(block, "            if (!req->buffer)", "            __atomic_add_fetch(&requests")
+    block = cut(
+        block,
+        "            if (!req->buffer)",
+        "            __atomic_add_fetch(&requests",
+    )
     block = block.replace(", nullptr, GaokunNvme::DataOp::Read, false, false", "")
     block = block.replace("    thread_t worker = THREAD_NULL;", "").replace(
         "        worker = current_thread();", ""
@@ -87,7 +97,9 @@ def headers(out):
     gpt = source("GaokunNvmeGpt.h")
     gpt = cut(gpt, "// B720D5DB", "template <typename Bus>")
     gpt = cut(
-        gpt, "            if (r.isolated && unixnuType", "            if (r.partitions < kMaxParts)"
+        gpt,
+        "            if (r.isolated && unixnuType",
+        "            if (r.partitions < kMaxParts)",
     )
     gpt = gpt.replace("    unsigned rootSlot = 0;", "")
     gpt = cut(gpt, "    if (r.isolated)", "    if (r.arrayOk && r.protective")
@@ -106,64 +118,17 @@ def headers(out):
         require(
             not any(
                 t in text
-                for t in ("writeData(", "flushData(", "DataOp", "transferData(", "bool store(")
+                for t in (
+                    "writeData(",
+                    "flushData(",
+                    "DataOp",
+                    "transferData(",
+                    "bool store(",
+                )
             ),
             filename,
         )
         (out / filename).write_text(text)
-
-
-def bindings(tree, out, obj, provider=None):
-    ref = "EFI/UniXNU/Payloads/kernel-test.macho"
-    original = max((R / ".local/backups").glob("D30-Screen-*")) / ref
-    require(digest(original) == HASH[ref], "D30 changed")
-    candidate = D / "baseline/kernel.macho"
-    nm = LLVM / "llvm-nm"
-    prior = read(nm, "--defined-only", original)
-    current = read(nm, "--defined-only", candidate)
-    symbols = {
-        n: int(v, 16) for v, n in re.findall(r"^([a-f0-9]+) [TS] (\S+)$", current, re.MULTILINE)
-    }
-    stubs = []
-    addresses = []
-    imports = {x for x in read(nm, "-u", "-j", obj).split() if "IOBlockStorageDevice" in x}
-    if provider is not None:
-        accel = {x for x in read(nm, "-u", "-j", provider).split() if "IOAccelerator" in x}
-        require(
-            accel
-            == {
-                "__ZN13IOAccelerator10gMetaClassE",
-                "__ZN13IOAcceleratorC2EPK11OSMetaClass",
-                "__ZN13IOAcceleratorD2Ev",
-            },
-            "unexpected accelerator ABI",
-        )
-        imports.update(accel)
-    for name in sorted(imports):
-        data = name.endswith("10gMetaClassE") or name.startswith("__ZTV")
-        target = name if data else name + ".original"
-        m = re.search(r"^([a-f0-9]+) A " + re.escape(target) + "$", prior, re.MULTILINE)
-        require(m and int(m[1], 16) == symbols.get(name), "missing matching kernel ABI " + name)
-        require(not re.search(r"DeviceD[01]Ev$", name), "abstract destructor")
-        addresses.append(f".globl {target}\n.set {target}, 0x{m[1]}\n")
-        if not data:
-            stubs.append(f".globl {name}\n{name}:\n  bti c\n  b {target}\n")
-    asm = out / "StorageABI.S"
-    asm.write_text(".text\n.p2align 2\n" + "".join(stubs))
-    (out / "StorageAddresses.S").write_text("".join(addresses))
-    for name in ("StorageABI", "StorageAddresses"):
-        run(
-            "xcrun",
-            "clang",
-            "-target",
-            "arm64e-apple-ios27.0",
-            "-isysroot",
-            read("xcrun", "--sdk", "iphoneos", "--show-sdk-path"),
-            "-c",
-            out / (name + ".S"),
-            "-o",
-            out / (name + ".o"),
-        )
 
 
 def build(tree, out, kernel_cpp):
@@ -219,7 +184,9 @@ def build(tree, out, kernel_cpp):
             provider,
         )
         more.append(provider)
-    bindings(tree, out, late, provider)
+    from device_abi import bindings
+
+    bindings(out, late, provider, D / "baseline/kernel.macho")
     return [late, out / "StorageABI.o", out / "StorageAddresses.o", *more]
 
 
@@ -247,7 +214,10 @@ def experiment():
         # Keep the original patch list reproducible for the 39/39 control.
         stage = X / "gaokun3-va"
         shutil.copytree(
-            rebuild.Z, stage, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".cache")
+            rebuild.Z,
+            stage,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns(".cache"),
         )
         with (stage / "patches/xnu/series").open("a") as f:
             f.write("user-va47.patch\n")
@@ -264,7 +234,14 @@ def experiment():
                 patch = "05-macos-lockdown-mode-state-public.patch"
                 upstream = X / "src/UniXNU-pipa-macos27"
                 (stage / "patches/xnu" / patch).write_text(
-                    read("git", "-C", upstream, "show", pin + ":patches/xnu-12377/" + patch) + "\n"
+                    read(
+                        "git",
+                        "-C",
+                        upstream,
+                        "show",
+                        pin + ":patches/xnu-12377/" + patch,
+                    )
+                    + "\n"
                 )
                 f.write(patch + "\n")
         if data:
@@ -310,7 +287,9 @@ def experiment():
     if cache:
         rebuild.hvf_loader(cache=True)
         os.environ.update(
-            XNU_OWNER_CACHE_MOUNT="1", XNU_OWNER_CACHE_STARTUP="1", XNU_OWNER_UNION_SYSTEMOS="1"
+            XNU_OWNER_CACHE_MOUNT="1",
+            XNU_OWNER_CACHE_STARTUP="1",
+            XNU_OWNER_UNION_SYSTEMOS="1",
         )
     dest.mkdir(parents=True, exist_ok=True)
     if verified:
@@ -324,7 +303,9 @@ def experiment():
         os.environ["GK3_VERIFIED_VM"] = "0"
     saved = D / "baseline"
     active = rebuild.KERNEL.parent
-    require(not saved.exists(), "storage build in progress or preserved baseline exists")
+    require(
+        not saved.exists(), "storage build in progress or preserved baseline exists"
+    )
     info = rebuild.inspect_kernel()
     active.rename(saved)
     try:
@@ -336,15 +317,23 @@ def experiment():
             " _gaokun_nvme_probe" in symbols and " _gk_storage_verified" in symbols,
             "missing VM driver",
         )
-        require((" _gaokun_clock_interface_probe" in symbols) == clock, "wrong clock variant")
-        require((" _gaokun_cpu_metal_probe" in symbols) == metal, "wrong accelerator variant")
+        require(
+            (" _gaokun_clock_interface_probe" in symbols) == clock,
+            "wrong clock variant",
+        )
+        require(
+            (" _gaokun_cpu_metal_probe" in symbols) == metal,
+            "wrong accelerator variant",
+        )
         if data:
             require(
-                ("_sysctl__security_mac_lockdown_mode_state_public" in symbols) == public,
+                ("_sysctl__security_mac_lockdown_mode_state_public" in symbols)
+                == public,
                 "unexpected public interface",
             )
             require(
-                " _native_ram_block_ready" in symbols and " _native_owner_data_stage" in symbols,
+                " _native_ram_block_ready" in symbols
+                and " _native_owner_data_stage" in symbols,
                 "missing VM Data entry",
             )
         if verified:

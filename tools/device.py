@@ -1,0 +1,195 @@
+"""Build the physical D31 tree. No guest disks, test devices, installation or reboot."""
+
+import json
+import os
+import shutil
+import tempfile
+import tomllib
+from pathlib import Path
+
+import native_volumes
+import rebuild
+from d30 import R, digest, require
+from device_abi import bindings
+from stack import M, X, ensure_source, read, run
+
+BOARD = R / "board/gaokun3"
+OUT = X / "native"
+STAGE = X / "gaokun3-device"
+SOURCE = BOARD / "native"
+LLVM = Path("/opt/homebrew/opt/llvm/bin")
+
+
+def modules(tree, out, cc):
+    """Build all physical components using the current XNU compilation database."""
+    includes = [
+        f"-I{SOURCE}",
+        f"-I{OUT}",
+        f"-I{tree}/build/storage-abi/include",
+        f"-I{M}",
+        "-mgeneral-regs-only",
+        "-Wframe-larger-than=4096",
+    ]
+
+    def compile_obj(src, late=False):
+        obj = out / (src.stem + ".o")
+        cc(tree, src, obj, includes)
+        if not late:
+            return obj
+        result = out / (src.stem + ".late.o")
+        run(
+            LLVM / "llvm-objcopy",
+            "--remove-section=__DATA,__mod_init_func",
+            "--globalize-symbol=__GLOBAL__sub_I_" + src.name,
+            obj,
+            result,
+        )
+        return result
+
+    root = out / "NvmeRootBinding.cpp"
+    path = X / "src/UniXNU-sheng/package/SourceRootBinding.cpp"
+    root.write_text(
+        path.read_text().replace(
+            "native_ufs_block_authenticates", "gk_block_authenticates"
+        )
+    )
+    driver = compile_obj(SOURCE / "GaokunNvme.cpp", True)
+    metal = compile_obj(BOARD / "package/GaokunCpuMetal.cpp", True)
+    bindings(out, driver, metal)
+    return [
+        driver,
+        metal,
+        out / "StorageABI.o",
+        out / "StorageAddresses.o",
+        compile_obj(SOURCE / "GaokunPolicy.cpp"),
+        compile_obj(root),
+        *[
+            compile_obj(SOURCE / (name + ".cpp"))
+            for name in ("GaokunData", "GaokunSession", "GaokunIsaEmu")
+        ],
+    ]
+
+
+def configure():
+    require(
+        not any(k.startswith("GK3_") and v == "1" for k, v in os.environ.items()),
+        "mixed build profile",
+    )
+    pins = json.loads((R / "sources.json").read_text())
+    for name in [
+        "UniXNU/UniXNU",
+        "UniXNU/AdrenoMetal",
+        "DevEslam1/UniXNU-pipa-macos27",
+    ]:
+        ensure_source(name, pins[name])
+    shutil.copytree(
+        BOARD, STAGE, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".cache")
+    )
+    cfg = STAGE / "configs/gaokun3_macos_defconfig"
+    cfg.write_text(
+        cfg.read_text().replace(
+            "CONFIG_XNU_NATIVE_RAM_BLOCK=n", "CONFIG_XNU_NATIVE_RAM_BLOCK=y"
+        )
+    )
+    patches = STAGE / "patches/xnu"
+    public = "05-macos-lockdown-mode-state-public.patch"
+    shutil.copyfile(
+        X / "src/UniXNU-pipa-macos27/patches/xnu-12377" / public, patches / public
+    )
+    with (patches / "series").open("a") as f:
+        for name in (
+            "user-va47.patch",
+            "cpu-metal-observe.patch",
+            "renderer-vm.patch",
+            public,
+            "native-isa.patch",
+            "native-journal.patch",
+            "scanout.patch",
+        ):
+            f.write(name + "\n")
+    rebuild.Z = STAGE
+    rebuild.OS = tomllib.loads(
+        (rebuild.U / "profiles/os" / rebuild.BASE / "profile.toml").read_text()
+    )
+    root = rebuild.OS["root"]
+    os.environ.update(
+        GK3_DEVICE="1",
+        GK3_CPU_METAL="1",
+        XNU_SOURCE_STORAGE="1",
+        XNU_OWNER_ROOT_AUDIT="1",
+        XNU_OWNER_ROOT_TRUST="1",
+        XNU_OWNER_BOOT_MANIFEST="1",
+        XNU_OWNER_CACHE_MOUNT="1",
+        XNU_OWNER_CACHE_STARTUP="1",
+        XNU_OWNER_DATA_MOUNT="1",
+        XNU_OWNER_UNION_SYSTEMOS="1",
+        XNU_OWNER_ROOT_VOLUME_UUID=root["os_volume_uuid"],
+        XNU_OWNER_CACHE_VOLUME_UUID=root["systemos_volume_uuid"],
+        XNU_OWNER_APP_VOLUME_UUID=root["app_volume_uuid"],
+        XNU_OWNER_DATA_VOLUME_UUID=native_volumes.DATA_UUID,
+    )
+
+
+def build():
+    os.umask(0o077)
+    configure()
+    rebuild.configure()
+    native_volumes.build()
+    baseline = OUT / "previous"
+    active = rebuild.KERNEL.parent
+    require(not baseline.exists(), "previous build in progress")
+    ref = digest(rebuild.KERNEL) if rebuild.KERNEL.exists() else None
+    if active.exists():
+        active.rename(baseline)
+    try:
+        rebuild.kernel(prepared=True)
+        report = rebuild.inspect_kernel()
+        syms = read(LLVM / "llvm-nm", "-C", "--defined-only", rebuild.KERNEL)
+        for name in (
+            "gaokun_isa_emu_sleh",
+            "gaokun_log_putc",
+            "gaokun_log_panic",
+            "gaokun_session_start",
+            "gaokun_nvme_probe",
+            "gaokun::startProvider(",
+            "gaokun::startHardware(",
+            "gaokun::startColdProvider(",
+            "gaokun_preempt_sample",
+            "gaokun_data_provider",
+            "gk_image_hashes",
+            "gaokun_cpu_metal_probe",
+            "gaokun_clock_interface_probe",
+        ):
+            require(name in syms, "missing " + name)
+        for name in (
+            "gaokun_irq_sample",
+            "gaokun_relay_state",
+            "exerciseProvider(",
+            "gaokun_test_nvme",
+        ):
+            require(name not in syms, "guest-only component " + name)
+        dest = OUT / report["sha256"]
+        if not dest.exists():
+            active.rename(dest)
+        require(digest(dest / "kernel.macho") == report["sha256"], "bad candidate")
+        for n in ("System.vroot", "roots.json"):
+            shutil.copyfile(OUT / n, dest / n)
+        shutil.copyfile(
+            rebuild.S / "tree/build/gaokun3/StorageAddresses.S",
+            dest / "StorageAddresses.S",
+        )
+        print("Native kernel", dest)
+    finally:
+        if active.exists():
+            with tempfile.TemporaryDirectory(dir=OUT) as temp:
+                active.rename(Path(temp) / "unused")
+        if baseline.exists():
+            baseline.rename(active)
+    require(ref is None or digest(rebuild.KERNEL) == ref, "old kernel changed")
+    report["previous_sha256"] = ref
+    (dest / "device.json").write_text(json.dumps(report, indent=2) + "\n")
+    (OUT / "candidate").write_text(dest.name + "\n")
+
+
+if __name__ == "__main__":
+    build()

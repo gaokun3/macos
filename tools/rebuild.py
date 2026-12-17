@@ -83,7 +83,8 @@ def configure():
             env={**os.environ, "UNIXNU_IPSW_JOBS": "6"},
         )
     require(
-        digest(CACHE) == OS["kernel"]["prelink"]["kernelcache_sha256"], "unrecognized kernelcache"
+        digest(CACHE) == OS["kernel"]["prelink"]["kernelcache_sha256"],
+        "unrecognized kernelcache",
     )
 
 
@@ -92,19 +93,29 @@ def armcpu():
     src = U / "drivers/ArmCpu"
     patch = Z / "patches/armcpu/register-order.patch"
     rev = read("git", "-C", U, "rev-parse", "HEAD:drivers/ArmCpu")
-    require(read("git", "-C", src, "rev-parse", "HEAD") == rev, "ArmCpu checkout mismatch")
-    require(not read("git", "-C", src, "status", "--porcelain"), "dirty upstream ArmCpu")
+    require(
+        read("git", "-C", src, "rev-parse", "HEAD") == rev, "ArmCpu checkout mismatch"
+    )
+    require(
+        not read("git", "-C", src, "status", "--porcelain"), "dirty upstream ArmCpu"
+    )
     dest = C / ("ArmCpu-" + rev[:9] + "-" + digest(patch)[:12])
     with tempfile.TemporaryDirectory(dir=C) as temp:
         stage = Path(temp) / "ArmCpu"
-        shutil.copytree(src, stage, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        shutil.copytree(
+            src, stage, ignore=shutil.ignore_patterns(".git", "__pycache__")
+        )
         run("git", "apply", "--no-index", patch, cwd=stage)
         if not dest.exists():
             stage.rename(dest)
         else:
 
             def tree_hash(base):
-                return {str(p.relative_to(base)): digest(p) for p in base.rglob("*") if p.is_file()}
+                return {
+                    str(p.relative_to(base)): digest(p)
+                    for p in base.rglob("*")
+                    if p.is_file()
+                }
 
             require(tree_hash(dest) == tree_hash(stage), "local CPU source modified")
     return dest
@@ -120,28 +131,53 @@ def scaled_gop():
     )
     patch = Z / "display/scale.patch"
     header = Z / "display/GaokunScale.h"
-    path = C / ("GopFramebuffer-" + rev[:9] + "-" + digest(patch)[:10] + digest(header)[:10])
+    physical = os.environ.get("GK3_DEVICE") == "1"
+    rotate = Z / "display/landscape.patch"
+    extra = Z / "display/GaokunLandscape.h"
+    suffix = ("-native-" + digest(rotate)[:10] + digest(extra)[:10]) if physical else ""
+    path = C / (
+        "GopFramebuffer-"
+        + rev[:9]
+        + "-"
+        + digest(patch)[:10]
+        + digest(header)[:10]
+        + suffix
+    )
     with tempfile.TemporaryDirectory(dir=C) as temp:
         stage = Path(temp) / "GopFramebuffer"
-        shutil.copytree(src, stage, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        shutil.copytree(
+            src, stage, ignore=shutil.ignore_patterns(".git", "__pycache__")
+        )
         run("git", "apply", "--no-index", patch, cwd=stage)
         shutil.copyfile(header, stage / header.name)
+        if physical:
+            run("git", "apply", "--no-index", rotate, cwd=stage)
+            shutil.copyfile(extra, stage / extra.name)
         if not path.exists():
             stage.rename(path)
         else:
 
             def inventory(base):
-                return {str(p.relative_to(base)): digest(p) for p in base.rglob("*") if p.is_file()}
+                return {
+                    str(p.relative_to(base)): digest(p)
+                    for p in base.rglob("*")
+                    if p.is_file()
+                }
 
             require(inventory(path) == inventory(stage), "GOP staging mismatch")
     return path
 
 
-def kernel():
-    configure()
+def kernel(*, prepared=False):
+    if not prepared:
+        configure()
     check_adt()
     cpu = armcpu()
-    gop = scaled_gop() if os.environ.get("GK3_SCALE_VM") == "1" else None
+    gop = (
+        scaled_gop()
+        if os.environ.get("GK3_SCALE_VM") == "1" or os.environ.get("GK3_DEVICE") == "1"
+        else None
+    )
     run(
         U / "unixnu",
         "kernel",
@@ -159,8 +195,13 @@ def kernel():
         cwd=U,
     )
     if gop:
-        require((T / "drivers/GopFramebuffer").resolve() == gop.resolve(), "wrong GOP checkout")
-    require((T / "drivers/ArmCpu").resolve() == cpu.resolve(), "incorrect ArmCpu selected")
+        require(
+            (T / "drivers/GopFramebuffer").resolve() == gop.resolve(),
+            "wrong GOP checkout",
+        )
+    require(
+        (T / "drivers/ArmCpu").resolve() == cpu.resolve(), "incorrect ArmCpu selected"
+    )
     print(json.dumps(inspect_kernel(), indent=2))
 
 
@@ -176,7 +217,12 @@ def build_loader():
         "lld-link",
         "llvm-objdump",
     ]:
-        src = Path("/opt/homebrew/opt") / ("lld" if name == "lld-link" else "llvm") / "bin" / name
+        src = (
+            Path("/opt/homebrew/opt")
+            / ("lld" if name == "lld-link" else "llvm")
+            / "bin"
+            / name
+        )
         require(src.is_file(), f"missing {src}")
         if not (bins / name).exists():
             (bins / name).symlink_to(src)
@@ -209,27 +255,43 @@ def hvf_loader(cache=False):
     """Use the upstream EL1 driver in its own workspace, never the physical EFI."""
     src = U / "drivers/DarwinBoot"
     rev = read("git", "-C", U, "rev-parse", "HEAD:drivers/DarwinBoot")
-    require(read("git", "-C", src, "rev-parse", "HEAD") == rev, "DarwinBoot pin mismatch")
-    require(not read("git", "-C", src, "status", "--porcelain"), "dirty upstream DarwinBoot")
+    require(
+        read("git", "-C", src, "rev-parse", "HEAD") == rev, "DarwinBoot pin mismatch"
+    )
+    require(
+        not read("git", "-C", src, "status", "--porcelain"), "dirty upstream DarwinBoot"
+    )
     (edk,) = (C / "feeds").glob("mu_basecore-*")
     conf = C / "edkbuild/Build/Conf"
     require(conf.is_dir(), "build the menu first")
     with tempfile.TemporaryDirectory(dir=C) as tmp:
         work = Path(tmp)
         driver = work / "drivers/DarwinBoot"
-        shutil.copytree(src, driver, ignore=shutil.ignore_patterns(".git", "__pycache__"))
-        run("git", "apply", "--no-index", Z / "patches/darwinboot/virtual-16k.patch", cwd=driver)
+        shutil.copytree(
+            src, driver, ignore=shutil.ignore_patterns(".git", "__pycache__")
+        )
+        run(
+            "git",
+            "apply",
+            "--no-index",
+            Z / "patches/darwinboot/virtual-16k.patch",
+            cwd=driver,
+        )
         if cache:
             source = driver / "DarwinBootPkg/Driver/DarwinBoot.c"
             old = source.read_text()
             check = "TreePath, SIZE_128MB, &Policies, &PolicySize"
             require(old.count(check) == 1, "policy loader size guard")
             source.write_text(
-                old.replace(check, "TreePath, SIZE_128MB + SIZE_2MB, &Policies, &PolicySize")
+                old.replace(
+                    check, "TreePath, SIZE_128MB + SIZE_2MB, &Policies, &PolicySize"
+                )
             )
         link(work / "package", U / "package")
         link(work / "scripts/build-darwinboot.sh", U / "scripts/build-darwinboot.sh")
-        shutil.copytree(conf, work / "Build/Conf", ignore=shutil.ignore_patterns(".cache"))
+        shutil.copytree(
+            conf, work / "Build/Conf", ignore=shutil.ignore_patterns(".cache")
+        )
         run(
             "bash",
             work / "scripts/build-darwinboot.sh",
@@ -244,7 +306,9 @@ def hvf_loader(cache=False):
             },
         )
         image = work / "build/DarwinBoot/DEBUG_CLANGPDB/AARCH64/DarwinBoot.efi"
-        image.replace(C / ("DarwinBoot-HVF-SystemOS.efi" if cache else "DarwinBoot-HVF.efi"))
+        image.replace(
+            C / ("DarwinBoot-HVF-SystemOS.efi" if cache else "DarwinBoot-HVF.efi")
+        )
 
 
 def props(blob):
@@ -297,18 +361,28 @@ def check_adt():
     backup = max((R / ".local/backups").glob("D30-Screen-*")) / key
     require(digest(backup) == HASH[key], "reference ADT mismatch")
     before = props(backup.read_bytes())
-    candidate = props(generate(dtb, merge(OS, board), unique_chip_id="1", trust=True, addon=True))
+    candidate = props(
+        generate(dtb, merge(OS, board), unique_chip_id="1", trust=True, addon=True)
+    )
     path = "/device-tree/chosen"
     for key in ["random-seed", "unique-chip-id"]:
-        require(len(before[path][key]) == len(candidate[path][key]), "identity or seed width")
+        require(
+            len(before[path][key]) == len(candidate[path][key]),
+            "identity or seed width",
+        )
         del before[path][key], candidate[path][key]
-    require(before == candidate, "D30 ADT differs beyond random seed and device identity")
+    require(
+        before == candidate, "D30 ADT differs beyond random seed and device identity"
+    )
     mpidrs = [
         int.from_bytes(n["reg"], "little")
         for p, n in candidate.items()
         if p.startswith("/device-tree/cpus/cpu")
     ]
-    require(mpidrs == [int(i, 16) for i in PROFILE["macos"]["mpidrs"]], "unexpected topology")
+    require(
+        mpidrs == [int(i, 16) for i in PROFILE["macos"]["mpidrs"]],
+        "unexpected topology",
+    )
     ram = int.from_bytes(candidate[path]["darwinboot-memory-size"], "little")
     require(ram == PROFILE["macos"]["memory_bytes"], "wrong memory window")
     return {
@@ -334,11 +408,16 @@ def inspect_kernel():
         "bad kernel report",
     )
     require(not report["missing"] and not report["stubbed"], "prelink unresolved")
-    asm = (T / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/assym.s").read_text()
+    asm = (
+        T / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/assym.s"
+    ).read_text()
     for name, value in [("PGBYTES", 16384), ("PGSHIFT", 14)]:
         require(re.search(rf"^#define\s+{name}\s+{value}$", asm, re.MULTILINE), name)
     nm = read("/opt/homebrew/opt/llvm/bin/llvm-nm", "--defined-only", KERNEL)
-    symbols = {n: addr for addr, n in re.findall(r"^([a-f0-9]+) [TDS] (\S+)$", nm, re.MULTILINE)}
+    symbols = {
+        n: addr
+        for addr, n in re.findall(r"^([a-f0-9]+) [TDS] (\S+)$", nm, re.MULTILINE)
+    }
     needed = [
         "_gaokun_platform_probe",
         "_gaokun_check_timers",
@@ -395,13 +474,18 @@ def record():
             "driver regression",
         )
         require(
-            r["armcpu_smp_step"][1:n] == [7] * (n - 1) and not any(r["armcpu_smp_fail"][:n]),
+            r["armcpu_smp_step"][1:n] == [7] * (n - 1)
+            and not any(r["armcpu_smp_fail"][:n]),
             "SMP stages",
         )
-        require(all(r["armcpu_core_timer"][:n]) and all(r["armcpu_core_sgi"][:n]), "SMP interrupts")
+        require(
+            all(r["armcpu_core_timer"][:n]) and all(r["armcpu_core_sgi"][:n]),
+            "SMP interrupts",
+        )
         mask = (1 << n) - 1
         require(
-            r["timer_test"] == {"armed": mask, "fired": mask, "wrong": 0}, "local timer mismatch"
+            r["timer_test"] == {"armed": mask, "fired": mask, "wrong": 0},
+            "local timer mismatch",
         )
         require(
             r["accelerator"] == "hvf"
@@ -424,7 +508,10 @@ def record():
         r["log_sha256"] = digest(work / "xnu.log")
         r["virtual_adt_sha256"] = digest(boot / "Payloads/kernel.macho.adt")
         r["loader_sha256"] = digest(boot / "Drivers/DarwinBoot.efi")
-        require(r["loader_sha256"] == digest(C / "DarwinBoot-HVF.efi"), "incorrect EL1 loader")
+        require(
+            r["loader_sha256"] == digest(C / "DarwinBoot-HVF.efi"),
+            "incorrect EL1 loader",
+        )
         r["lines"] = [
             line
             for line in (work / "xnu.log").read_text().splitlines()
@@ -443,8 +530,12 @@ def record():
     data["board_config_sha256"] = digest(Z / "board.toml")
     data["lock_sha256"] = digest(Z / "unixnu.lock")
     data["qemu"] = read("qemu-system-aarch64", "--version").splitlines()[0]
-    data["darwinboot_source"] = read("git", "-C", U, "rev-parse", "HEAD:drivers/DarwinBoot")
-    data["darwinboot_alignment_patch"] = digest(Z / "patches/darwinboot/virtual-16k.patch")
+    data["darwinboot_source"] = read(
+        "git", "-C", U, "rev-parse", "HEAD:drivers/DarwinBoot"
+    )
+    data["darwinboot_alignment_patch"] = digest(
+        Z / "patches/darwinboot/virtual-16k.patch"
+    )
     data["scope"] = (
         "QEMU virt HVF on Apple Silicon at EL1, 2 GiB RAM, synthetic ADT and 1 GiB kernel window. No APFS root, hardware GPU submission or tablet boot. See kernel-controls.json for failed trials including TCG at EL2."
     )
@@ -493,7 +584,9 @@ def record():
 if __name__ == "__main__":
     os.umask(0o077)
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("step", choices=["kernel", "loader", "hvf-loader", "inspect", "adt", "report"])
+    ap.add_argument(
+        "step", choices=["kernel", "loader", "hvf-loader", "inspect", "adt", "report"]
+    )
     args = ap.parse_args()
     if args.step == "kernel":
         kernel()

@@ -1,0 +1,220 @@
+"""Recover D30/D31 GK3LOG01 records with CRC, boot and console-offset checks."""
+
+import argparse
+import collections
+import json
+import os
+import re
+import struct
+import uuid
+import zlib
+from pathlib import Path
+
+from d30 import PROFILE, R, digest, require
+
+BLOCK = 4096
+SLOTS = 1023
+HEADER = struct.Struct("<8sQQQQII")
+MARK = (
+    b"GK3LOG01"
+    + struct.pack("<II", BLOCK, SLOTS + 1)
+    + uuid.UUID(PROFILE["efi"]["partuuid"]).bytes_le
+)
+
+
+def records(data):
+    require(
+        len(data) == BLOCK * (SLOTS + 1) and data.startswith(MARK),
+        "wrong journal or partition",
+    )
+    boots = collections.defaultdict(list)
+    corrupt = []
+    for slot in range(1, SLOTS + 1):
+        b = data[slot * BLOCK : (slot + 1) * BLOCK]
+        if not any(b):
+            continue
+        magic, seq, boot, ms, offset, kind, n = HEADER.unpack_from(b)
+        if (
+            magic != b"GK3REC01"
+            or not 0 < boot <= seq
+            or (seq - 1) % SLOTS + 1 != slot
+            or not 1 <= kind <= 5
+            or n > 4044
+            or (kind == 1 and boot != seq)
+            or zlib.crc32(b[:-4]) != int.from_bytes(b[-4:], "little")
+        ):
+            corrupt.append(slot)
+            continue
+        boots[boot].append((seq, ms, offset, kind, b[HEADER.size : HEADER.size + n]))
+    return {k: sorted(v) for k, v in boots.items()}, corrupt
+
+
+def decode(path, after=0, d31=False):
+    boots, bad = records(path.read_bytes())
+    require(boots, "no intact records")
+    latest = max(boots)
+    if d31:
+        boots = {
+            boot: rows
+            for boot, rows in boots.items()
+            if any(
+                (kind == 1 and body.startswith(b"Gaokun3 D31 "))
+                or (kind == 5 and body.startswith(b"D31 root="))
+                for _, _, _, kind, body in rows
+            )
+        }
+        require(
+            boots,
+            "No D31 boot record in GK3LOG. An early failure before NVMe registration would leave no record.",
+        )
+    boot = max(boots)
+    rows = boots[boot]
+    require(boot > after, "No new boot in the journal")
+    console = bytearray()
+    hud = []
+    critical = []
+    cursor = 0
+    discontinuities = []
+    for seq, ms, off, kind, body in rows:
+        if kind == 2:
+            if off != cursor:
+                discontinuities.append([seq, cursor, off])
+                console.extend(
+                    f"\n[GK3 missing or reordered bytes {cursor}..{off}]\n".encode()
+                )
+            console.extend(body)
+            cursor = off + len(body)
+        elif kind == 5:
+            hud.append((ms, body.decode(errors="replace")))
+        elif kind in (3, 4):
+            critical.append((seq, ms, kind, body.decode(errors="replace")))
+
+    def first(pattern):
+        return next((ms for ms, txt in hud if re.search(pattern, txt)), None)
+
+    session = []
+    frames = []
+    for ms, body in hud:
+        if m := re.search(r"WS (\d+) login (\d+) Finder (\d+) Dock (\d+)", body):
+            session.append([ms, *map(int, m.groups())])
+        if m := re.search(
+            r"GOP accepted=(\d+) rejected=(\d+) transfer=(\d+) result=([a-fA-F0-9]+) copies=(\d+)",
+            body,
+        ):
+            frames.append(
+                [ms, int(m[1]), int(m[2]), int(m[3]), int(m[4], 16), int(m[5])]
+            )
+    # Only contiguous snapshots from the same WindowServer and Finder PIDs.
+    # This is an observation interval, not evidence of login UI responsiveness.
+    continuous = 0
+    begin = None
+    previous = None
+    for sample in session:
+        if not sample[1] or not sample[3] or not sample[4]:
+            begin = None
+        elif (
+            begin is None
+            or sample[0] - previous[0] not in range(1, 16001)
+            or sample[1:] != previous[1:]
+        ):
+            begin = sample[0]
+        if begin is not None:
+            continuous = max(continuous, sample[0] - begin)
+        previous = sample
+    summary = {
+        "latest_boot": latest,
+        "same_desktop_pids_observed_ms": continuous if session else None,
+        "last_swap_accepted": frames[-1][1] if frames else None,
+        "last_swap_rejected": frames[-1][2] if frames else None,
+        "last_transfer_status": frames[-1][4] if frames else None,
+        "last_completed_cpu_copies": frames[-1][5] if frames else None,
+        "first_dock_ms": first(r"Dock [1-9]"),
+        "first_copy_ms": first(r"copies=[1-9]"),
+        "last_session_pids": session[-1][1:] if session else None,
+        "preempt_timeout": any(
+            "preemption disable timeout" in msg for _, _, _, msg in critical
+        ),
+        "preempt_windows": sorted(
+            set(
+                re.findall(
+                    r"^cpu[0-7] #.*?net=\d+ enter=.*$",
+                    "\n".join(
+                        [text for _, text in hud] + [text for _, _, _, text in critical]
+                    ),
+                    re.MULTILINE,
+                )
+            )
+        ),
+        "sha256": digest(path),
+        "boot": boot,
+        "first_seq": rows[0][0],
+        "last_seq": rows[-1][0],
+        "start": rows[0][4].decode(errors="replace") if rows[0][3] == 1 else None,
+        "last_ms": rows[-1][1],
+        "records": len(rows),
+        "missing_records": rows[-1][0] - boot + 1 - len(rows),
+        "invalid_slots": bad,
+        "console_discontinuities": discontinuities,
+        "panics": sum(k == 3 for _, _, k, _ in critical),
+        "resets": sum(k == 4 for _, _, k, _ in critical),
+        "hud_samples": len(hud),
+        "first_windowserver_ms": first(r"WS [1-9]"),
+        "first_login_ms": first(r"login [1-9]"),
+        "first_finder_ms": first(r"Finder [1-9]"),
+        "last_hud": hud[-1][1] if hud else None,
+    }
+    return summary, console, hud, critical
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("file", nargs="?", type=Path)
+    p.add_argument("--after", type=int, default=0)
+    p.add_argument(
+        "--d31", action="store_true", help="Require a D31 boot, even after booting D30"
+    )
+    a = p.parse_args()
+    file = a.file or max((R / ".local/backups").glob("D30-Screen-*/GK3LOG.BIN"))
+    try:
+        summary, console, hud, critical = decode(file, a.after, a.d31)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    out = R / ".local/journal" / f"{summary['boot']}-{summary['sha256'][:12]}"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "console.log").write_bytes(console)
+    (out / "hud.log").write_text("".join(f"{ms}\n{body}\n" for ms, body in hud))
+    (out / "critical.json").write_text(json.dumps(critical, indent=2) + "\n")
+    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print("Verified boot", summary["boot"], "through", summary["last_ms"], "ms", out)
+    print(
+        "Panics",
+        summary["panics"],
+        "missing",
+        summary["missing_records"],
+        "bad CRC or layout",
+        len(summary["invalid_slots"]),
+    )
+    print("First observed Finder", summary["first_finder_ms"], "ms")
+    if summary["latest_boot"] != summary["boot"]:
+        print("Warning: selected older D31 record. Latest boot", summary["latest_boot"])
+    if summary["last_session_pids"]:
+        print(
+            "WindowServer/login/Finder/Dock",
+            summary["last_session_pids"],
+            "same desktop PIDs observed (ms)",
+            summary["same_desktop_pids_observed_ms"],
+        )
+        print(
+            "GOP accepted/rejected",
+            summary["last_swap_accepted"],
+            summary["last_swap_rejected"],
+            "completed CPU copies",
+            summary["last_completed_cpu_copies"],
+        )
+    if critical:
+        print("First panic or reset", critical[0][3][:320])
+
+
+if __name__ == "__main__":
+    main()

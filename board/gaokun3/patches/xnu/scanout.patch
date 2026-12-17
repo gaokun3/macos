@@ -1,0 +1,47 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -1954,6 +1954,17 @@
+ }
+ #endif /* XNU_MONITOR */
+ 
++#if defined(XNU_BOARD_GAOKUN3) && XNU_BOARD_GAOKUN3
++/* Gaokun3 UEFI Display Reserved framebuffer region (0xC6200000, 36 MiB). */
++static inline bool
++gaokun3_scanout_pa(pmap_paddr_t pa)
++{
++	return pa >= 0xc6200000 && pa < 0xc8600000 && !pa_valid(pa);
++}
++
++#define GAOKUN3_SCANOUT_MEM_ATTR (ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB) | ARM_PTE_SH(SH_OUTER_MEMORY))
++#endif
++
+ vm_map_address_t
+ pmap_map_bd_with_options(
+ 	vm_map_address_t virt,
+@@ -2047,6 +2058,13 @@
+ 		}
+ #else /* !XNU_MONITOR */
+ 		pte = tmplate;
++#endif
++
++#if defined(XNU_BOARD_GAOKUN3) && XNU_BOARD_GAOKUN3
++		/* The boot console can map the same framebuffer before Mach VM starts. */
++		if (gaokun3_scanout_pa(paddr)) {
++			pte = (pte & ~(ARM_PTE_ATTRINDXMASK | ARM_PTE_SHMASK)) | GAOKUN3_SCANOUT_MEM_ATTR;
++		}
+ #endif
+ 
+ 		assert(!ARM_PTE_IS_COMPRESSED(*ptep, ptep));
+@@ -6056,6 +6074,12 @@
+ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+ {
+ 	pt_entry_t pte;
++
++#if defined(XNU_BOARD_GAOKUN3) && XNU_BOARD_GAOKUN3
++	if (gaokun3_scanout_pa(pa)) {
++		return GAOKUN3_SCANOUT_MEM_ATTR | ARM_PTE_NX | ARM_PTE_PNX;
++	}
++#endif
+ 
+ 	switch (wimg & (VM_WIMG_MASK)) {
+ 	case VM_WIMG_IO:

@@ -5,6 +5,10 @@
 #include <mach/vm_param.h>
 #include <vm/memory_types.h>
 #include "GaokunResources.h"
+#if GK3_DEVICE
+#include "QcomScm.h"
+#include <kern/thread.h>
+#endif
 
 extern "C" unsigned int pmap_cache_attributes(ppnum_t);
 extern "C" boolean_t pmap_valid_address(uint64_t);
@@ -120,6 +124,9 @@ int stage(void *cookie,uint64_t pa,Image code,size_t extent) {
     m->release();
     return rc;
 }
+#if GK3_DEVICE
+#include "../native/GaokunPas.inc"
+#endif
 bool mapBoard(Board &b) {
     auto &g=b.g;
     if (!g.provider || !g.client || !g.pas || !g.quiescent || !g.health ||
@@ -183,7 +190,23 @@ Failure attachBoard(const BoardGrant &g, bool &pinned) {
     if (!b) return Failure::InvalidMemory;
     b->g=g;
     if (!mapBoard(*b)) { delete b; return Failure::NoOwner; }
+#if GK3_DEVICE
+    const bool cold = g.pas==gpuPasCall;
+    if (cold) {
+        coldBoard=b;
+        coldThread=current_thread();
+    }
+#endif
     const auto result=attachResident(b->p);
+#if GK3_DEVICE
+    if (cold) {
+        coldThread=nullptr;
+        coldBoard=nullptr;
+        IOLog("GaokunA690: DRV2 id=%x ack=%u err=%d PAS stage=%u monitor=%lld service=%llu\n",
+              b->p.rsc.drvId,b->p.rsc.confirmed,b->p.rsc.error,unsigned(b->p.zap.stage),
+              (long long)b->p.zap.monitor,(unsigned long long)b->p.zap.service);
+    }
+#endif
     // ArmCpu retains IRQ contexts until shutdown. Never unmap after the
     // first claim attempt, including partial errors.
     pinned=b->p.device != nullptr;
@@ -191,4 +214,21 @@ Failure attachBoard(const BoardGrant &g, bool &pinned) {
     else delete b;
     return result;
 }
+#if GK3_DEVICE
+Failure startColdProvider(IOService &service,const ColdHandoff &handoff) {
+    if (!handoff.acquire || !handoff.health || !handoff.quiescent ||
+        service.isInactive() || service.isOpen()) return Failure::NoOwner;
+    static unsigned started;
+    if (__atomic_exchange_n(&started,1u,__ATOMIC_ACQ_REL)) return Failure::State;
+    BoardAuthority authority{};
+    if (handoff.acquire(&service,authority.slots,authority.asids,authority.rails) ||
+        !validLease(authority.slots,authority.asids) ||
+        !authority.rails.exclusive || !authority.rails.known || authority.rails.tcs>1 ||
+        handoff.health(&service) || handoff.quiescent(&service)) return Failure::Ownership;
+    authority.health=handoff.health;
+    authority.quiescent=handoff.quiescent;
+    authority.pas=gpuPasCall;
+    return startProvider(service,authority);
+}
+#endif
 } // namespace gaokun

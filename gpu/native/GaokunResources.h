@@ -32,6 +32,17 @@ struct BoardAuthority {
     int (*quiescent)(IOService *);
 };
 
+// In-kernel handoff from the SC8280XP resource owner. Acquire must reserve
+// DRV2, IRQ routing, the two CBs, stream slots, SCM transport and interconnect
+// for this boot. The resources remain pinned until the platform shuts down.
+// There is intentionally no representation of these capabilities in boot args.
+struct ColdHandoff {
+    int (*acquire)(IOService *, unsigned (&)[12], unsigned (&)[2], RscLease &);
+    int (*health)(IOService *);
+    int (*quiescent)(IOService *);
+};
+Failure startColdProvider(IOService &, const ColdHandoff &);
+
 struct BoardGrant : BoardAuthority {
     IOService *provider, *client;
     IOMemoryDescriptor *regions[8], *db, *zap;

@@ -38,7 +38,8 @@ def kernel_cpp(tree, src, obj, extra):
         elif not a.startswith("-W"):
             result.append(a)
     require(
-        str(src) in result and any("arm64e" in x for x in result), "missing native compiler target"
+        str(src) in result and any("arm64e" in x for x in result),
+        "missing native compiler target",
     )
     run(
         *result,
@@ -63,7 +64,12 @@ def entry(tree):
     out = tree / "build/gaokun3"
     out.mkdir(exist_ok=True, parents=True)
     selected = X / "gaokun3-va" if os.environ.get("GK3_USER_VA47") == "1" else Z
-    require(Path(os.environ["UNIXNU_DEVICE"]).resolve() == selected.resolve(), "wrong board")
+    physical = os.environ.get("GK3_DEVICE") == "1"
+    if physical:
+        selected = X / "gaokun3-device"
+    require(
+        Path(os.environ["UNIXNU_DEVICE"]).resolve() == selected.resolve(), "wrong board"
+    )
     # Architecture and platform tags from the actual XNU compile records.
     # Never mix macOS SDK user-mode objects with arm64e.kernel objects.
     import tempfile
@@ -79,11 +85,24 @@ def entry(tree):
         pm4 = X / "kits/AdrenoPM4"
         platform = [
             a690.KIT / (k + ".c")
-            for k in ("AdrenoFirmware", "AdrenoHfi", "AdrenoHfiStartup", "AdrenoHfiVotes")
+            for k in (
+                "AdrenoFirmware",
+                "AdrenoHfi",
+                "AdrenoHfiStartup",
+                "AdrenoHfiVotes",
+            )
         ]
         platform += [
             a690.MMU / ("ArmSmmu4K" + k + ".c")
-            for k in ("", "Context", "Program", "Streams", "Mmio", "Audit", "TableMemory")
+            for k in (
+                "",
+                "Context",
+                "Program",
+                "Streams",
+                "Mmio",
+                "Audit",
+                "TableMemory",
+            )
         ]
         platform += [
             a690.QCOM / "QcomMdt.c",
@@ -97,7 +116,10 @@ def entry(tree):
             a690.GPU / "GaokunZap.cpp",
             a690.GPU / "GaokunKit.cpp",
         ]
-        inc = ["-I" + str(p) for p in (gen, ring, pm4, a690.GPU, a690.KIT, a690.MMU, a690.QCOM)]
+        inc = [
+            "-I" + str(p)
+            for p in (gen, ring, pm4, a690.GPU, a690.KIT, a690.MMU, a690.QCOM)
+        ]
         for name, sources in [
             ("Platform", platform),
             (
@@ -117,11 +139,20 @@ def entry(tree):
             for src in sources:
                 obj = gen / (src.stem + ".o")
                 kernel_cpp(
-                    tree, src, obj, [*inc, "-mgeneral-regs-only", "-Wframe-larger-than=4096"]
+                    tree,
+                    src,
+                    obj,
+                    [*inc, "-mgeneral-regs-only", "-Wframe-larger-than=4096"],
                 )
                 objs.append(obj)
             lib = gen / ("libGaokunA690" + name + ".a")
-            run("/opt/homebrew/opt/llvm/bin/llvm-ar", "--format=darwin", "rcsD", lib, *objs)
+            run(
+                "/opt/homebrew/opt/llvm/bin/llvm-ar",
+                "--format=darwin",
+                "rcsD",
+                lib,
+                *objs,
+            )
             lib.replace(out / lib.name)
     with (out / "Firmware.h").open("w") as f:
         for key, file in [
@@ -130,34 +161,64 @@ def entry(tree):
             ("zap", "qcdxkmsuc8280.mbn"),
         ]:
             p = R / ".local/firmware" / file
-            require(digest(p) == PROFILE["firmware_sha256"][file], "unknown firmware " + file)
+            require(
+                digest(p) == PROFILE["firmware_sha256"][file],
+                "unknown firmware " + file,
+            )
             f.write(f"alignas(16) static const unsigned char {key}[]={{\n")
             data = p.read_bytes()
             for i in range(0, len(data), 48):
                 f.write(",".join(map(str, data[i : i + 48])) + ",\n")
             f.write("};\n")
     extras = []
-    if os.environ.get("GK3_STORAGE_VM") == "1":
+    if physical:
+        import device
+
+        require(
+            not any(
+                os.environ.get(k) == "1"
+                for k in (
+                    "GK3_STORAGE_VM",
+                    "GK3_IRQ_VM",
+                    "GK3_RELAY_VM",
+                    "GK3_PROVIDER_VM",
+                )
+            ),
+            "non-physical build flags",
+        )
+        extras = device.modules(tree, out, kernel_cpp)
+    elif os.environ.get("GK3_STORAGE_VM") == "1":
         import storage
 
         extras = storage.build(tree, out, kernel_cpp)
     relay_vm = os.environ.get("GK3_RELAY_VM") == "1"
     provider_vm = os.environ.get("GK3_PROVIDER_VM") == "1"
     irq_vm = os.environ.get("GK3_IRQ_VM") == "1"
-    require(not provider_vm or (not irq_vm and not extras), "provider test needs a standalone kernel")
+    require(
+        not provider_vm or (not irq_vm and not extras),
+        "provider test needs a standalone kernel",
+    )
     if irq_vm:
         require(not extras, "IRQ experiment must not include VM storage")
         extra = out / "GaokunIrqVm.o"
-        kernel_cpp(tree, R / "tests/irq_vm.cpp", extra, [
-            "-I"+str(p) for p in (a690.GPU,a690.KIT,a690.MMU,a690.QCOM,out)
-        ] + ["-mgeneral-regs-only"])
+        kernel_cpp(
+            tree,
+            R / "tests/irq_vm.cpp",
+            extra,
+            ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out)]
+            + ["-mgeneral-regs-only"],
+        )
         extras.append(extra)
     if relay_vm:
         require(not extras and not provider_vm, "relay test must be isolated")
         extra = out / "GaokunRelayVm.o"
-        kernel_cpp(tree, R / "tests/relay_vm.cpp", extra,
-                   ["-I"+str(p) for p in (a690.GPU,a690.KIT,a690.MMU,a690.QCOM,out,pm4)]
-                   + ["-mgeneral-regs-only","-Wframe-larger-than=4096"])
+        kernel_cpp(
+            tree,
+            R / "tests/relay_vm.cpp",
+            extra,
+            ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out, pm4)]
+            + ["-mgeneral-regs-only", "-Wframe-larger-than=4096"],
+        )
         extras.append(extra)
     obj = out / "GaokunEntry.o"
     kernel_cpp(
@@ -167,12 +228,14 @@ def entry(tree):
         ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out, pm4)]
         + [
             "-mgeneral-regs-only",
-            f"-DGK3_STORAGE_VM={int(bool(extras) and not irq_vm and not relay_vm)}",
+            f"-DGK3_STORAGE_VM={int(bool(extras) and not irq_vm and not relay_vm and not physical)}",
+            f"-DGK3_DEVICE={int(physical)}",
             f"-DGK3_IRQ_VM={int(irq_vm)}",
             f"-DGK3_RELAY_VM={int(relay_vm)}",
             f"-DGK3_PROVIDER_VM={int(provider_vm)}",
             "-DGK3_CPU_METAL=" + str(int(os.environ.get("GK3_CPU_METAL") == "1")),
-            "-DGK3_CLOCK_VM=" + str(int(os.environ.get("GK3_CLOCK_VM") == "1")),
+            "-DGK3_CLOCK_VM="
+            + str(int(physical or os.environ.get("GK3_CLOCK_VM") == "1")),
         ],
     )
     resources = out / "GaokunResources.o"
@@ -181,12 +244,24 @@ def entry(tree):
         Z / "package/GaokunResources.cpp",
         resources,
         ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out)]
-        + ["-mgeneral-regs-only", "-Wframe-larger-than=4096"],
+        + [
+            "-mgeneral-regs-only",
+            "-Wframe-larger-than=4096",
+            f"-DGK3_DEVICE={int(physical)}",
+        ],
     )
     provider = out / "GaokunProvider.o"
-    kernel_cpp(tree, Z / "package/GaokunProvider.cpp", provider,
-        ["-I" + str(p) for p in (a690.GPU,a690.KIT,a690.MMU,a690.QCOM,out)]
-        + ["-mgeneral-regs-only","-Wframe-larger-than=4096", f"-DGK3_PROVIDER_VM={int(provider_vm)}"])
+    kernel_cpp(
+        tree,
+        Z / "package/GaokunProvider.cpp",
+        provider,
+        ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out)]
+        + [
+            "-mgeneral-regs-only",
+            "-Wframe-larger-than=4096",
+            f"-DGK3_PROVIDER_VM={int(provider_vm)}",
+        ],
+    )
     links = out / "GaokunLinks.o"
     kernel_cpp(
         tree,
@@ -194,7 +269,8 @@ def entry(tree):
         links,
         [
             "-mgeneral-regs-only",
-            "-DGK3_VERIFIED_VM=" + str(int(os.environ.get("GK3_VERIFIED_VM") == "1")),
+            "-DGK3_VERIFIED_VM="
+            + str(int(physical or os.environ.get("GK3_VERIFIED_VM") == "1")),
         ],
     )
     timers = out / "GaokunTimers.o"
@@ -265,35 +341,48 @@ void native_legacy_display_late_probe(void) {
         for line in body.splitlines(True)
         if not any(
             t in line
-            for t in ("LidClamshell.h", "sheng_backlight_display", "lid_display_from_swap")
+            for t in (
+                "LidClamshell.h",
+                "sheng_backlight_display",
+                "lid_display_from_swap",
+            )
         )
     )
-    require("IOService *display=pendingLegacyDisplay" in body, "late probe context changed")
+    require(
+        "IOService *display=pendingLegacyDisplay" in body, "late probe context changed"
+    )
     body = body.replace("sheng-fb:", "gaokun-fb:")
     # Restore the D30 value from the backed-up native_legacy_display_late_probe.
     a = body.index("            // macOS: the panel")
     b = body.index("            {", a)
     body = body[:a] + body[b:]
-    body = body.replace("const uint32_t dotsPerInch=294;", "const uint32_t dotsPerInch=244;")
+    body = body.replace(
+        "const uint32_t dotsPerInch=294;", "const uint32_t dotsPerInch=244;"
+    )
     (out / "LegacyDisplayProbe.cpp").write_text(body)
     # Keep the reviewed 26C5035r Mach-O ABI generation and every PAC check;
     # select only the display, AppleKeyStoreState, and SoftwareAES builders.
     recipe = upstream("scripts/build-gop-legacy-display-27.py")
     code = (
         lines(recipe, 1, 401)
-        .replace("ROOT / 'kits/sheng/LegacyDisplayProbe.cpp'", "OUT / 'LegacyDisplayProbe.cpp'")
+        .replace(
+            "ROOT / 'kits/sheng/LegacyDisplayProbe.cpp'",
+            "OUT / 'LegacyDisplayProbe.cpp'",
+        )
         .replace("ROOT / 'kits/sheng/KeyStoreProbe.cpp'", "OUT / 'KeyStoreProbe.cpp'")
     )
     code += lines(recipe, 414, 438)
     code += "\nKITS=OUT\nboard_dir=OUT/'board'\ninput_objects=[]\n"
-    if os.environ.get("GK3_CLOCK_VM") == "1":
+    if os.environ.get("GK3_DEVICE") == "1" or os.environ.get("GK3_CLOCK_VM") == "1":
         from stack import ensure_source
 
         repo = "apple-oss-distributions/IONetworkingFamily"
         ensure_source(repo, json.loads((R / "sources.json").read_text())[repo])
         fn = "net-ether-26C5035r.json"
         (tree / "scripts" / fn).write_text(upstream("scripts/" + fn))
-        shutil.copyfile(Z / "package/GaokunClockEthernet.cpp", out / "GaokunClockEthernet.cpp")
+        shutil.copyfile(
+            Z / "package/GaokunClockEthernet.cpp", out / "GaokunClockEthernet.cpp"
+        )
         # Retain the original controller class size, imported method and
         # signed-slot checks. The VM uses the stock Ethernet interface.
         code += lines(recipe, 748, 760)

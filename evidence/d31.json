@@ -1,0 +1,72 @@
+{
+  "target": "MateBook E Go / MAC27EFI / p5",
+  "release": "26C5035r",
+  "observed": "2026-12-17",
+  "default": "macos-27-nvme",
+  "test": "macos-27-d31",
+  "boot_tested": false,
+  "nvme_journal": {
+    "file": "GK3LOG.BIN",
+    "first_cluster": 172780,
+    "clusters": 1024,
+    "fat_copies_verified": 2,
+    "p5_free_after": 13619200
+  },
+  "d30_before_install": {
+    "sha256": "adb420ebdda55eb33d1b5c37259f9282171610c63a7f2a9b5911e52d0b5489e4",
+    "boot": 2280,
+    "records": 205,
+    "missing_records": 0,
+    "invalid_slots": [],
+    "last_ms": 372686,
+    "panics": 0,
+    "first_windowserver_ms": 22457,
+    "first_login_ms": 22457,
+    "first_finder_ms": 63021,
+    "last_desktop_sample": {
+      "accepted": 266,
+      "rejected": 0,
+      "copied": 266,
+      "submitted": 0,
+      "smp_mask": "7f"
+    }
+  },
+  "post_install_readback": {
+    "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
+    "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
+    "EFI/UniXNU/unixnu.toml": "626c9b41eed69e1645279c56ec9c19c1a2c73af17b2758c8a28127f9f74bb832",
+    "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
+    "EFI/UniXNU/Payloads/kernel-test.macho": "16dc1ca6bd1e45d64105d6519b7c3a5ceec273428ff756561f16270f11228d13",
+    "EFI/UniXNU/Payloads/kernel-test.macho.adt": "5677ae357dcf500e0295ff10a34d2079af0013b6744e0615aed92f2001dbc4c7",
+    "EFI/UniXNU/Payloads/kernel-test.macho.gpuaddon": "98b0b384ba7de5998a2353229e6693585acb5d720249c52a12d81eee02994369",
+    "EFI/UniXNU/Payloads/kernel-test.macho.trustcache": "802515121d27ab8811a0b6eb1d0ba11886dcdaf60f305ad09f82c2dccc8b54d1",
+    "EFI/UniXNU/unixnu.pre-D31.bak": "40ad0b8e9764c59257c5967477ed5627ccfc5ba0ba1202c4c7580d8250c52020",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "2d56705160d463ec6e0ecf908945c6239bd77c4a37f4c95132452654f6865541",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "f81b1a367b4a1829279d5a8b229483d93a07a601776e17f8563432341484a285",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "802515121d27ab8811a0b6eb1d0ba11886dcdaf60f305ad09f82c2dccc8b54d1",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "GK3LOG.BIN": "adb420ebdda55eb33d1b5c37259f9282171610c63a7f2a9b5911e52d0b5489e4"
+  },
+  "abi_imports_verified": 46,
+  "repeat_build": {
+    "sha256": "2fdbba9a2bb515fa4b5e6db4ec5b6551a48b9d2ffae5f4d2653424be7e166a85",
+    "different_bytes": 40,
+    "only_diff": "temporary output directory basename repeated in 5 path strings"
+  },
+  "prior_panic": {
+    "source": "metal-7-120-clock-jit-refresh-scale-6g-notrace",
+    "task": "audiomxd",
+    "pid": 339,
+    "cpu": 0,
+    "tick_start": 1947267430,
+    "tick_end": 1947417111,
+    "gross_ms": 6.236,
+    "net_ms": 6.233,
+    "threshold_ms": 5,
+    "lr": "0xfffffff00beb0500",
+    "calls_before_lr": {
+      "0xfffffff00beb04f4": "0x940012da -> _kqworkloop_bound_thread_park",
+      "0xfffffff00beb04fc": "0x97f3181d -> _lck_spin_unlock"
+    }
+  }
+}

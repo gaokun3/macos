@@ -1,0 +1,203 @@
+"""Prepare a second boot entry. Keep the complete D30 entry and all D30 payloads."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+from d30 import HASH, KERNEL, MENU, B, R, digest, require
+from device import LLVM, OUT
+from rebuild import OS, C, U, Z, props
+from stack import read
+
+D31 = KERNEL.replace("kernel-test", "kernel-d31")
+EXTRA = ("", ".adt", ".trustcache", ".vroot")
+BACKUP = "EFI/UniXNU/unixnu.pre-D31.bak"
+TARGETS = [D31 + s for s in EXTRA] + [MENU]
+ENTRY = "macos-27-d31"
+
+
+def menu():
+    text = (B / "D30-Screen.toml").read_bytes()
+    require(hashlib.sha256(text).hexdigest() == HASH[MENU], "invalid D30 menu")
+    old = tomllib.loads(text.decode())
+    skip = {
+        "gpu-addon",
+        "gaokun-power",
+        "gaokun-rtc",
+        "offline-hid-input",
+        "gaokun-buttons",
+        "ml-timeout-interrupt-masked-b",
+        "gaokun-hud",
+        "gaokun-touch",
+        "touch-hid",
+        "touch-rot",
+        "touch-pointer",
+        "gaokun-a690",
+        "gaokun-panic-wait",
+    }
+    args = [
+        a for a in old["entry"][0]["args"].split() if a.partition("=")[0] not in skip
+    ]
+    args.extend(["gaokun-native=1", "gaokun-cpu-metal=1", "gaokun-timer-check=1"])
+    require(
+        len(" ".join(args)) < 1024
+        and len({a.partition("=")[0] for a in args}) == len(args),
+        "args",
+    )
+    new = (
+        text
+        + f'''
+[[entry]]
+id = "{ENTRY}"
+title = "macOS 27.3 - D31 Native / Log"
+type = "xnu"
+path = "Payloads/kernel-d31.macho"
+args = "{" ".join(args)}"
+'''.encode()
+    )
+    cfg = tomllib.loads(new.decode())
+    require(
+        cfg["boot"]["default"] == old["entry"][0]["id"]
+        and len(cfg["entry"]) == 2
+        and cfg["entry"].pop()["id"] == ENTRY
+        and cfg == old,
+        "D30 changed",
+    )
+    return new
+
+
+def adt(path):
+    sys.path.insert(0, str(U / "scripts"))
+    from unixnu.devicetree import generate
+    from unixnu.profiles import merge
+
+    old = props(path.read_bytes())
+    chosen = "/device-tree/chosen"
+    identity = int.from_bytes(old[chosen]["unique-chip-id"], "little")
+    dt = generate(
+        C / "gaokun3.dtb",
+        merge(OS, tomllib.loads((Z / "board.toml").read_text())),
+        unique_chip_id=hex(identity),
+        trust=True,
+        addon=False,
+        root_policies=True,
+    )
+    new = props(dt)
+    node = old[chosen + "/memory-map"]
+    require(node.pop("GpuAddon") == bytes(16), "invalid D30 GPU payload slot")
+    node["RootPolicies"] = bytes(16)
+    require(len(new[chosen]["random-seed"]) == 256, "seed size")
+    old[chosen]["random-seed"] = new[chosen]["random-seed"]
+    require(new == old, "board drift")
+    return dt
+
+
+def abi(folder):
+    report = json.loads((folder / "device.json").read_text())
+    binary = folder / "kernel.macho"
+    require(
+        report["sha256"] == folder.name == digest(binary)
+        and report["missing"] == report["prelink_stubs"] == 0
+        and report["build"] == "26C5035r"
+        and report["page_bytes"] == 16384,
+        "candidate mismatch",
+    )
+    nm = read(LLVM / "llvm-nm", "--defined-only", binary)
+    exports = {}
+    for addr, kind, name in re.findall(
+        r"^([a-f0-9]+) ([AST]) (\S+)$", nm, re.MULTILINE
+    ):
+        if "IOBlockStorageDevice" in name or "IOAccelerator" in name:
+            exports.setdefault((name, kind), set()).add(int(addr, 16))
+    defs = re.findall(
+        r"^\.set (\S+), 0x([0-9a-f]+)$",
+        (folder / "StorageAddresses.S").read_text(),
+        re.MULTILINE,
+    )
+    require(len(defs) == 46, "storage ABI list")
+    for name, address in defs:
+        orig = name.removesuffix(".original")
+        original = exports.get((orig, "T" if name != orig else "S"), set())
+        require(
+            original == {int(address, 16)} == exports.get((name, "A")),
+            "wrong final ABI " + name,
+        )
+    for symbol in (
+        "_gaokun_preempt_sample",
+        "_gaokun_log_tick",
+        "_gaokun_log_panic",
+        "_gaokun_session_start",
+        "_gaokun_nvme_probe",
+        "_native_legacy_swap_accepted_count",
+        "_gk_scaled_frames",
+        "_gaokun_cpu_metal_probe",
+        "startColdProvider",
+        "gpuPasCall",
+    ):
+        require(symbol in nm, "no " + symbol)
+    root = (folder / "System.vroot").read_bytes()
+    require(
+        struct.unpack_from("<8sQQQ", root) == (b"VROOTB01", 1, 3, len(root))
+        and hashlib.sha256(root).digest() in binary.read_bytes(),
+        "unbound root policy",
+    )
+    print(
+        "Verified",
+        len(defs),
+        "linked storage and graphics imports, root policy and physical symbols",
+    )
+
+
+def package(*, installed=False):
+    os.umask(0o077)
+    name = (OUT / ("installed" if installed else "candidate")).read_text().strip()
+    require(re.fullmatch("[a-f0-9]{64}", name), "invalid build ID")
+    folder = OUT / name
+    abi(folder)
+    original = max((R / ".local/backups").glob("D30-Screen-*"))
+    for path, h in HASH.items():
+        require(digest(original / path) == h, "invalid backup " + path)
+    dest = OUT / "packages" / name
+    dest.parent.mkdir(exist_ok=True)
+    if not dest.exists():
+        require(not installed, "installed package is missing")
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            tree = Path(tmp) / "entry"
+            (tree / D31).parent.mkdir(parents=True)
+            shutil.copyfile(folder / "kernel.macho", tree / D31)
+            shutil.copyfile(folder / "System.vroot", tree / (D31 + ".vroot"))
+            shutil.copyfile(
+                original / (KERNEL + ".trustcache"), tree / (D31 + ".trustcache")
+            )
+            (tree / (D31 + ".adt")).write_bytes(adt(original / (KERNEL + ".adt")))
+            (tree / MENU).write_bytes(menu())
+            hashes = {path: digest(tree / path) for path in TARGETS}
+            (tree / "sha256.json").write_text(json.dumps(hashes, indent=2) + "\n")
+            tree.rename(dest)
+    manifest = json.loads((dest / "sha256.json").read_text())
+    require(
+        manifest == {p: digest(dest / p) for p in TARGETS}
+        and manifest[D31] == name
+        and manifest[D31 + ".trustcache"] == HASH[KERNEL + ".trustcache"]
+        and manifest[D31 + ".vroot"] == digest(folder / "System.vroot")
+        and (dest / MENU).read_bytes() == menu(),
+        "package drift",
+    )
+    expected = props(adt(original / (KERNEL + ".adt")))
+    got = props((dest / (D31 + ".adt")).read_bytes())
+    for d in (expected, got):
+        require(len(d["/device-tree/chosen"].pop("random-seed")) == 256, "random seed")
+    require(expected == got, "changed ADT")
+    print("D30 default + D31 selective", dest)
+    return dest, manifest
+
+
+if __name__ == "__main__":
+    package()

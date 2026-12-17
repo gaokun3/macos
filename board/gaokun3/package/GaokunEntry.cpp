@@ -25,7 +25,10 @@ extern "C" void gaokun_clock_interface_probe(void);
 #if GK3_CPU_METAL
 extern "C" void gaokun_cpu_metal_probe(void);
 #endif
-#if GK3_STORAGE_VM
+#if GK3_DEVICE
+extern "C" void gaokun_session_start(void);
+#endif
+#if GK3_STORAGE_VM || GK3_DEVICE
 extern "C" void gaokun_nvme_probe(void);
 #endif
 namespace {
@@ -173,6 +176,7 @@ gaokun::Failure gaokun::attachResident(Platform &p) {
 }
 
 namespace {
+#if !GK3_DEVICE
 void inspect() {
     using namespace gaokun;
     unsigned test = 0;
@@ -202,11 +206,14 @@ void inspect() {
     delete run;
 #endif
 }
+#endif
 void worker(void *, wait_result_t) {
     unsigned check = 0;
     if (PE_parse_boot_argn("gaokun-timer-check", &check, sizeof(check)) && check == 1)
         gaokun_check_timers();
+#if !GK3_DEVICE
     inspect();
+#endif
 #if GK3_PROVIDER_VM
     gaokun::exerciseProvider();
 #endif
@@ -221,8 +228,11 @@ void worker(void *, wait_result_t) {
 #if GK3_CPU_METAL
     gaokun_cpu_metal_probe();
 #endif
-#if GK3_STORAGE_VM
+#if GK3_STORAGE_VM || GK3_DEVICE
     gaokun_nvme_probe();
+#endif
+#if GK3_DEVICE
+    gaokun_session_start();
 #endif
     thread_terminate(current_thread());
 }
@@ -230,7 +240,12 @@ void worker(void *, wait_result_t) {
 extern "C" void gaokun_platform_probe(void) {
     static unsigned once;
     unsigned mode=0;
-    if(!PE_parse_boot_argn("gaokun-a690",&mode,sizeof(mode)) || mode!=1 ||
+#if GK3_DEVICE
+    const char *key="gaokun-native";
+#else
+    const char *key="gaokun-a690";
+#endif
+    if(!PE_parse_boot_argn(key,&mode,sizeof(mode)) || mode!=1 ||
        __atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL))return;
     thread_t thread=nullptr;
     if(kernel_thread_start(worker,nullptr,&thread)==KERN_SUCCESS) thread_deallocate(thread);
