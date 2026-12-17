@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Private A690 boot path. No device matching, userspace entry point or automatic startup.
 #include "GaokunA690.h"
+#if GK3_DEVICE
+#include "GaokunDesktop.h"
+#endif
 namespace gaokun {
 namespace {
 int health(Device &d) { return !d.claimed || d.poisoned || d.owner.healthy(d.owner.cookie); }
@@ -162,6 +165,12 @@ int activate(Device &d) {
         auto &b = d.bank[n];
         if (health(d))
             return -13;
+#if GK3_DEVICE
+        if(n==0) {
+            if(int rc=programDesktopBank(d))return rc;
+            continue;
+        }
+#endif
         if (int rc = ArmSmmu4KProgramDisabledContext(&io, n, &b.ctx, 10000, &b.program))
             return rc;
         b.ctx.id0 = b.program.id0;
@@ -173,6 +182,12 @@ int activate(Device &d) {
         auto &b = d.bank[n];
         if (health(d))
             return -14;
+#if GK3_DEVICE
+        if(n==0) {
+            if(int rc=installDesktopRanges(d))return rc;
+            continue;
+        }
+#endif
         if (int rc = ArmSmmu4KAttachStreams(&io, &b.state, b.routes, b.count, n, &b.ctx, &b.report))
             return rc;
     }

@@ -16,7 +16,7 @@ from pathlib import Path
 from collect import READ
 from d30 import HASH, KERNEL, MENU, R, digest, require
 from device import OUT
-from device_package import BACKUP, D31, TARGETS, menu, package
+from device_package import BACKUP, D31, menu, package
 from journal import MARK, records
 from probe import GUARD, ssh
 
@@ -69,7 +69,7 @@ def verify_files(root,values):
         check(digest(root/name)==value,'digest '+name)
 def verify(root,expected):
     verify_files(root,expected)
-    check(not (root/extra).exists(),'unexpected addon')
+    check(extra in expected or not (root/extra).exists(),'unexpected addon')
     check(digest(root/'GK3LOG.BIN')==log,'journal changed')
     print('verified',len(expected),'files, journal identical, free',shutil.disk_usage(root).free,flush=True)
 def switch(root):
@@ -215,7 +215,7 @@ def deployment(slot, *, installed, reference=None):
         and cfg["boot"]["default"] == prior["id"],
         "bad boot target",
     )
-    sources = {p.replace(D31, slot): root / p for p in TARGETS if p != MENU}
+    sources = {p.replace(D31, slot): root / p for p in m if p != MENU}
     backup = (
         R / ".local/backups" / ("Native-" + m[D31][:16] + "-" + slot.split("/")[-1])
     )
@@ -238,7 +238,13 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ip")
-    parser.add_argument(
+    restore = parser.add_mutually_exclusive_group()
+    restore.add_argument(
+        "--restore-d334",
+        action="store_true",
+        help="Restore the exact D33.4 kernel from boot 3265",
+    )
+    restore.add_argument(
         "--restore-desktop",
         action="store_true",
         help="Install the verified D31.1 desktop in the single slot",
@@ -252,7 +258,7 @@ def main():
     args = parser.parse_args()
     ip = args.ip
     require(
-        not args.restore_desktop or args.mode == "update",
+        not (args.restore_desktop or args.restore_d334) or args.mode == "update",
         "restoration requires update mode",
     )
     sp.run(
@@ -296,6 +302,10 @@ def main():
     if args.mode == "update":
         slot = ALT if slot == D31 else D31
         ref = None
+        if args.restore_d334:
+            ref = json.loads((R / "evidence/d33.4.json").read_text())[
+                "installed_kernel_sha256"
+            ]
         if args.restore_desktop:
             ref = json.loads((R / "evidence/d31.1.json").read_text())["current"][
                 "installed_readback"

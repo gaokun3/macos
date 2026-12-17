@@ -214,7 +214,7 @@ gaokun::Failure gaokun::attachResident(Platform &p) {
         unsigned(status),unsigned(d.step),d.detail,p.rsc.confirmed,p.rsc.error,
         unsigned(d.start.protocol.acknowledged_stages),unsigned(d.start.load.phase),
         unsigned(p.zap.stage),(long long)p.zap.monitor,(unsigned long long)p.zap.service,p.events.first);
-    const auto &cp=run->cp;
+    auto &cp=run->cp;
     const bool verified=status==Failure::None && d.step==Step::CpVerified &&
         d.cpSubmissions && cp.trialFence && cp.trialFence==cp.seen && d.cpCompleted==cp.trialFence &&
         (p.zap.stage==Zap::TrustCleared || p.zap.stage==Zap::Verified) && !faulted(p.events) && !cp.check.src_errors &&
@@ -228,6 +228,13 @@ gaokun::Failure gaokun::attachResident(Platform &p) {
     } else {
         delete run;
     }
+#if GK3_DEVICE
+    if(keep && verified) {
+        int rc=publishDesktop(p,cp);
+        gaokun_gpu_log("desktop publish=%d",rc);
+        if(rc)return Failure::Runtime;
+    }
+#endif
     return status;
 }
 

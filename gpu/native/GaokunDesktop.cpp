@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// One boot, one CB0 lease, one compositor. Neither the register windows nor
+// the CP-private pages are BO handles. CB1 remains owned by GaokunPlan.
+#include "GaokunDesktop.h"
+#include "GaokunKit.h"
+#include "GaokunCp.h"
+#include "NativeAdrenoSmmuContext.h"
+#include "NativeAdrenoSubmit.h"
+#include "NativeAdrenoTimer.h"
+#include "NativeAdrenoABI.h"
+#include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IOService.h>
+#include <mach/kmod.h>
+#include <libkern/c++/OSSymbol.h>
+
+extern "C" {
+void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
+extern kmod_info_t g_kernel_kmod_info;
+kern_return_t OSKextLoadKextWithIdentifier(const char *);
+void publishInit() __asm__("__GLOBAL__sub_I_NativeAdrenoPublish.cpp");
+void acceleratorInit() __asm__("__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp");
+IOService *native_adreno_accelerator_allocate();
+unsigned native_adreno_accelerator_instance_size();
+IOService *native_adreno_published_service();
+IOReturn native_adreno_publish(NativeAdrenoVm *,NativeAdrenoSubmit *,NativeAdrenoRing *,
+    const NativeAdrenoRingClock *,const NativeAdrenoTimer *,const NativeAdrenoAbiDeviceInfo *,uint32_t,uint32_t);
+uint32_t gk_metal_stage;
+extern uint32_t gk_ws_map_bits, gk_ws_map_pid;
+extern volatile uint32_t native_adreno_method_stats[20][4];
+extern volatile uint64_t native_adreno_import_diag[10];
+void gaokun_gpu_sample(char (*)[96]);
+void gaokun_client_sample(char *,size_t);
+bool native_adreno_fences(uint32_t *,uint32_t *);
+}
+
+namespace gaokun {
+namespace {
+constexpr uint64_t limit=sqeVa+0xb000;
+// SC8280XP, as recorded by MSM_GET_PARAM in board/a690-msm.json.
+constexpr NativeAdrenoAbiDeviceInfo info={0x06090000,0x400000,0,0x1fffffffff000ULL,
+    0x20000000,0x60000000,16,6,1,4,NativeAdrenoDeviceClientIova,0};
+static_assert(info.va_start+info.va_size<ringVa && limit<(1ULL<<34));
+struct Desktop {
+    NativeAdrenoTablePages pages;
+    NativeAdrenoSmmuContext smmu;
+    NativeAdrenoVm vm;
+    NativeAdrenoSubmit submit;
+    NativeAdrenoTimer timer;
+    Device *device;
+    Platform *platform;
+    NativeAdrenoRing *ring;
+};
+Desktop *desktop;
+Desktop *published;
+}
+int programDesktopBank(Device &d) {
+    if(desktop || d.bank[0].ctx.asid!=1 || d.bank[1].ctx.asid!=2)return -201;
+    auto *s=new Desktop;
+    if(!s)return -202;
+    desktop=s; // Pin even after an incomplete hardware write.
+    s->device=&d;
+    auto &b=d.bank[0];
+    auto &mmu=s->smmu;
+    const auto rc=mmu.prepare(&s->pages,0,0,limit,limit/4096,0,b.ctx.asid,4096,36,34);
+    if(rc || mmu.program(&d.lease.io)) {
+        gaokun_gpu_log("CB0 prepare=%x program=%u",unsigned(rc),unsigned(mmu.programStatus()));
+        return -203;
+    }
+    b.ctx=*mmu.configuration();
+    b.program=*mmu.programResult();
+    b.ctx.id0=b.program.id0;
+    b.ctx.id2=b.program.id2;
+    return 0;
+}
+int checkDesktopBank(Device &d) {
+    if(!desktop || desktop->device!=&d || !d.claimed || d.poisoned ||
+       d.step!=Step::Translation || d.owner.healthy(d.owner.cookie))return -204;
+    auto &mmu=desktop->smmu;
+    ArmSmmu4KLiveResult audit{};
+    if(mmu.observe() || mmu.configuration()->lower!=d.bank[0].ctx.lower ||
+       ArmSmmu4KLiveAudit(mmu.arena(),mmu.stateHandle(),nullptr,0,&audit))return -205;
+    return 0;
+}
+int attachDesktopBank(Device &d,const ArmSmmu4KRange *fixed,size_t count) {
+    if(checkDesktopBank(d))return -206;
+    auto &b=d.bank[0];
+    auto &s=*desktop;
+    if(s.smmu.attach(b.routes,b.count))return -207;
+    b.state=*s.smmu.streamsHandle();
+    b.report=*s.smmu.streamResult();
+    NativeAdrenoVmRegion lower{&s.pages,s.smmu.arenaHandle(),s.smmu.stateHandle()};
+    auto rc=s.vm.attach(&d.lease.io,&b.ctx,&b.state,&lower,nullptr,131072,262144);
+    if(!rc)rc=s.vm.installCp(fixed,count);
+    const size_t leaves=s.smmu.stateHandle()->tables.leaf_pages;
+    gaokun_gpu_log("CB0 dynamic rc=%x tables=%lu leaves=%lu",unsigned(rc),
+        (unsigned long)s.pages.pageCount(),(unsigned long)leaves);
+    return rc || leaves!=21 || s.smmu.observe() ? -208:0;
+}
+int startDesktop(Platform &,Cp &,NativeAdrenoRingClock,int (*)(void *,uint32_t,uint32_t *));
+int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void *,uint32_t,uint32_t *)) {
+    if(!desktop || desktop->device!=p.device || p.device->step!=Step::CpVerified ||
+       p.zap.stage!=Zap::TrustCleared || faulted(p.events) || !cp.trialFence ||
+       cp.ring.completedFence()!=cp.trialFence || cp.seen!=cp.trialFence ||
+       cp.check.src_errors || cp.check.dst_errors || cp.check.guard_errors)return -209;
+    auto &s=*desktop;
+    s.ring=&cp.ring;
+    s.platform=&p;
+    const NativeAdrenoTimeIo time{&p,read};
+    if(s.submit.attach(&s.vm,s.ring) || s.timer.attach(&time,NativeAdrenoTimeCp))return -210;
+    // A failed contiguous reservation leaves the standard scattered BO path.
+    auto pool=NativeAdrenoMemory::reservePool(36,768ULL<<20);
+    if(!pool)pool=NativeAdrenoMemory::writeCombinePool();
+    gaokun_gpu_log("WC pool MiB=%lu rc=%x",(unsigned long)(NativeAdrenoMemory::poolBytes()>>20),unsigned(pool));
+    OSKextLoadKextWithIdentifier("com.apple.iokit.IOGraphicsFamily");
+    auto *key=OSSymbol::withCString("IOAccelerator");
+    auto *base=key?OSMetaClass::getMetaClassWithName(key):nullptr;
+    OSSafeReleaseNULL(key);
+    if(!base || base->getClassSize()!=136 || native_adreno_accelerator_instance_size()!=136)return -211;
+    void *token=OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if(!token)return -212;
+    publishInit();
+    acceleratorInit();
+    if(OSMetaClass::postModLoad(token))return -213;
+    if(s.vm.poisoned() || s.smmu.observe() || faulted(p.events))return -214;
+    auto rc=native_adreno_publish(&s.vm,&s.submit,s.ring,&clock,&s.timer,&info,34,36);
+    auto *parent=native_adreno_published_service();
+    if(rc || !parent || !parent->getRegistryEntryID())return -215;
+    gaokun_gpu_log("NativeAdrenoGPU registered chip=%x gmem=%u",info.chip_id,info.gmem_bytes);
+    auto *acc=native_adreno_accelerator_allocate();
+    if(!acc || !acc->init() || !acc->attach(parent))return -216;
+    if(!acc->setProperty("MetalPluginName","NativeAdrenoMetal") ||
+       !acc->setProperty("MetalPluginClassName","NativeAdrenoMetalDevice") ||
+       !acc->setProperty("model","Qualcomm Adreno 690") ||
+       !acc->start(parent) || !acc->metaCast(base) || !acc->getRegistryEntryID())return -217;
+    acc->registerService(kIOServiceAsynchronous);
+    __atomic_store_n(&published,&s,__ATOMIC_RELEASE);
+    gk_metal_stage=6;
+    gaokun_gpu_log("AGXAccelerator registered id=%llx plugin=NativeAdrenoMetal",
+        (unsigned long long)acc->getRegistryEntryID());
+    return 0;
+}
+}
+extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
+    auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
+    uint32_t seq=0,done=0;
+    if(s)native_adreno_fences(&seq,&done);
+    snprintf(rows[0],96,"GPU WS=%u images=%x submitted=%u completed=%u irq=%u",
+        gk_ws_map_pid,gk_ws_map_bits,seq,done,s?s->platform->events.first:0);
+    if(!s)return;
+    auto &m=native_adreno_method_stats;
+    snprintf(rows[1],96,"GPU alloc=%u/%u map=%u/%u import=%u/%u submit=%u/%u wait=%u/%u",
+        m[2][0],m[2][1],m[3][0],m[3][1],unsigned(native_adreno_import_diag[0]),
+        unsigned(native_adreno_import_diag[1]),m[5][0],m[5][1],m[6][0],m[6][1]);
+    gaokun_client_sample(rows[2],96);
+    auto &io=s->platform->io[5];
+    uint32_t a=~0u,b=~0u,c=~0u;
+    if(!io.read32(io.cookie,0x48,&a) && !io.read32(io.cookie,0x10058,&b) &&
+       !io.read32(io.cookie,0x11058,&c) && !io.barrier(io.cookie))
+        snprintf(rows[3],96,"GPU FSR global=%x CB0=%x CB1=%x",a,b,c);
+}

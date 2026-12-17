@@ -1,0 +1,41 @@
+{
+  "release": "D34",
+  "profile": "26C5035r",
+  "kernel": {
+    "bytes": 142983168,
+    "page_bytes": 16384,
+    "missing": 0,
+    "prelink_stubs": 0,
+    "closure_count": 88,
+    "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9"
+  },
+  "journal_after": 3265,
+  "journal_sha256_before": "63a1af661d827d5190eefc735916e9606655bc4a513fd052931a100df3cb3af7",
+  "installed_readback": {
+    "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
+    "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
+    "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "e99702f8411628d379603d539e6638205f375414e13ab3a3ea4fe38a0cead212",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "ce11e56c1b609ef424a52bc3aa539fcda4c148dd19e02466615447e75a338129",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "7cd087a95b383755890ae3efec28357c8215ca84448bac3afb49091c5837265e"
+  },
+  "files_verified": 9,
+  "free_bytes_after": 186142720,
+  "previous_sha256": "b960915aaa5f7ee96adef0d150733fa9532a0137e48401c5cb0b8ef40b7851c1",
+  "gpu_addon_bytes": 8995552,
+  "added_cdhash": {
+    "NativeAdrenoMetal": "aee752a098556b8e2a14813529b68266a0e61523",
+    "libvulkan_freedreno.dylib": "e1451ee22a53318b3438613faeb9a5245f39dfed"
+  },
+  "desktop_hardware_verified": false,
+  "boot_tested": false,
+  "display": [
+    2560,
+    1600
+  ],
+  "rotation": "CPU",
+  "unit_scale": 2
+}

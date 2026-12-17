@@ -8,7 +8,7 @@
 extern "C" {
 void gaokun_log_tick(char (*)[96],unsigned);
 void gaokun_session_start(void);
-void gaokun_gpu_launch(void);
+void gaokun_gpu_sample(char (*)[96]);
 void gaokun_touch_start(void);
 void gaokun_perf_start(void);
 void gaokun_perf_sample(char (*)[96]);
@@ -89,14 +89,14 @@ int visit(proc_t p,void *opaque) {
 void run(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"gaokun-session");
     Sample previous{};
-    bool launched=false,inputs=false;
+    bool inputs=false;
     gaokun_perf_start();
     for (;;) {
         Sample now{};
         proc_iterate(1,visit,&now,nullptr,nullptr);
-        char rows[12][96]={};
+        char rows[16][96]={};
         auto *p=now.pid;
-        snprintf(rows[0],96,"D33.4 root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
+        snprintf(rows[0],96,"D34 root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
             native_owner_root_accepted,gk_storage_verified,native_owner_cache_stage,native_owner_cache_status,
             native_owner_data_stage,native_owner_data_status,native_owner_app_cryptex_stage,native_owner_app_cryptex_status);
         snprintf(rows[1],96,"WS %d login %d Finder %d Dock %d SecurityAgent %d Setup %d",p[0],p[1],p[2],p[3],p[4],p[5]);
@@ -112,16 +112,11 @@ void run(void *,wait_result_t) {
             if (p[i]!=previous.pid[i]) IOLog("GK3Session: %s pid %d -> %d\n",names[i],previous.pid[i],p[i]);
         previous=now;
         gaokun_perf_sample(rows+6);
-        gaokun_log_tick(rows,12);
+        gaokun_gpu_sample(rows+12);
+        gaokun_log_tick(rows,16);
         if (!inputs && p[0] && native_owner_data_stage==5) {
             inputs=true;
             gaokun_touch_start();
-        }
-        if (!launched && p[0] && p[2] && p[3] && native_owner_root_accepted &&
-            native_owner_cache_stage==6 && native_owner_data_stage==5 &&
-            __atomic_load_n(&gk_scaled_frames,__ATOMIC_RELAXED)) {
-            launched=true;
-            gaokun_gpu_launch();
         }
         IOSleep(2000);
     }

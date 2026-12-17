@@ -7,6 +7,7 @@
 #include <IOKit/IOService.h>
 #include <libkern/c++/OSArray.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include "GaokunResources.h"
 #include "Profile.inc"
@@ -24,6 +25,8 @@ struct OwnerState {
     bool cold;
 };
 OwnerState state{};
+IOLock *startupLock;
+bool startupDone;
 constexpr uint32_t on=1u<<31;
 int alive(IOService *s) {
     return !s || s!=state.provider || !__atomic_load_n(&state.held,__ATOMIC_ACQUIRE) ||
@@ -252,6 +255,10 @@ void worker(void *,wait_result_t) {
         armcpu_gaokun_gpu_seal();
         gaokun_gpu_log("provider result=%u",unsigned(rc));
     }
+    IOLockLock(startupLock);
+    startupDone=true;
+    IOLockWakeup(startupLock,&startupDone,true);
+    IOLockUnlock(startupLock);
     thread_terminate(current_thread());
 }
 }
@@ -259,9 +266,24 @@ void launchNativeGpu() {
     unsigned enabled=0;
     if (!PE_parse_boot_argn("gaokun-a690-cold",&enabled,sizeof(enabled)) || enabled!=1 ||
         __atomic_exchange_n(&state.tried,1u,__ATOMIC_ACQ_REL)) return;
+    startupLock=IOLockAlloc();
+    if(!startupLock)return;
     thread_t task=nullptr;
-    if (kernel_thread_start(worker,nullptr,&task)==KERN_SUCCESS) thread_deallocate(task);
-    else gaokun_gpu_log("worker unavailable");
+    if(kernel_thread_start(worker,nullptr,&task)!=KERN_SUCCESS) {
+        gaokun_gpu_log("worker unavailable");
+        return;
+    }
+    thread_deallocate(task);
+    // The PID 1 exec hook must not race IOKit discovery. Run on a kernel
+    // stack, and wait without holding any provider or storage lock.
+    uint64_t deadline=0;
+    clock_interval_to_deadline(30,NSEC_PER_SEC,&deadline);
+    IOLockLock(startupLock);
+    while(!startupDone && IOLockSleepDeadline(startupLock,&startupDone,deadline,THREAD_UNINT)==THREAD_AWAKENED) {}
+    bool finished=startupDone;
+    IOLockUnlock(startupLock);
+    if(!finished)gaokun_gpu_log("startup deadline expired");
+
 }
 }
 extern "C" void gaokun_gpu_launch(void) { gaokun::launchNativeGpu(); }

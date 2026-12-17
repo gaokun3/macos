@@ -120,7 +120,14 @@ def entry(tree):
             a690.GPU / "GaokunKit.cpp",
         ]
         if physical:
-            platform.append(Z / "native/GaokunCold.cpp")
+            import desktop_gpu
+
+            platform += [
+                Z / "native/GaokunCold.cpp",
+                a690.MMU / "ArmSmmu4KLive.c",
+                *desktop_gpu.core(ring),
+                a690.GPU / "GaokunDesktop.cpp",
+            ]
         inc = [
             "-I" + str(p)
             for p in (gen, ring, pm4, a690.GPU, a690.KIT, a690.MMU, a690.QCOM)
@@ -149,11 +156,22 @@ def entry(tree):
                     obj,
                     [
                         *inc,
+                        "-Wno-overloaded-virtual",
                         "-mgeneral-regs-only",
                         "-Wframe-larger-than=4096",
                         f"-DGK3_DEVICE={int(physical)}",
                     ],
                 )
+                if physical and src.name == "NativeAdrenoPublish.cpp":
+                    late = gen / "NativeAdrenoPublish.late.o"
+                    run(
+                        "/opt/homebrew/opt/llvm/bin/llvm-objcopy",
+                        "--remove-section=__DATA,__mod_init_func",
+                        "--globalize-symbol=__GLOBAL__sub_I_NativeAdrenoPublish.cpp",
+                        obj,
+                        late,
+                    )
+                    obj = late
                 objs.append(obj)
             lib = gen / ("libGaokunA690" + name + ".a")
             run(
@@ -279,6 +297,7 @@ def entry(tree):
         links,
         [
             "-mgeneral-regs-only",
+            f"-DGK3_DEVICE={int(physical)}",
             "-DGK3_VERIFIED_VM="
             + str(int(physical or os.environ.get("GK3_VERIFIED_VM") == "1")),
         ],
@@ -299,7 +318,9 @@ def entry(tree):
         timers,
         *extras,
     )
-    print("Gaokun3 A690: physical provider linked" if physical else "Gaokun3: local build")
+    print(
+        "Gaokun3 A690: physical provider linked" if physical else "Gaokun3: local build"
+    )
 
 
 def lines(text, first, last):

@@ -66,13 +66,23 @@ SMR9 的 8c000003 和 S2CR9 的 03000007 表示 SID 3 及其 0xc00 别名属于 
 2. [RSC](../../gpu/native/GaokunRsc.cpp) 读 DRV2 `0x18220000` 和 TCS 偏移 `0xd00`，只使用空闲的 active TCS。先确认 MX、CX、GFX，再按实机命令库提交 MC0、SH0、ACV 和 SCM 路径上的 SN0、SN4、CE0。SN0 和 SN4 共用时钟域 3。九条命令均需 ISSUED、COMPL 及新产生的 IRQ。参考 [Linux RPMh RSC](https://github.com/torvalds/linux/blob/master/drivers/soc/qcom/rpmh-rsc.c) 和 [SCM 带宽路径](https://github.com/torvalds/linux/blob/master/drivers/firmware/qcom/qcom_scm.c)。
 3. 电源管理基于本内核是退出 UEFI 后唯一 HLOS 投票方的假设。启动阶段按 [Linux rpmhpd](https://github.com/torvalds/linux/blob/master/drivers/pmdomain/qcom/rpmhpd.c) 和 [互联框架](https://github.com/torvalds/linux/blob/master/drivers/interconnect/core.c) 的同步前策略，CX 和 MX 取命令库上限，MC0 和 SH0 保持较高带宽，GFX 请求最低工作点。未从上一轮 Linux 的寄存器残值推导本次投票。尚未实现共享客户动态汇总、撤票、温控和正常关停，只供短测。
 4. 真机 Linux 记录为 10 组流匹配寄存器、10 个上下文、36 位物理输出。旧方案需要 12 组流匹配寄存器，且页表指定了 40 位输出。现在用 [三组掩码匹配](../../gpu/native/sc8280xp-streams.patch)，GPU 两条 SID 0、1，GMU 一条 SID 5，掩码均为 `0xc00`。在电源、时钟及错误中断准备好后，检查 CM3 复位、RSCC 空闲、HFI、全局状态、每个上下文和全部流槽，选择未占用的槽和两个 ASID。只将已确认无效的目标槽置 FAULT，再按 CB0 和 CB1 分别安装映射。实时读回匹配值和屏蔽位。PCIe NVMe 所在 SMMUv3 与此隔离。
-5. [冷启动](../../gpu/native/GaokunStart.cpp) 要求 GMU 四条 HFI 应答，再打开 GX，确认 SQE 停止且读写指针为空。先提交 CP 初始化并验证 fence，再进行 [GPU PAS 13](native/GaokunPas.inc) 的 INIT_IMAGE、MEM_SETUP、签名镜像装载、AUTH_AND_RESET。保留区 `0x8bf00000` 长 8 KiB，仅使用签名镜像所需的 4 KiB。中断返回保留 x6 会话，监控器和服务返回值都要成功，认证失败停止。
-6. [命令环](../../gpu/native/GaokunCp.cpp) 使用私有页。成功要求 `status=0 step=16`、九条投票确认、HFI 应答位图 `c6`、PAS 阶段 5、实际提交大于零、非零 trial fence 与完成值相等，以及 8×8 像素源区、旋转目标和保护区零错误。仅有 `submitted` 可能只是初始化。未完成的硬件事务不会重试或复用 DMA 缓冲。
+5. [冷启动](../../gpu/native/GaokunStart.cpp) 要求 HFI 应答和 GX 开启，确认 SQE 停止且读写指针为空。运行时设备树禁用 zap-shader，本机在 CP 初始化后的信任寄存器读回为 0。D33.4 的 PAS=5 误用了认证状态名，D34 把此路径单独记录为 `TrustCleared`（6）。`Verified`（5）仅用于实际通过签名 PAS 的路径。
+6. [命令环](../../gpu/native/GaokunCp.cpp) 要求 `status=0 step=17`、九条投票确认、HFI 应答位图 `c6`、实际提交数与完成 fence 对应、初始化之后的 trial fence 和读回值相等，8×8 像素源区、旋转目标和保护区均无错误。第 16 步还在读回。#3265 有 113 条有效记录，零缺失、零 panic，离屏自检通过，桌面仍由 CPU 合成。最后一次采样的帧间隔达 32.65 秒。
 
-### 如何判断停止位置
+## 3　D34 物理桌面
 
-查看 `summary.json` 内 `a690_events` 并对照 `critical.json`。没有事件时先确认本次是否进入桌面。出现 `irq claim` 表示开始检查 GIC，`TCS` 表示已读取 DRV2，`DMA` 表示已检查页属性，`MMU ID` 表示已访问通电后的 GPU SMMU。随后是 HFI、GX、CP、PAS 和像素回读。只有 `a690_verified=true` 且本次日志无缺失才作为通过证据。
+[打包工具](../../tools/desktop_addon.py) 校验 macOS 27 的两个 arm64e 镜像，复用现有 Turnip 和 metal2vulkan，生成含五个 bundle 文件及 `NativeAdrenoMetal.publish` 的六文件 addon。缺少发布标记会走插件的自测分支。原有四个信任模块保持不变，只追加这两个 CDHash。内核固定整个 addon 的摘要。PID 1 挂载 Data 后，六个文件都已写入或核对一致且保护操作未报错，才启动 GPU 工作线程。启动线程等待完成，设有 30 秒上限。菜单不启用 CPU Metal、匿名 JIT 特例或 GPU 旋转。
 
-## 3　用户态与性能
+[GaokunDesktop](../../gpu/native/GaokunDesktop.cpp) 沿用 CB1 及实测三路流 ID。CB0 的静态表只作启动布局校验。硬件只编程一次，指向 34 位输入、36 位输出的动态表，预先将四段 CP 私有范围的 21 个叶子装入同一 VM，无用户句柄。页表按需分配。用户缓冲区按 16 KiB 主机页隔离，显卡按 4 KiB 映射。请求 768 MiB WC 池，连续内存不足时使用分散 BO。片上 GMEM 根据 [MSM 查询](../a690-msm.json) 取 4 MiB。当前只有一个 GPU 地址空间，直接提交仅给平台签名的 WindowServer，普通应用独立提交尚未开放。
 
-先用受限的 IOSurface 导入和完成栅栏接通单个实机表面，再接入 Metal 提交、WindowServer 合成与显示。分别统计 CPU 拷贝、GPU 提交和完成、呈现延迟、温度与降频。验证调频及热保护后再提高运行点。旧的 Linux 测试不计入原生验收。
+查看 `make logs` 的输出与 `summary.json`，依次检查下列证据。
+
+| 检查点 | 日志证据 |
+| --- | --- |
+| Data | `owner Data: GPU addon 6 files`，保护无错，GPUBundles stage 5 |
+| GPU | `CB0 dynamic rc=0`、21 个叶子、PM4 校验、两个服务注册、`desktop publish=0` |
+| 插件 | `GPU WS` 与当前 WindowServer PID 一致，`images=6` 表示 NativeAdrenoMetal 和 Turnip 均已映射。标记 6800 为进入，6801 为找到库，6802 为创建设备，6803 为返回设备。68f1 和 68f2 分别为库未找到、创建设备失败 |
+| 渲染 | 检查客户端打开、分配、映射、导入、提交、等待和完成。全局及 CB0、CB1 的 FSR 和错误 IRQ 应保持零。自检 fence 为 2，后续需同时观察提交、完成和 GOP 实际呈现增长 |
+| 交互 | 计数连续增长后核对触摸区间的实际帧间隔。桌面静止时无需持续重绘。自动判定保守地要求两个连续增长的采样区间，不能单凭注册或离屏自检推断 FPS |
+
+如果新启动缺少日志头，故障尚未到达 NVMe 记录点，保留先前样本。已部署版本的启动清单保存在 [D34 记录](../../evidence/d34.json)。回滚命令 `make restore-d334` 只切换 p5，保留 p9 上已有文件。GPU 旋转要先打通横屏路径，不能只靠 `fb-gpu=1`。

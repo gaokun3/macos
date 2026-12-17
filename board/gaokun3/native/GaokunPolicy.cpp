@@ -13,10 +13,10 @@
 #include "GaokunImages.h"
 namespace GkImages {
 const uint8_t *loadPolicy();
-const uint8_t *loadPolicy() {
+static const uint8_t *payload(const char *key,uint64_t expected,const uint8_t *hash) {
     IORegistryEntry *entry = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
     if (!entry) return nullptr;
-    OSData *property = OSDynamicCast(OSData, entry->getProperty("RootPolicies"));
+    OSData *property = OSDynamicCast(OSData, entry->getProperty(key));
     uint64_t physical = 0, length = 0;
     if (property && property->getLength() == 16) {
         const auto *data = static_cast<const uint8_t *>(property->getBytesNoCopy());
@@ -24,7 +24,7 @@ const uint8_t *loadPolicy() {
         memcpy(&length,data+8,sizeof(length));
     }
     entry->release();
-    if (!physical || (physical & 16383) || length != prefix+hashBytes ||
+    if (!physical || (physical & 16383) || length != expected ||
         physical > UINT64_MAX - length) return nullptr;
     IOMemoryDescriptor *descriptor = IOMemoryDescriptor::withPhysicalAddress(physical, length, kIODirectionIn);
     if (!descriptor) return nullptr;
@@ -49,11 +49,24 @@ const uint8_t *loadPolicy() {
     SHA256_Init(&sha);
     SHA256_Update(&sha,bytes,length);
     SHA256_Final(digest,&sha);
-    if (memcmp(digest,policyDigest,32)) {
-        IOLog("D31: RootPolicies digest rejected\n");
+    if (memcmp(digest,hash,32)) {
+        IOLog("D34: %s digest rejected\n",key);
         return nullptr;
     }
-    IOLog("D31: pinned root payloads verified, %u chunks\n",hashBytes/32);
-    return bytes+prefix;
+    return bytes;
 }
+const uint8_t *loadPolicy() {
+    auto *p=payload("RootPolicies",prefix+hashBytes,policyDigest);
+    return p?p+prefix:nullptr;
+}
+#include "DesktopPayload.h"
 } // namespace GkImages
+
+extern "C" int native_ram_block_gpu_addon(const uint8_t **,uint64_t *);
+extern "C" int native_ram_block_gpu_addon(const uint8_t **data,uint64_t *bytes) {
+    if(!data || !bytes)return 0;
+    using namespace GkImages;
+    *data=payload("GpuAddon",addonLength,addonDigest);
+    *bytes=*data?addonLength:0;
+    return *data!=nullptr;
+}

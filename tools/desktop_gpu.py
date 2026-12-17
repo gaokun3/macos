@@ -1,0 +1,215 @@
+"""Gaokun3 physical GPU objects. Adapt the pinned pipa sources only in the build tree."""
+
+import json
+import os
+import shutil
+import subprocess as sp
+import sys
+
+from d30 import R, require
+from stack import U, X, read, run
+
+SOURCE = X / "src/Adreno650"
+GPU = R / "gpu/native"
+
+
+def edit(text, start, end, body):
+    a = text.index(start)
+    return text[:a] + body + text[text.index(end, a + len(start)) :]
+
+
+def core(ring):
+    pins = json.loads((R / "sources.json").read_text())
+    require(
+        read("git", "-C", SOURCE, "rev-parse", "HEAD") == pins["xVanTuring/Adreno650"]
+        and not read("git", "-C", SOURCE, "status", "--porcelain", "-uno"),
+        "Adreno650 input changed",
+    )
+    names = [
+        "SmmuContext",
+        "SmmuMemory",
+        "Memory",
+        "Cpu",
+        "Vm",
+        "Submit",
+        "Timer",
+        "UserClient",
+        "Publish",
+    ]
+    for src in SOURCE.glob("*.h"):
+        if src.name not in ("NativeAdrenoRing.h", "NativeAdrenoCpInit.h"):
+            shutil.copyfile(src, ring / src.name)
+    for name in names:
+        src = SOURCE / f"NativeAdreno{name}.cpp"
+        shutil.copyfile(src, ring / src.name)
+    run("git", "apply", "--no-index", GPU / "a690-host16k.patch", cwd=ring)
+    # ArmSmmu4KLive uses the newer, sparse page provider. Take its matching
+    # pair from the same revision as the ring and use pipa's 650 VM logic.
+    for name in ("NativeAdrenoSmmuMemory", "NativeAdrenoSmmuContext"):
+        for ext in (".cpp", ".h"):
+            src = X / "src/Adreno740" / (name + ext)
+            (ring / src.name).write_text(
+                src.read_text().replace(
+                    "    NativeAdrenoNotePhase(NativeAdrenoPhaseTable,bytes);", ""
+                )
+            )
+    vm = ring / "NativeAdrenoVm.cpp"
+    newer = (X / "src/Adreno740" / vm.name).read_text()
+    sig = "static bool validBinding("
+    binding = newer[newer.index(sig) : newer.index("\n}", newer.index(sig))]
+    s = edit(vm.read_text(), sig, "\n}", binding)
+    s = edit(
+        s,
+        "if(r.arena && overlap(span.physical,span.bytes,",
+        "return kIOReturnBadArgument;",
+        "if(r.arena && r.tables->overlaps(span.physical,span.bytes))",
+    )
+    vm.write_text(s)
+    header = ring / "NativeAdrenoVm.h"
+    s = (
+        header.read_text()
+        .replace("NativeAdrenoMemory *tables;", "NativeAdrenoTablePages *tables;")
+        .replace(
+            "    IOReturn detach();",
+            "    IOReturn installCp(const ArmSmmu4KRange *, size_t);\n    IOReturn detach();",
+        )
+    )
+    require("installCp(" in s, "A650 VM extension point")
+    header.write_text(s)
+    with (ring / "NativeAdrenoVm.cpp").open("a") as f:
+        f.write('\n#include "GaokunFixed.inc"\n')
+    submit = ring / "NativeAdrenoSubmit.cpp"
+    # Never reset or write a second doorbell in response to a late fence.
+    # The pipa stall dump also reads A7xx BV registers absent from this CP.
+    s = edit(
+        submit.read_text(),
+        "static void peekIb(",
+        "/* The IBs of the last submissions:",
+        "",
+    )
+    s = edit(
+        s,
+        "/* A stage runs once per stalled fence:",
+        "IOReturn NativeAdrenoSubmit::wait(",
+        """void NativeAdrenoSubmit::noteStall(uint32_t observed,const NativeAdrenoRingClock *) {
+    native_adreno_stall[0]=observed+1;
+    native_adreno_stall[1]=native_adreno_stall[1]+1;
+}
+""",
+    )
+    submit.write_text(s.replace("native_adreno_unstick[13]=timeout_us;", ""))
+    pub = ring / "NativeAdrenoPublish.cpp"
+    s = pub.read_text().replace('"backboardd"', '"WindowServer"')
+    # One hardware address space. Restrict direct IB submission to the platform
+    # compositor and its owning task. Leave the normal XNU MAC/filter gates intact.
+    s = edit(
+        s,
+        "/* The two sandbox gates",
+        'extern "C" volatile uint32_t native_adreno_trace_stage;',
+        """
+extern "C" int csproc_get_platform_binary(struct proc *);
+extern "C" struct proc *current_proc(void);
+extern "C" const char *csproc_get_identity(struct proc *);
+extern "C" void gaokun_gpu_log(const char *, ...);
+static uint32_t gkPluginStep;
+static bool desktopTask() {
+    char name[20]={};
+    proc_selfname(name,sizeof name);
+    const char *identity=csproc_get_identity(current_proc());
+    return !strcmp(name,"WindowServer") && csproc_get_platform_binary(current_proc()) &&
+        identity && !strcmp(identity,"com.apple.WindowServer");
+}
+""",
+    )
+    s = edit(
+        s,
+        "    /* Progress markers:",
+        "    shiftName(native_adreno_metal_diag.opener);",
+        """
+    if(owningTask!=current_task())return kIOReturnNotPermitted;
+    if((type>>16)==NativeAdrenoPluginOpenType && (type&0xff00)==0x6800 && desktopTask()) {
+        __atomic_store_n(&gkPluginStep,type&0xffff,__ATOMIC_RELAXED);
+        return kIOReturnUnsupported;
+    }
+    if(type!=NativeAdrenoPluginOpenType)return kIOReturnUnsupported;
+    if(!desktopTask())return kIOReturnNotPermitted;
+""",
+    )
+    s = edit(
+        s,
+        "    /* IOService::newUserClient attaches",
+        "    /* limit caps",
+        """
+    if(!provider || !connection->attach(provider)) {
+        connection->release();
+        return kIOReturnNotAttached;
+    }
+    if(!connection->start(provider)) {
+        connection->detach(provider);
+        connection->release();
+        return kIOReturnNotReady;
+    }
+    const bool kernel=false;
+    char opener[20]={};
+    proc_selfname(opener,sizeof opener);
+""",
+    )
+    s = edit(
+        s,
+        "    if(type==NativeAdrenoScanoutType)",
+        "    if(type==NativeAdrenoMailboxType)",
+        """
+    if(!desktopTask() || type==NativeAdrenoScanoutType || type==NativeAdrenoMailboxType)
+        return kIOReturnNotPermitted;
+""",
+    )
+    s = edit(
+        s,
+        "    if(method>=NativeAdrenoHandoffBase",
+        "    if(method==NativeAdrenoMethodBoCpuUnmap",
+        """
+    if(method>=NativeAdrenoHandoffBase || method==NativeAdrenoExportMethod)
+        return kIOReturnUnsupported;
+""",
+    )
+    s = s.replace(
+        "    /* One entry per ABI method;",
+        """    if(!desktopTask())return kIOReturnNotPermitted;
+    /* One entry per ABI method;""",
+    )
+    s = s.replace(
+        'service->setName("NativeAdrenoGpu");', 'service->setName("NativeAdrenoGPU");'
+    )
+    require(
+        "NativeSandboxGrant" not in s and 'service->setName("NativeAdrenoGPU")' in s,
+        "publication drift",
+    )
+    s = edit(
+        s, "    /* The mailbox page and its poller", "    IOLockUnlock(g.lock);", ""
+    )
+    s = s.replace("volatile bool gPollerStarted=false;", "")
+    pub.write_text(s + '\n#include "GaokunStats.inc"\n')
+    return [ring / f"NativeAdreno{name}.cpp" for name in names]
+
+
+def accelerator(tree):
+    # Use the 26C5035r audited class. device_abi supplies the same three
+    # original imports for the two IOAccelerator subclasses only once.
+    for name in ("Adreno740", "AdrenoMetal"):
+        target = tree / "drivers" / name
+        if not target.exists():
+            target.symlink_to(U / "drivers" / name)
+    env = dict(
+        os.environ,
+        UNIXNU_XNU_TARGET="macosx",
+        UNIXNU_XNU_ARCH="arm64e",
+        UNIXNU_IPSW_BUILD="26C5035r",
+        UNIXNU_IOS_VERSION="27.0",
+    )
+    sp.run(
+        [sys.executable, tree / "scripts/build-adreno740-accelerator.py"],
+        env=env,
+        cwd=tree,
+        check=True,
+    )
+    return tree / "build/adreno740-accelerator/NativeAdrenoAccelerator.late.o"

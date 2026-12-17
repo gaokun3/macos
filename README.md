@@ -1,15 +1,15 @@
 # Gaokun3 原生 macOS 27.3
 
-华为 MateBook E Go，SC8280XP，Adreno 690，26C5035r。目前 p5 只显示 **macOS 27.3 - D33.2 Touch / EPSS / A690**。D30 的原启动载荷已从 p5 移除，Mac 保留已核验备份。可从 Ubuntu p12 恢复已进桌面的 D31.1，仍保持一个启动项。
+华为 MateBook E Go，SC8280XP，Adreno 690，26C5035r。p5 单项 **macOS 27.3 - D34 A690 Metal / Touch** 已[写入并回读](evidence/d34.json)。[D33.4 启动 #3265](evidence/d33.4.json) 证实原生 A690 离屏命令与像素校验成功。D34 首次接入 WindowServer，桌面硬件渲染仍待实机验证。
 
 ## 实机短测
 
-1. 手动关机再开机，进入 D33.2。请先保存其他工作。首次硬件接管可能造成卡死、黑屏或复位。
-2. 看到 Finder 和 Dock 后，轻触 Dock 图标，尝试拖动窗口或双指滚动约 15 秒。D33.2 使用 2560×1600 全分辨率和 2 倍缩放，用内置 I²C 触屏模拟绝对指针。磁吸键盘和触摸板待接入。内核会自动尝试向独立内存页提交 A690 固定命令。屏幕仍由 CPU Metal 合成。
-3. **测试后回到 Ubuntu p12。** 启动使用较高的共享电源和带宽请求，尚无完整的温控、降档或退出流程。请勿长期驻留，异常发热时立即结束。
-4. Mac 上运行 `make logs`，仅读取预留文件 `GK3LOG.BIN`。默认主机为 `192.168.26.128`，地址变化时用 `make logs HOST=新地址`。默认只解析部署后新的原生启动。原始文件和解析结果在 `.local/journal/`，日志可能含设备信息，请勿公开上传。
+1. 保存工作后手动关机再开机，选择 D34。第一次启动会在 p9 的 `/Library/GPUBundles` 安装 NativeAdrenoMetal 插件和发布标记。D34 没有 CPU Metal 兜底，若发现失败，可能只看到启动文字、黑屏或自动重启。
+2. 看到 Finder 和 Dock 后，轻触图标，连续拖动窗口约 15 秒。保持 2560×1600 横屏和 2 倍缩放。旋转送帧由 CPU 完成，触屏模拟绝对指针。磁吸键盘和触摸板仍待接入。
+3. **测试后回到 Ubuntu p12。** 启动使用较高的共享电源和带宽请求，温控和撤票流程尚未完成。明显发热、黑屏卡住或重启时直接回 p12，无需重跑。
+4. Mac 上运行 `make logs`，只读提取 `GK3LOG.BIN`，默认主机为 `192.168.26.128`，地址变化时用 `make logs HOST=新地址`。默认只解析部署后的新启动。原始文件和结果存入 `.local/journal/`，日志可能含设备信息，请勿公开上传。
 
-`submitted` 来自硬件命令环的实际提交计数。只有 GMU 应答、PAS 认证、指定 CP fence 和 PM4 读回全部通过，才能确认本次离屏测试成功。不要按屏幕速度判断 GPU 是否工作。[实机进展及故障判读](board/gaokun3/PORTING.md) 和 [D32.1 冷启动实测](evidence/d32.json) 和 [D33 安装记录](evidence/d33.json) 保留了验收条件。
+[实机记录和日志判读](board/gaokun3/PORTING.md) 区分 `a690_verified` 离屏自检和 `desktop_gpu.verified` 桌面提交。桌面流畅度还要结合触摸期间的出帧间隔和实机操作体验。
 
 ## 构建和部署
 
@@ -19,8 +19,9 @@
 | `make package` | 校验已有本地包，不部署 |
 | `make verify` | 用已部署版本的本地清单只读核对 p5 |
 | `make update` | 从 p12 更新单个测试项，校验新载荷后切换菜单，重新只读挂载核验后清掉旧测试载荷 |
+| `make restore-d334` | 从本机已校验备份恢复 D33.4 单项，沿用 CPU Metal 桌面和离屏 PM4 |
 | `make restore-desktop` | 通过 p12 把单项菜单恢复到 D31.1，不启动 A690 |
 
 部署不设置 BootNext，不重启。各版共用 p9 Data，恢复启动项不会还原系统运行时写入。保留 Mac 上的 `.build/native/` 及 `.local/backups/`，恢复工具要用到已核验的原始文件和安装清单。
 
-本机使用 Xcode、iPhoneOS SDK、Homebrew LLVM、dtc、Python 3.11 以上版本及 [固定依赖](sources.json)。还需本机 D30 备份、`.local/firmware/` 中三份 GPU 固件及 `.build/gaokun3/ipsw/26C5035r/` 中对应原始镜像。源码包不包含系统镜像、专有固件、设备身份或用户卷。历史实验可查 Git 版本 `9450a07`。
+本机使用 Xcode、iPhoneOS SDK、Homebrew LLVM、dtc、Python 3.11 以上版本及 [固定依赖](sources.json)。还需本机已签名的 `.build/build/adreno-metal-plugin-macos27/`、D30 备份、`.local/firmware/` 中三份 GPU 固件及 `.build/gaokun3/ipsw/26C5035r/` 中对应原始镜像。源码包不包含系统镜像、专有固件、设备身份或用户卷。历史实验可查 Git 版本 `9450a07`。

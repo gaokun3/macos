@@ -116,6 +116,13 @@ int zap(void *ctx, const Device &d, NativeAdrenoRing &ring) {
 #endif
 }
 } // namespace
+#if GK3_DEVICE
+int startDesktop(Platform &,Cp &,NativeAdrenoRingClock,int (*)(void *,uint32_t,uint32_t *));
+int publishDesktop(Platform &p,Cp &cp) {
+    if(observe(p)) return -218;
+    return startDesktop(p,cp,timer(p),readReg);
+}
+#endif
 Failure startHardware(Device &d, Platform &p, Cp &cp) {
     if (d.step != Step::Prepared || p.held || p.device || p.gpuAllowed ||
         p.zap.stage != Zap::Empty || p.rsc.stage != Rsc::Idle) return Failure::State;

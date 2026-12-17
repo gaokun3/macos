@@ -11,6 +11,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+import desktop_addon
 from d30 import HASH, KERNEL, MENU, B, R, digest, require
 from device import LLVM, OUT
 from rebuild import OS, C, U, Z, props
@@ -23,9 +24,21 @@ TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
 
 
-def menu(release="D33.4", *, single=False):
+def menu(release="D34", *, single=False):
     require(
-        release in {"D31", "D31.1", "D32", "D32.1", "D33", "D33.1", "D33.2", "D33.3", "D33.4"},
+        release
+        in {
+            "D31",
+            "D31.1",
+            "D32",
+            "D32.1",
+            "D33",
+            "D33.1",
+            "D33.2",
+            "D33.3",
+            "D33.4",
+            "D34",
+        },
         "unknown release",
     )
     text = (B / "D30-Screen.toml").read_bytes()
@@ -50,15 +63,22 @@ def menu(release="D33.4", *, single=False):
         a for a in old["entry"][0]["args"].split() if a.partition("=")[0] not in skip
     ]
     args.extend(["gaokun-native=1", "gaokun-cpu-metal=1", "gaokun-timer-check=1"])
-    if release.startswith(("D32", "D33")):
+    if release.startswith(("D32", "D33", "D34")):
         args.append("gaokun-a690-cold=1")
-    if release.startswith("D33"):
+    if release.startswith(("D33", "D34")):
         args[args.index("gaokun3-cpufreq=0")] = "gaokun3-cpufreq=1"
         args.append("gaokun-touch=1")
         if release == "D33.1":
             args[args.index("offline-legacy-unit-scale=2")] = (
                 "offline-legacy-unit-scale=1"
             )
+    if release == "D34":
+        args = [
+            a
+            for a in args
+            if a.partition("=")[0] not in ("gaokun-cpu-metal", "cpu-metal-jit")
+        ]
+        args.append("gpu-addon=1")
     require(
         len(" ".join(args)) < 1024
         and len({a.partition("=")[0] for a in args}) == len(args),
@@ -83,9 +103,11 @@ args = "{" ".join(args)}"
         and cfg == old,
         "D30 changed",
     )
-    if single or release.startswith(("D32", "D33")):
+    if single or release.startswith(("D32", "D33", "D34")):
         if release.startswith("D33"):
             new = new.replace(b"Native / Log", b"Touch / EPSS / A690")
+        if release == "D34":
+            new = new.replace(b"Native / Log", b"A690 Metal / Touch")
         if release.startswith("D32"):
             new = new.replace(b"Native / Log", b"A690 Cold / Log")
         before = new.split(b"[[entry]]", 1)[0].replace(
@@ -101,7 +123,7 @@ args = "{" ".join(args)}"
     return new
 
 
-def adt(path):
+def adt(path, desktop=False):
     sys.path.insert(0, str(U / "scripts"))
     from unixnu.devicetree import generate
     from unixnu.profiles import merge
@@ -114,12 +136,14 @@ def adt(path):
         merge(OS, tomllib.loads((Z / "board.toml").read_text())),
         unique_chip_id=hex(identity),
         trust=True,
-        addon=False,
+        addon=desktop,
         root_policies=True,
     )
     new = props(dt)
     node = old[chosen + "/memory-map"]
-    require(node.pop("GpuAddon") == bytes(16), "invalid D30 GPU payload slot")
+    require(node.get("GpuAddon") == bytes(16), "invalid D30 GPU payload slot")
+    if not desktop:
+        del node["GpuAddon"]
     node["RootPolicies"] = bytes(16)
     require(len(new[chosen]["random-seed"]) == 256, "seed size")
     old[chosen]["random-seed"] = new[chosen]["random-seed"]
@@ -177,7 +201,6 @@ def abi(folder):
         "_gaokun_nvme_probe",
         "_native_legacy_swap_accepted_count",
         "_gk_scaled_frames",
-        "_gaokun_cpu_metal_probe",
         "startColdProvider",
         "gpuPasCall",
     ):
@@ -193,6 +216,7 @@ def abi(folder):
             b"Gaokun3 D33.2 macOS 27.3 26C5035r",
             b"Gaokun3 D33.3 macOS 27.3 26C5035r",
             b"Gaokun3 D33.4 macOS 27.3 26C5035r",
+            b"Gaokun3 D34 macOS 27.3 26C5035r",
         )
     ):
         for symbol in (
@@ -219,6 +243,7 @@ def abi(folder):
             or b"Gaokun3 D33.2 macOS" in contents
             or b"Gaokun3 D33.3 macOS" in contents
             or b"Gaokun3 D33.4 macOS" in contents
+            or b"Gaokun3 D34 macOS" in contents
         ):
             require(
                 touch
@@ -227,7 +252,9 @@ def abi(folder):
                 "missing input or EPSS",
             )
             release = (
-                "D33.4"
+                "D34"
+                if b"Gaokun3 D34 macOS" in contents
+                else "D33.4"
                 if b"Gaokun3 D33.4 macOS" in contents
                 else "D33.3"
                 if b"Gaokun3 D33.3 macOS" in contents
@@ -249,6 +276,26 @@ def abi(folder):
             "unrecognized journal version",
         )
         release = "D31"
+    if release == "D34":
+        for symbol in (
+            "_native_adreno_accelerator_allocate",
+            "_native_adreno_publish",
+            "_gaokun_gpu_sample",
+            "NativeAdrenoVm9installCp",
+            "AGXDeviceUserClient",
+        ):
+            require(symbol in nm, "missing hardware desktop interface " + symbol)
+        require(
+            "_gaokun_cpu_metal_probe" not in nm
+            and b"NativeAdrenoMetalDevice" in contents
+            and b"cpu-metal-jit" not in contents
+            # The base UniXNU XNU has the NativeSandboxGrantProcess property
+            # reader. The physical driver neither sets it nor issues a grant.
+            and b"NativeSandboxGrant\x00" not in contents,
+            "wrong GPU provider or policy",
+        )
+    else:
+        require("_gaokun_cpu_metal_probe" in nm, "missing original software provider")
     root = (folder / "System.vroot").read_bytes()
     require(
         struct.unpack_from("<8sQQQ", root) == (b"VROOTB01", 1, 3, len(root))
@@ -275,6 +322,17 @@ def package(*, installed=False, reference=None):
     original = max((R / ".local/backups").glob("D30-Screen-*"))
     for path, h in HASH.items():
         require(digest(original / path) == h, "invalid backup " + path)
+    desktop = release == "D34"
+    targets = TARGETS + ([D31 + ".gpuaddon"] if desktop else [])
+    base = original / (KERNEL + ".trustcache")
+    trust = folder / "Desktop.trustcache" if desktop else base
+    if desktop:
+        addon = folder / "Desktop.gpuaddon"
+        desktop_addon.validate(addon, trust, base)
+        require(
+            bytes.fromhex(digest(addon)) in (folder / "kernel.macho").read_bytes(),
+            "unbound GPU addon",
+        )
     dest = OUT / "packages" / name
     dest.parent.mkdir(exist_ok=True)
     if not dest.exists():
@@ -284,24 +342,27 @@ def package(*, installed=False, reference=None):
             (tree / D31).parent.mkdir(parents=True)
             shutil.copyfile(folder / "kernel.macho", tree / D31)
             shutil.copyfile(folder / "System.vroot", tree / (D31 + ".vroot"))
-            shutil.copyfile(
-                original / (KERNEL + ".trustcache"), tree / (D31 + ".trustcache")
+            shutil.copyfile(trust, tree / (D31 + ".trustcache"))
+            if desktop:
+                shutil.copyfile(addon, tree / (D31 + ".gpuaddon"))
+            (tree / (D31 + ".adt")).write_bytes(
+                adt(original / (KERNEL + ".adt"), desktop)
             )
-            (tree / (D31 + ".adt")).write_bytes(adt(original / (KERNEL + ".adt")))
             (tree / MENU).write_bytes(menu(release))
-            hashes = {path: digest(tree / path) for path in TARGETS}
+            hashes = {path: digest(tree / path) for path in targets}
             (tree / "sha256.json").write_text(json.dumps(hashes, indent=2) + "\n")
             tree.rename(dest)
     manifest = json.loads((dest / "sha256.json").read_text())
     require(
-        manifest == {p: digest(dest / p) for p in TARGETS}
+        manifest == {p: digest(dest / p) for p in targets}
         and manifest[D31] == name
-        and manifest[D31 + ".trustcache"] == HASH[KERNEL + ".trustcache"]
+        and manifest[D31 + ".trustcache"] == digest(trust)
+        and (not desktop or manifest[D31 + ".gpuaddon"] == digest(addon))
         and manifest[D31 + ".vroot"] == digest(folder / "System.vroot")
         and (dest / MENU).read_bytes() == menu(release),
         "package drift",
     )
-    expected = props(adt(original / (KERNEL + ".adt")))
+    expected = props(adt(original / (KERNEL + ".adt"), desktop))
     got = props((dest / (D31 + ".adt")).read_bytes())
     for d in (expected, got):
         require(len(d["/device-tree/chosen"].pop("random-seed")) == 256, "random seed")

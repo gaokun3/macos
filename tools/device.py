@@ -7,6 +7,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+import desktop_addon
+import desktop_gpu
 import native_volumes
 import rebuild
 from d30 import R, digest, require
@@ -55,7 +57,7 @@ def modules(tree, out, cc):
         )
     )
     driver = compile_obj(SOURCE / "GaokunNvme.cpp", True)
-    metal = compile_obj(BOARD / "package/GaokunCpuMetal.cpp", True)
+    metal = desktop_gpu.accelerator(tree)
     make_transport(out)
     touch = compile_obj(SOURCE / "GaokunTouch.cpp", True)
     bindings(out, driver, metal, hid=touch)
@@ -109,8 +111,7 @@ def configure():
     with (patches / "series").open("a") as f:
         for name in (
             "user-va47.patch",
-            "cpu-metal-observe.patch",
-            "renderer-vm.patch",
+            "desktop-metal.patch",
             public,
             "native-isa.patch",
             "native-journal.patch",
@@ -125,7 +126,7 @@ def configure():
     root = rebuild.OS["root"]
     os.environ.update(
         GK3_DEVICE="1",
-        GK3_CPU_METAL="1",
+        GK3_CPU_METAL="0",
         XNU_SOURCE_STORAGE="1",
         XNU_OWNER_ROOT_AUDIT="1",
         XNU_OWNER_ROOT_TRUST="1",
@@ -146,6 +147,7 @@ def build():
     configure()
     rebuild.configure()
     native_volumes.build()
+    desktop_addon.stage(OUT)
     baseline = OUT / "previous"
     active = rebuild.KERNEL.parent
     require(not baseline.exists(), "previous build in progress")
@@ -176,11 +178,17 @@ def build():
             "gaokun_mount_summary",
             "gaokun_data_provider",
             "gk_image_hashes",
-            "gaokun_cpu_metal_probe",
+            "native_adreno_accelerator_allocate",
+            "native_adreno_publish",
+            "AGXAccelerator",
+            "NativeAdrenoVm::installCp",
+            "NativeAdrenoUserClient::open",
+            "gaokun_gpu_sample",
             "gaokun_clock_interface_probe",
         ):
             require(name in syms, "missing " + name)
         for name in (
+            "gaokun_cpu_metal_probe",
             "gaokun_irq_sample",
             "gaokun_relay_state",
             "exerciseProvider(",
@@ -191,7 +199,12 @@ def build():
         if not dest.exists():
             active.rename(dest)
         require(digest(dest / "kernel.macho") == report["sha256"], "bad candidate")
-        for n in ("System.vroot", "roots.json"):
+        for n in (
+            "System.vroot",
+            "roots.json",
+            "Desktop.gpuaddon",
+            "Desktop.trustcache",
+        ):
             shutil.copyfile(OUT / n, dest / n)
         shutil.copyfile(
             rebuild.S / "tree/build/gaokun3/StorageAddresses.S",

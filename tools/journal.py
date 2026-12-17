@@ -57,12 +57,32 @@ def performance(hud):
         if not re.search(r"^GOP accepted=", text, re.MULTILINE):
             continue
         values = {"ms": ms}
+        if match := re.search(r"^WS (\d+) login ", text, re.MULTILINE):
+            values["session_pid"] = int(match[1])
         for row in text.splitlines():
             group = row.split(" ", 1)[0]
-            if group not in {"GOP", "EPSS", "FRAME", "COST", "TP", "TPERR", "CONTACT"}:
+            if group not in {
+                "GOP",
+                "EPSS",
+                "FRAME",
+                "COST",
+                "TP",
+                "TPERR",
+                "CONTACT",
+                "GPU",
+            }:
                 continue
             for field, value in re.findall(r"(\w+)=([0-9a-fA-F]+(?:/\d+)?)", row):
-                if field in {"result", "last"}:
+                if field in {
+                    "result",
+                    "last",
+                    "images",
+                    "global",
+                    "CB0",
+                    "CB1",
+                    "rc",
+                    "mark",
+                }:
                     data = int(value, 16)
                 elif "/" in value:
                     data = list(map(int, value.split("/")))
@@ -108,6 +128,77 @@ def performance(hud):
     return {"samples": measurements, "intervals": intervals}
 
 
+def desktop_evidence(samples, events, summary):
+    """Require the same WS and rising hardware fences alongside visible presents."""
+    registered = all(
+        any(e.startswith(prefix) for e in events)
+        for prefix in (
+            "GK3GPU CB0 dynamic rc=0 ",
+            "GK3GPU NativeAdrenoGPU registered chip=6090000 gmem=4194304",
+            "GK3GPU AGXAccelerator registered id=",
+            "GK3GPU desktop publish=0",
+        )
+    )
+    fields = ("GPU.global", "GPU.CB0", "GPU.CB1", "GPU.irq")
+    active = [r for r in samples if r.get("GPU.opens", 0) > 0]
+    faults = [r["ms"] for r in samples if any(r.get(k, 0) for k in fields)]
+    consecutive = best = 0
+    advancing = []
+    previous = None
+    for r in samples:
+        valid = (
+            r.get("GPU.WS", 0) > 0
+            and r["GPU.WS"] == r.get("session_pid")
+            and r.get("GPU.images", 0) == 6
+            and r.get("GPU.mark", 0) == 0x6803
+            and r.get("GPU.opens", 0) > 0
+            and r.get("GPU.selectors", 0) > 0
+            and r.get("GPU.submitted", 0) >= r.get("GPU.completed", 0) > 2
+            and r.get("GPU.submit", [0, 0])[0] > r.get("GPU.submit", [0, 0])[1]
+            and all(r.get(k) == 0 for k in fields)
+            and r.get("GOP.rejected") == 0
+        )
+        if (
+            previous
+            and valid
+            and 0 < r["ms"] - previous["ms"] <= 6000
+            and previous["GPU.WS"] == r["GPU.WS"]
+            and all(
+                r[k] > previous[k]
+                for k in (
+                    "GPU.submitted",
+                    "GPU.completed",
+                    "GOP.copies",
+                    "GOP.accepted",
+                )
+            )
+        ):
+            consecutive += 1
+            best = max(best, consecutive)
+            advancing.append(
+                [r["ms"], r["GPU.submitted"], r["GPU.completed"], r["GOP.copies"]]
+            )
+        else:
+            consecutive = 0
+        previous = r if valid else None
+    return {
+        "registered": registered,
+        "client_samples": len(active),
+        "fault_ms": faults,
+        "advancing_ms_submitted_completed_copies": advancing,
+        "consecutive_intervals": best,
+        "verified": bool(
+            summary["a690_verified"]
+            and registered
+            and best >= 2
+            and not faults
+            and summary["first_finder_ms"]
+            and summary["first_dock_ms"]
+            and len({r.get("session_pid") for r in active}) == 1
+        ),
+    }
+
+
 def decode(path, after=0, d31=False):
     boots, bad = records(path.read_bytes())
     require(boots, "no intact records")
@@ -130,6 +221,7 @@ def decode(path, after=0, d31=False):
                             b"Gaokun3 D33.2 ",
                             b"Gaokun3 D33.3 ",
                             b"Gaokun3 D33.4 ",
+                            b"Gaokun3 D34 ",
                         )
                     )
                 )
@@ -146,6 +238,7 @@ def decode(path, after=0, d31=False):
                             b"D33.2 root=",
                             b"D33.3 root=",
                             b"D33.4 root=",
+                            b"D34 root=",
                         )
                     )
                 )
@@ -234,9 +327,12 @@ def decode(path, after=0, d31=False):
     submitted = completed = None
     verified = False
     # D33.4 predated TrustCleared. PAS=5 there meant no SCM operation.
-    cleared = any(re.fullmatch(
-        r"GK3GPU CP init submitted=1 completed=1, SECVID_TRUST_CNTL [01]->0", line
-    ) for line in events)
+    cleared = any(
+        re.fullmatch(
+            r"GK3GPU CP init submitted=1 completed=1, SECVID_TRUST_CNTL [01]->0", line
+        )
+        for line in events
+    )
     legacy = rows[0][4].startswith(b"Gaokun3 D33.4 ")
     trust = None
     for line in events:
@@ -293,6 +389,7 @@ def decode(path, after=0, d31=False):
                     b"Gaokun3 D33.2 ",
                     b"Gaokun3 D33.3 ",
                     b"Gaokun3 D33.4 ",
+                    b"Gaokun3 D34 ",
                 )
             )
         ),
@@ -343,6 +440,8 @@ def decode(path, after=0, d31=False):
         "first_finder_ms": first(r"Finder [1-9]"),
         "last_hud": hud[-1][1] if hud else None,
     }
+    if (summary["start"] or "").startswith("Gaokun3 D34 "):
+        summary["desktop_gpu"] = desktop_evidence(samples, events, summary)
     return summary, console, hud, critical
 
 
@@ -406,7 +505,9 @@ def main():
     for event in summary["a690_events"]:
         print(event)
     if summary["a690_events"]:
-        print("A690 confirmed", summary["a690_verified"])
+        print("A690 PM4", summary["a690_verified"], summary["a690_trust"])
+    if "desktop_gpu" in summary:
+        print("WindowServer hardware rendering", summary["desktop_gpu"])
     if critical:
         print("First panic or reset", critical[0][3][:320])
 

@@ -18,7 +18,11 @@ volatile dev_t native_owner_root_mount_device = NODEV;
 volatile uint32_t native_ufs_dpu_state = 0;
 uint32_t native_ufs_dpu_map(unsigned,const uint64_t *,unsigned) { return 0; }
 
+#if GK3_DEVICE
+bool native_adreno_fences(uint32_t *,uint32_t *);
+#else
 bool native_adreno_fences(uint32_t *,uint32_t *) { return false; }
+#endif
 bool native_adreno_fences_detail(uint32_t *,uint32_t *,uint32_t *) { return false; }
 bool native_adreno_surface_fence(uint64_t,uint64_t,uint64_t,NativeAdrenoSurfaceFenceInfo *) { return false; }
 void native_adreno_register_display_wake(void (*callback)(void *),void *) {

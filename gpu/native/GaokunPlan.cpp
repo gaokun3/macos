@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "GaokunA690.h"
+#if GK3_DEVICE
+#include "GaokunDesktop.h"
+#endif
 #include "NativeAdrenoSha256.h"
 #include "AdrenoHfiVotes.h"
 #include "Profile.inc"
@@ -154,6 +157,12 @@ struct Layout {
                                  {sqeVa, c + 0x14000, 0xb000, R | ArmSmmu4KExecute, 0, 2}};
 };
 
+#if GK3_DEVICE
+int installDesktopRanges(Device &d) {
+    const Layout layout{d.in.heap.pa,d.in.command.pa};
+    return attachDesktopBank(d,layout.cp,4);
+}
+#endif
 // The SMMU uses 4 KiB descriptors inside two independent 16 KiB-aligned
 // allocations. Read the actual descriptor graph. Never rebuild it to verify it.
 int auditTables(Device &d, bool hardware) {
@@ -170,6 +179,14 @@ int auditTables(Device &d, bool hardware) {
     ArmSmmu4KAuditConfig plan{};
     if (int rc=ArmSmmu4KBindTableMemory(&memory,&plan.io)) return rc;
     for (unsigned n=0;n<2;++n) {
+#if GK3_DEVICE
+        // The small CB0 table remains the audited cold-start template.
+        // Only the live, initially empty root is ever programmed on hardware.
+        if(hardware && !n) {
+            if(int rc=checkDesktopBank(d))return rc;
+            continue;
+        }
+#endif
         Bank &bank=d.bank[n];
         if (bank.ctx.lower != &bank.cfg || bank.ctx.lower_tables != &bank.tables ||
             bank.ctx.upper || bank.ctx.upper_tables) return ArmSmmu4KStateMismatch;

@@ -211,7 +211,7 @@ const char *startLog(GaokunNvme::Queue<Bus> &q) {
     journal = {next, next, q.r.dma[15], q.r.nsid, 0, q.pages + 13 * 1024,
                q.pages + 14 * 1024, reinterpret_cast<Log::Record *>(q.pages + 15 * 1024)};
     LogIO io{LogIO::ms() + 500};
-    constexpr char title[] = "Gaokun3 D33.4 macOS 27.3 26C5035r";
+    constexpr char title[] = "Gaokun3 D34 macOS 27.3 26C5035r";
     memcpy(journal.out->text, title, sizeof title - 1);
     if (!journal.commit(io, Log::Start, sizeof title - 1)) {
         setLogState("start-error");
@@ -284,7 +284,7 @@ extern "C" void gaokun_log_panic(const char *format, va_list *args, unsigned lon
            journal.drain(io, consoleStream));
 }
 
-// GPU startup runs in its own thread after desktop publication. Use
+// GPU startup runs in its own thread before WindowServer. Use
 // journal pages independent of the filesystem, including on failed claims.
 extern "C" void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
 extern "C" void gaokun_gpu_log(const char *format,...) {

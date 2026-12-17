@@ -67,12 +67,3 @@ extern "C" int native_ram_block_volume_seed(const char *uuid,dev_t *device,char 
     IOLog("D31: existing Data bound at %s\n",path);
     return 1;
 }
-
-// D31 uses the installed D30 renderer on the Data volume. Do not supply
-// a ramdisk addon or stage any new files on the user's Data partition.
-extern "C" int native_ram_block_gpu_addon(const uint8_t **,uint64_t *);
-extern "C" int native_ram_block_gpu_addon(const uint8_t **data,uint64_t *bytes) {
-    if (data) *data=nullptr;
-    if (bytes) *bytes=0;
-    return 0;
-}

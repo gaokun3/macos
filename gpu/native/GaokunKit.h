@@ -37,4 +37,7 @@ Failure startHardware(Device &, Platform &, Cp &);
 // XNU board service only. Supply a persistent Platform. Run on a dedicated
 // thread before any client attaches. No automatic start or userspace ABI.
 Failure attachResident(Platform &);
+#if GK3_DEVICE
+int publishDesktop(Platform &,Cp &);
+#endif
 } // namespace gaokun
