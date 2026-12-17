@@ -2,9 +2,9 @@
 
 2026-12-17 · 华为 MateBook E Go（SC8280XP / Adreno 690）· 系统版本固定为 `26C5035r`。
 
-**[D34.2](evidence/d34.2.json) 已更新到 p5，保留 Linux 运行，尚未启动验证。** [D34.1](evidence/d34.1.json) 两次实测均有完整日志。#3512 的 ASID 为 1、2，进入桌面并有 3,426 次中断唤醒。#3685 分配到 2、3，内核返回 `step=7 detail=-201`，没有发布 GPU，WindowServer 三次异常退出。D34.2 修复了这个固定编号检查。
+**[D34.3](evidence/d34.3.json) 已回读，保留 Linux 运行，等待首次实测。** [D34.2 #3853](evidence/d34.2.json) 已验证 ASID 2、3。早期照片最后可见的 IOCPUInterruptController 警告也出现在成功启动中。首次失败缺独立日志头，具体原因待确认。成功那次在约 876.6 秒触发关机或重启超时，D34.3 接入经 PSCI_FEATURES 核实的正常平台回调。
 
-**下次只核对 D34.2 的新记录。** 回到 Ubuntu p12 后运行 `make logs HOST=平板的IPv4地址`，在 `.local/journal/<启动号>-<摘要前缀>/summary.json` 核对 `boot > 3685` 和 `Gaokun3 D34.2 macOS 27.3 26C5035r`。比较 `gpu_asids` 和 `gpu_asid_readback`，再查桌面提交。若恰好分到 1、2，只能确认原路径正常。早于存储初始化的秒重启还没有足够证据。
+**下次回读 D34.3。** 从 Ubuntu p12 运行 `make logs HOST=平板的IPv4地址`，核对 `boot > 3853` 和 `start`。查看 `startup_markers`、`power_transitions`、`shutdown_timeout_ms` 及 ASID 读回。`rendering_observed` 与无异常退出的 `verified` 分开统计。回退到 D34.2 使用 `make restore-d342`。
 
 **对照基准是 [D34 启动 #3378](evidence/d34.json)。** WindowServer 向 A690 提交 1,690 次任务，连同两次内核自检，1,692 次全部完成。桌面进程号连续约 152 秒没变，GOP 拷屏 1,014 次，零拒绝、零 panic。另一次早期重启没留下日志头，原因未明。
 
@@ -75,8 +75,8 @@ PY
 
 1. **核对设备。** Ubuntu 根卷为 p12，p5 是未挂载的 FAT32 `MAC27EFI`，日志文件连续预分配 4 MiB，p6–p8 只读，p9 为可写 Data。[SSH 脚本](tools/probe.py) 固定了非 root 账号，需密钥登录并核验主机指纹。部署还需远端 Python 3.11+ 和 tmpfs 格式的 `/tmp`。工具要求已有单项菜单和安装清单，不支持从 D30 或空盘首次安装。换板须重新适配 GPT、卷 UUID、日志簇链、固件和设备树。
 2. **先读后写。** 设 `export HOST=平板的IPv4地址`，先 `make logs`，再 `make preflight` 核对 p5。若清单不符，停在只读步骤。只有换包时才运行 `make update`，完成后用 `make verify` 核对已装包。工具验证载荷后切换菜单，回读成功后清理旧载荷，不设置 BootNext、不重启。文件名里的 d31、d32 是轮换槽，版本看菜单、哈希和日志头。
-3. **手动冷启动。** 关机再开机，选 D34.2。记录是否一次进 Finder 和 Dock，观察灰色窗口、边框和壁纸，轻点图标，连续拖窗约 15 秒。共享电源和带宽请求偏高，GPU 温控与撤票未完成，只做短测。遇明显发热、黑屏卡住或重启就回 Ubuntu。
-4. **回 p12 再取日志。** 运行 `make logs`。可用 `python3 -B tools/journal.py .local/journal/摘要.bin --d31 --after 3685` 排除 D34.1 及更早的样本，多次启动时追加 `--boot 启动号`。复测时把 3685 换成测试前的最新编号。若无新日志，记录最后可见画面，早于 NVMe 就绪的故障可能没有日志。原始文件留在本地。
+3. **手动冷启动。** 关机再开机，选 D34.3。记录是否一次进 Finder 和 Dock，观察灰色窗口、边框和壁纸，轻点图标，连续拖窗约 15 秒。共享电源和带宽请求偏高，GPU 温控与撤票未完成，只做短测。遇明显发热、黑屏卡住或重启就回 Ubuntu。
+4. **回 p12 再取日志。** 运行 `make logs`。可用 `python3 -B tools/journal.py .local/journal/摘要.bin --d31 --after 3853` 排除 D34.2 及更早的样本，多次启动时追加 `--boot 启动号`。复测时把 3853 换成测试前的最新编号。若无新日志，记录最后可见画面，早于 NVMe 就绪的故障可能没有日志。原始文件留在本地。
 
 | 看哪里 | 如何判断下一步 |
 | --- | --- |

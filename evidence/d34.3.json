@@ -1,0 +1,35 @@
+{
+  "release": "D34.3",
+  "kernel": {
+    "build": "26C5035r",
+    "bytes": 142983168,
+    "page_bytes": 16384,
+    "missing": 0,
+    "prelink_stubs": 0
+  },
+  "installed_readback": {
+    "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
+    "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
+    "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
+    "EFI/UniXNU/Payloads/kernel-d32.macho": "bf481f15fdf24f23d4df4b3f72acd943e76aa17783d52bf895a8b316994a957a",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "780a96489611055d94123482f999a4ba3e0561d6341337c665a5ee3f12268b8d",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "8929012907f341dedc63dcecd658a9a45a47fa97c36d29ceeae5154f6d153be4"
+  },
+  "verified_files": 9,
+  "journal_after": 3853,
+  "journal_sha256_before": "82039b43bce90c11fe49318792ed8379608f0ed2eac5ae9cdb2d1102fd172d32",
+  "previous": "b2d97a7e8b2d74deb53dc534d60f87df245f095bfef0c198bfa71f7ea3abb631",
+  "unchanged": [
+    "boot arguments",
+    "GPU addon",
+    "trustcache",
+    "root policies"
+  ],
+  "boot_tested": false,
+  "automatic_reboot": false,
+  "free_bytes_after": 186142720,
+  "acceptance": "Confirm SMP markers, normal shutdown callouts and desktop presentation. No proof of the cause of a reset before NVMe registration."
+}

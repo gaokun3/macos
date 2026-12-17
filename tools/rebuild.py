@@ -100,13 +100,20 @@ def armcpu():
         not read("git", "-C", src, "status", "--porcelain"), "dirty upstream ArmCpu"
     )
     irq = Z / "patches/armcpu/gpu-exclusive.patch"
-    dest = C / ("ArmCpu-" + rev[:9] + "-" + digest(patch)[:12] + "-" + digest(irq)[:12])
+    startup = Z / "patches/armcpu/gaokun-startup.patch"
+    physical = os.environ.get("GK3_DEVICE") == "1"
+    suffix = "-" + digest(startup)[:12] if physical else ""
+    dest = C / (
+        "ArmCpu-" + rev[:9] + "-" + digest(patch)[:12] + "-" + digest(irq)[:12] + suffix
+    )
     with tempfile.TemporaryDirectory(dir=C) as temp:
         stage = Path(temp) / "ArmCpu"
         shutil.copytree(
             src, stage, ignore=shutil.ignore_patterns(".git", "__pycache__")
         )
         run("git", "apply", "--no-index", patch, irq, cwd=stage)
+        if physical:
+            run("git", "apply", "--no-index", startup, cwd=stage)
         if not dest.exists():
             stage.rename(dest)
         else:

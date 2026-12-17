@@ -28,6 +28,7 @@ extern "C" void gaokun_cpu_metal_probe(void);
 #endif
 #if GK3_DEVICE
 extern "C" void gaokun_session_start(void);
+extern "C" void gaokun_power_install(void);
 extern "C" void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
 #endif
 #if GK3_STORAGE_VM || GK3_DEVICE
@@ -273,6 +274,9 @@ void inspect() {
 }
 #endif
 void worker(void *, wait_result_t) {
+#if GK3_DEVICE
+    gaokun_power_install();
+#endif
     unsigned check = 0;
     if (PE_parse_boot_argn("gaokun-timer-check", &check, sizeof(check)) && check == 1)
         gaokun_check_timers();

@@ -14,6 +14,7 @@ from pathlib import Path
 import desktop_addon
 from d30 import HASH, KERNEL, MENU, B, R, digest, require
 from device import LLVM, OUT
+from native_releases import RELEASES, STABLE, STARTS
 from rebuild import OS, C, U, Z, props
 from stack import read
 
@@ -24,25 +25,8 @@ TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
 
 
-def menu(release="D34.2", *, single=False):
-    require(
-        release
-        in {
-            "D31",
-            "D31.1",
-            "D32",
-            "D32.1",
-            "D33",
-            "D33.1",
-            "D33.2",
-            "D33.3",
-            "D33.4",
-            "D34",
-            "D34.1",
-            "D34.2",
-        },
-        "unknown release",
-    )
+def menu(release=STABLE, *, single=False):
+    require(release in RELEASES, "unknown release")
     text = (B / "D30-Screen.toml").read_bytes()
     require(hashlib.sha256(text).hexdigest() == HASH[MENU], "invalid D30 menu")
     old = tomllib.loads(text.decode())
@@ -81,7 +65,7 @@ def menu(release="D34.2", *, single=False):
             if a.partition("=")[0] not in ("gaokun-cpu-metal", "cpu-metal-jit")
         ]
         args.append("gpu-addon=1")
-        if release in ("D34.1", "D34.2"):
+        if release.startswith("D34."):
             require("vsync-fixed=1" in args, "unrecognized display timing")
             args[args.index("vsync=120")] = "vsync=60"
             args.extend(["fb-half=2", "gaokun-present-fence=1"])
@@ -212,21 +196,14 @@ def abi(folder):
     ):
         require(symbol in nm, "no " + symbol)
     contents = binary.read_bytes()
-    if any(
-        marker in contents
-        for marker in (
-            b"Gaokun3 D32 macOS 27.3 26C5035r",
-            b"Gaokun3 D32.1 macOS 27.3 26C5035r",
-            b"Gaokun3 D33 macOS 27.3 26C5035r",
-            b"Gaokun3 D33.1 macOS 27.3 26C5035r",
-            b"Gaokun3 D33.2 macOS 27.3 26C5035r",
-            b"Gaokun3 D33.3 macOS 27.3 26C5035r",
-            b"Gaokun3 D33.4 macOS 27.3 26C5035r",
-            b"Gaokun3 D34 macOS 27.3 26C5035r",
-            b"Gaokun3 D34.1 macOS 27.3 26C5035r",
-            b"Gaokun3 D34.2 macOS 27.3 26C5035r",
-        )
-    ):
+    matches = {
+        STARTS[m]
+        for m in re.findall(rb"Gaokun3 D[0-9.]+ macOS 27[.]3 26C5035r", contents)
+        if m in STARTS
+    }
+    require(len(matches) == 1, "ambiguous or unrecognized physical kernel")
+    release = matches.pop()
+    if release.startswith(("D32", "D33", "D34")):
         for symbol in (
             "_gaokun_mount_summary",
             "_gaokun_wait_boot_media",
@@ -245,58 +222,35 @@ def abi(folder):
             and b"submitted=%u completed=%u init=" in contents,
             "no physical reporting",
         )
-        if (
-            b"Gaokun3 D33 macOS" in contents
-            or b"Gaokun3 D33.1 macOS" in contents
-            or b"Gaokun3 D33.2 macOS" in contents
-            or b"Gaokun3 D33.3 macOS" in contents
-            or b"Gaokun3 D33.4 macOS" in contents
-            or b"Gaokun3 D34 macOS" in contents
-            or b"Gaokun3 D34.1 macOS" in contents
-            or b"Gaokun3 D34.2 macOS" in contents
-        ):
+        if release.startswith(("D33", "D34")):
             require(
                 touch
                 and b"gaokun3-cpufreq" in contents
                 and b"gaokun-touch" in contents,
                 "missing input or EPSS",
             )
-            release = (
-                "D34.2"
-                if b"Gaokun3 D34.2 macOS" in contents
-                else "D34.1"
-                if b"Gaokun3 D34.1 macOS" in contents
-                else "D34"
-                if b"Gaokun3 D34 macOS" in contents
-                else "D33.4"
-                if b"Gaokun3 D33.4 macOS" in contents
-                else "D33.3"
-                if b"Gaokun3 D33.3 macOS" in contents
-                else "D33.2"
-                if b"Gaokun3 D33.2 macOS" in contents
-                else "D33.1"
-                if b"Gaokun3 D33.1 macOS" in contents
-                else "D33"
-            )
-        else:
-            release = "D32.1" if b"Gaokun3 D32.1 macOS" in contents else "D32"
-    elif b"Gaokun3 D31.1 macOS 27.3 26C5035r" in contents:
+    elif release == "D31.1":
         for symbol in ("_gaokun_mount_summary", "_gaokun_wait_boot_media"):
             require(symbol in nm, "missing boot volume dependency " + symbol)
-        release = "D31.1"
-    else:
-        require(
-            b"Gaokun3 D31 macOS 27.3 26C5035r" in contents,
-            "unrecognized journal version",
-        )
-        release = "D31"
-    if release == "D34.2":
+    if release == "D34.3":
+        for marker in (
+            b"GK3SMP: controller attached",
+            b"GK3SMP: scheduler ready",
+            b"GK3Power: installed=",
+            b"notify-complete",
+        ):
+            require(
+                marker in contents, "missing platform checkpoint " + marker.decode()
+            )
+        for symbol in ("_gaokun_power_install", "_gaokun_log_transition"):
+            require(symbol in nm, "missing platform hook " + symbol)
+    if release in ("D34.2", "D34.3"):
         require(
             b"ASID readback CB0=%u CB1=%u" in contents
             and b"ASID mismatch lease=" in contents,
             "missing board ASID checks",
         )
-    if release in ("D34.1", "D34.2"):
+    if release.startswith("D34."):
         for symbol in (
             "_gaokun_await_flush",
             "_gaokun_flush_epoch",

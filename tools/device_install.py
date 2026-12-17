@@ -265,6 +265,11 @@ def main():
         action="store_true",
         help="Restore the D34.1 package from boot 3512",
     )
+    restore.add_argument(
+        "--restore-d342",
+        action="store_true",
+        help="Restore the ASID-corrected D34.2 used on boot 3853",
+    )
     args = parser.parse_args()
     ip = args.ip
     require(
@@ -273,6 +278,7 @@ def main():
             or args.restore_d334
             or args.restore_d34
             or args.restore_d341
+            or args.restore_d342
         )
         or args.mode == "update",
         "restoration requires update mode",
@@ -318,6 +324,10 @@ def main():
     if args.mode == "update":
         slot = ALT if slot == D31 else D31
         ref = None
+        if args.restore_d342:
+            ref = json.loads((R / "evidence/d34.2.json").read_text())[
+                "installed_readback"
+            ][D31]
         if args.restore_d341:
             ref = json.loads((R / "evidence/d34.1.json").read_text())[
                 "installed_readback"

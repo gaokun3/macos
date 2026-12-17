@@ -1,0 +1,21 @@
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -868,6 +868,8 @@
+ 	}
+ }
+ 
++extern "C" void gaokun_log_transition(const char *);
++
+ /* IOShutdownNotificationsTimedOut
+  * - Called from a timer installed by PEHaltRestart
+  */
+@@ -1053,7 +1055,9 @@
+ 			thread_call_enter1_delayed( shutdown_hang, (thread_call_param_t)(uintptr_t)timeout, deadline );
+ 		}
+ 
++		gaokun_log_transition(type == kPERestartCPU ? "notify-restart" : "notify-halt");
+ 		pmRootDomain->handlePlatformHaltRestart(type);
++		gaokun_log_transition("notify-complete");
+ 		/* This notification should have few clients who all do
+ 		 *  their work synchronously.
+ 		 *

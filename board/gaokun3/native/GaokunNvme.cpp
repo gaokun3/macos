@@ -211,7 +211,7 @@ const char *startLog(GaokunNvme::Queue<Bus> &q) {
     journal = {next, next, q.r.dma[15], q.r.nsid, 0, q.pages + 13 * 1024,
                q.pages + 14 * 1024, reinterpret_cast<Log::Record *>(q.pages + 15 * 1024)};
     LogIO io{LogIO::ms() + 500};
-    constexpr char title[] = "Gaokun3 D34.2 macOS 27.3 26C5035r";
+    constexpr char title[] = "Gaokun3 D34.3 macOS 27.3 26C5035r";
     memcpy(journal.out->text, title, sizeof title - 1);
     if (!journal.commit(io, Log::Start, sizeof title - 1)) {
         setLogState("start-error");
@@ -301,10 +301,15 @@ extern "C" void gaokun_gpu_log(const char *format,...) {
     endLog(journal.commit(io,Log::Hud,static_cast<unsigned>(strlen(line))));
 }
 
-extern "C" void gaokun_log_reset(void) {
+// A marker describes the requested transition. Only firmware can confirm
+// a successful reset and it never returns control to this kernel.
+extern "C" void gaokun_log_transition(const char *);
+extern "C" void gaokun_log_transition(const char *phase) {
     if (!beginLog()) return;
-    LogIO io{LogIO::ms() + 300};
-    endLog(journal.drain(io, consoleStream) && journal.commit(io, Log::Reset, 0));
+    LogIO io{LogIO::ms()+150};
+    auto *line=journal.out->text;
+    snprintf(line,sizeof(journal.out->text),"GK3Power: %s\n",phase);
+    endLog(journal.commit(io,Log::Hud,static_cast<unsigned>(strlen(line))));
 }
 
 namespace {

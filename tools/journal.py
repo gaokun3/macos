@@ -12,6 +12,7 @@ import zlib
 from pathlib import Path
 
 from d30 import PROFILE, R, digest, require
+from native_releases import HEADERS, HUD_STARTS, STARTS
 
 BLOCK = 4096
 SLOTS = 1023
@@ -196,14 +197,14 @@ def desktop_evidence(samples, events, summary):
         "fault_ms": faults,
         "advancing_ms_submitted_completed_copies": advancing,
         "consecutive_intervals": best,
-        "verified": bool(
-            summary["a690_verified"]
+        "rendering_observed": bool(
+            summary["pm4_observed"]
             and registered
             and best >= 2
             and not faults
             and summary["first_finder_ms"]
             and summary["first_dock_ms"]
-            and len({r.get("session_pid") for r in active}) == 1
+            and len({r.get("session_pid") for r in active if r.get("session_pid")}) == 1
         ),
     }
 
@@ -260,44 +261,8 @@ def decode(path, after=0, d31=False, selected=None):
             boot: rows
             for boot, rows in boots.items()
             if any(
-                (
-                    kind == 1
-                    and body.startswith(
-                        (
-                            b"Gaokun3 D31 ",
-                            b"Gaokun3 D31.1 ",
-                            b"Gaokun3 D32 ",
-                            b"Gaokun3 D32.1 ",
-                            b"Gaokun3 D33 ",
-                            b"Gaokun3 D33.1 ",
-                            b"Gaokun3 D33.2 ",
-                            b"Gaokun3 D33.3 ",
-                            b"Gaokun3 D33.4 ",
-                            b"Gaokun3 D34 ",
-                            b"Gaokun3 D34.1 ",
-                            b"Gaokun3 D34.2 ",
-                        )
-                    )
-                )
-                or (
-                    kind == 5
-                    and body.startswith(
-                        (
-                            b"D31 root=",
-                            b"D31.1 root=",
-                            b"D32 root=",
-                            b"D32.1 root=",
-                            b"D33 root=",
-                            b"D33.1 root=",
-                            b"D33.2 root=",
-                            b"D33.3 root=",
-                            b"D33.4 root=",
-                            b"D34 root=",
-                            b"D34.1 root=",
-                            b"D34.2 root=",
-                        )
-                    )
-                )
+                (kind == 1 and body.startswith(HEADERS))
+                or (kind == 5 and body.startswith(HUD_STARTS))
                 for _, _, _, kind, body in rows
             )
         }
@@ -432,7 +397,8 @@ def decode(path, after=0, d31=False, selected=None):
         r"GK3GPU MMU slots=.+ CB=0,1 asid=(\d+),(\d+) PA=36 CR0=[a-fA-F0-9]+"
     )
     live = asid_pair(r"GK3GPU ASID readback CB0=(\d+) CB1=(\d+)")
-    needs_readback = rows[0][4].startswith(b"Gaokun3 D34.2 ")
+    release = STARTS.get(rows[0][4], "")
+    needs_readback = release in ("D34.2", "D34.3")
     matched = bool(
         asids
         and live == asids
@@ -441,7 +407,24 @@ def decode(path, after=0, d31=False, selected=None):
     )
     perf = performance(hud)
     samples = perf["samples"]
+    transitions = [
+        {"ms": ms, "phase": body.strip().removeprefix("GK3Power: ")}
+        for ms, body in hud
+        if body.startswith("GK3Power: ")
+    ]
     summary = {
+        "startup_markers": re.findall(
+            r"GK3(?:Power|SMP): [^\r\n]+", console.decode(errors="replace")
+        ),
+        "power_transitions": transitions,
+        "shutdown_timeout_ms": next(
+            (
+                ms
+                for _, ms, kind, text in critical
+                if kind == 3 and "Halt/Restart Timed Out" in text
+            ),
+            None,
+        ),
         "last_performance_sample": samples[-1] if samples else None,
         "touch_intervals": [v for v in perf["intervals"] if v["reports"]],
         "a690_events": events,
@@ -456,7 +439,7 @@ def decode(path, after=0, d31=False, selected=None):
         "a690_submitted": submitted,
         "a690_completed": completed,
         "a690_trust": trust,
-        "a690_verified": bool(
+        "pm4_observed": bool(
             trust
             and (not needs_readback or matched)
             and "GK3GPU GMU HFI ack=c6 GX=1" in events
@@ -464,24 +447,10 @@ def decode(path, after=0, d31=False, selected=None):
             and not any(e.startswith("GK3GPU fault CB") for e in events)
             and not bad
             and verified
-            and not critical
             and not discontinuities
             and rows[-1][0] - boot + 1 == len(rows)
             and rows[0][3] == 1
-            and rows[0][4].startswith(
-                (
-                    b"Gaokun3 D32 ",
-                    b"Gaokun3 D32.1 ",
-                    b"Gaokun3 D33 ",
-                    b"Gaokun3 D33.1 ",
-                    b"Gaokun3 D33.2 ",
-                    b"Gaokun3 D33.3 ",
-                    b"Gaokun3 D33.4 ",
-                    b"Gaokun3 D34 ",
-                    b"Gaokun3 D34.1 ",
-                    b"Gaokun3 D34.2 ",
-                )
-            )
+            and release.startswith(("D32", "D33", "D34"))
         ),
         "panic_mount_state": mount_failure,
         "root_device_seen": b"Got boot device =" in console,
@@ -530,10 +499,11 @@ def decode(path, after=0, d31=False, selected=None):
         "first_finder_ms": first(r"Finder [1-9]"),
         "last_hud": hud[-1][1] if hud else None,
     }
-    if (summary["start"] or "").startswith(
-        ("Gaokun3 D34 ", "Gaokun3 D34.1 ", "Gaokun3 D34.2 ")
-    ):
-        summary["desktop_gpu"] = desktop_evidence(samples, events, summary)
+    summary["a690_verified"] = summary["pm4_observed"] and not critical
+    if release.startswith("D34"):
+        gpu = desktop_evidence(samples, events, summary)
+        gpu["verified"] = gpu["rendering_observed"] and not critical
+        summary["desktop_gpu"] = gpu
         summary["presentation"] = presentation_summary(summary, perf)
     return summary, console, hud, critical
 
@@ -600,16 +570,31 @@ def main():
         )
     for event in summary["a690_events"]:
         print(event)
+    if summary["power_transitions"] or summary["shutdown_timeout_ms"]:
+        print(
+            "Power transitions",
+            summary["power_transitions"],
+            "shutdown timeout ms",
+            summary["shutdown_timeout_ms"],
+        )
     if summary["a690_events"]:
         print(
             "ASID lease", summary["gpu_asids"], "hardware", summary["gpu_asid_readback"]
         )
         print("WindowServer abort PIDs", summary["windowserver_abort_pids"])
-        print("A690 PM4", summary["a690_verified"], summary["a690_trust"])
+        print(
+            "A690 PM4 observed",
+            summary["pm4_observed"],
+            "clean run",
+            summary["a690_verified"],
+            summary["a690_trust"],
+        )
     if "desktop_gpu" in summary:
         gpu = summary["desktop_gpu"]
         print(
-            "WindowServer hardware rendering",
+            "WindowServer hardware rendering observed",
+            gpu["rendering_observed"],
+            "clean run",
             gpu["verified"],
             "consecutive intervals",
             gpu["consecutive_intervals"],

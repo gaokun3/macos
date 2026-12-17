@@ -56,6 +56,7 @@ def modules(tree, out, cc):
             "native_ufs_block_authenticates", "gk_block_authenticates"
         )
     )
+    shutil.copyfile(X / "src/UniXNU-sheng/package/BootPower.h", out / "BootPower.h")
     driver = compile_obj(SOURCE / "GaokunNvme.cpp", True)
     metal = desktop_gpu.accelerator(tree)
     make_transport(out)
@@ -74,6 +75,7 @@ def modules(tree, out, cc):
             compile_obj(SOURCE / (name + ".cpp"))
             for name in (
                 "GaokunData",
+                "GaokunPower",
                 "GaokunBootMedia",
                 "GaokunSession",
                 "GaokunIsaEmu",
@@ -115,6 +117,7 @@ def configure():
             public,
             "native-isa.patch",
             "native-journal.patch",
+            "platform-transition.patch",
             "boot-media.patch",
             "scanout.patch",
         ):
@@ -162,6 +165,8 @@ def build():
             "gaokun_isa_emu_sleh",
             "gaokun_log_putc",
             "gaokun_log_panic",
+            "gaokun_log_transition",
+            "gaokun_power_install",
             "gaokun_session_start",
             "gaokun_nvme_probe",
             "gaokun::startProvider(",

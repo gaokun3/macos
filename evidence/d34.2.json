@@ -28,8 +28,57 @@
     "trustcache",
     "root policies"
   ],
-  "boot_tested": false,
+  "boot_tested": true,
   "automatic_reboot": false,
   "free_bytes_after": 186142720,
-  "acceptance": "Check lease and TTBR ASIDs, including a non-default pair. Verify stage 17, successful desktop publication and advancing WS and GOP counters. Boot failures before the journal starts remain unclassified."
+  "acceptance": "Check lease and TTBR ASIDs, including a non-default pair. Verify stage 17, successful desktop publication and advancing WS and GOP counters. Boot failures before the journal starts remain unclassified.",
+  "boot": 3853,
+  "sha256": "82039b43bce90c11fe49318792ed8379608f0ed2eac5ae9cdb2d1102fd172d32",
+  "physical": {
+    "last_ms": 876588,
+    "first_finder_ms": 53861,
+    "same_desktop_pids_observed_ms": 779150,
+    "last_completed_cpu_copies": 4167,
+    "last_swap_rejected": 0,
+    "pm4_observed": true,
+    "gpu_asids": [
+      2,
+      3
+    ],
+    "gpu_asid_readback": [
+      2,
+      3
+    ],
+    "shutdown_timeout_ms": 876588,
+    "panics": 1,
+    "presentation": {
+      "active_intervals": 101,
+      "active_ms": 202181,
+      "active_copies": 1887,
+      "active_copies_per_second": 9.33,
+      "mean_flush_us": 4959.6,
+      "mean_rotate_us": 8387.8,
+      "half_frames": 4167,
+      "gate_ready": true,
+      "gate_checked": 4167,
+      "gate_waited": 4070,
+      "gate_peak_us": 200046,
+      "gate_slow": 0,
+      "irq332_flush": 5686,
+      "wait_requests": 28628,
+      "polls": 68586,
+      "polls_incomplete_or_error": 56802,
+      "polls_per_request": 2.4,
+      "wakeups": 4935,
+      "deadline_wakes": 35021,
+      "race_avoided": 2
+    },
+    "records": 480,
+    "missing_records": 0,
+    "submitted": 5686,
+    "completed": 5686,
+    "desktop_rendering_observed": true,
+    "clean_run": false,
+    "panic": "Halt/Restart Timed Out @IOPlatformExpert.cpp:884"
+  }
 }
