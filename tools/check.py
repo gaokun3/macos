@@ -64,7 +64,7 @@ def main():
         (
             "host",
             ["tools/host.py"],
-            ["Turnip Adreno (TM) 690", "kernel objects live: 0", "PASS A690 1024"],
+            ["Turnip Adreno (TM) 690", "kernel objects live: 0", "PASS A690 1024", "PASS host-only CP init"],
         ),
         ("full-host", ["tools/probe.py", "host"], ["PASS host AIR -> metal2vulkan"]),
     ]:
@@ -105,6 +105,11 @@ def main():
         if "ARM aarch64" not in read("file", linux):
             raise ValueError("wrong probe architecture")
         inventory[linux.name] = d30.digest(linux)
+        output = execute("scratch", sys.executable, "-B", "tools/scratch.py", "build")
+        if "PASS 67 PM4 packets" not in output:
+            raise ValueError("scratch bounds check missing")
+        results["scratch"] = output.splitlines()
+        inventory["gk-msm-scratch"] = d30.digest(X / "gk-msm-scratch")
     pins = json.loads((S / "data/adreno-compiler-inputs.json").read_text())["mesa"]
     if read("git", "-C", X / ".cache/mesa-work", "rev-parse", "HEAD") != pins["commit"]:
         raise ValueError("Mesa source mismatch")

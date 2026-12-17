@@ -1,0 +1,98 @@
+"""Build and audit the single-page A690 test. Only 'run IP' uses p12."""
+
+import argparse
+import hashlib
+import os
+import subprocess as sp
+import tempfile
+from pathlib import Path
+
+from probe import GUARD, ssh
+from stack import R, X, run
+
+PM4 = X / "kits/AdrenoPM4"
+BIN = X / "gk-msm-scratch"
+
+
+def xnu():
+    """Reuse XNU compile records without replacing any boot-tested archives."""
+    from kernel_board import entry
+    from rebuild import T, Z
+
+    if not (T / "build/xnu/ios-obj").is_dir():
+        raise SystemExit("XNU compiler records missing, run make kernel first")
+    if any(k.startswith("GK3_") and v == "1" for k, v in os.environ.items()):
+        raise SystemExit("Use the base kernel environment without GK3_* overrides")
+    os.environ["UNIXNU_DEVICE"] = str(Z)
+    with tempfile.TemporaryDirectory(dir=X) as tmp:
+        work = Path(tmp)
+        (work / "build").mkdir()
+        for name in (".cache", "build/xnu"):
+            (work / name).symlink_to(T / name, target_is_directory=True)
+        entry(work)
+        lib = work / "build/gaokun3/libGaokunA690Ring.a"
+        symbols = sp.check_output(
+            ["/opt/homebrew/opt/llvm/bin/llvm-nm", "--defined-only", "--demangle", lib],
+            text=True,
+        )
+        for symbol in ("gaokun::startCp(", "NativeAdrenoCpInit::run("):
+            if not any(" T " + symbol in line for line in symbols.splitlines()):
+                raise SystemExit("Missing XNU ring definition " + symbol)
+        print("PASS arm64e.kernel CP objects, no kernel install or startup")
+
+
+def build():
+    inc = ["-I", PM4, "-I", R / "gpu/native", "-std=c11", "-Wall", "-Wextra", "-Werror"]
+    pm4 = PM4 / "AdrenoPM4.c"
+    test = X / "check-scratch"
+    run("xcrun", "clang", *inc, "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+        R / "tests/scratch.c", pm4, "-o", test)
+    run(test)
+    run(X / "zig/ziglang/zig", "cc", "-target", "aarch64-linux-musl", "-static", *inc,
+        "-O2", "-isystem", X / ".cache/mesa-work/include/drm-uapi", R / "gpu/msm_scratch.c",
+        pm4, "-o", BIN, env={**os.environ, "ZIG_GLOBAL_CACHE_DIR": str(X / "zig-cache")})
+
+
+def test(ip):
+    data = BIN.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    print("msm_scratch sha256", digest, flush=True)
+    command = GUARD + """
+test "$(findmnt -T /tmp -no FSTYPE)" = tmpfs
+test -w /dev/dri/renderD128
+test -r /dev/dri/renderD128
+test -z "$(lsblk -ndo MOUNTPOINTS /dev/nvme0n1p5)"
+boot=$(cat /proc/sys/kernel/random/boot_id)
+uname -r
+umask 077
+work=$(mktemp -d /tmp/gk-pm4.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+ulimit -c 0
+cat >"$work/test"
+printf '%s  %s\\n' 'BINARY_HASH' "$work/test" | sha256sum -c --status -
+chmod 700 "$work/test"
+timeout -k 2 10 "$work/test"
+test "$boot" = "$(cat /proc/sys/kernel/random/boot_id)"
+test -z "$(lsblk -ndo MOUNTPOINTS /dev/nvme0n1p5)"
+echo 'p12 boot unchanged, p5 unmounted'
+""".replace("BINARY_HASH", digest)
+    res = sp.run(ssh(ip) + [command], input=data, stdout=sp.PIPE, timeout=40)
+    print(res.stdout.decode(errors="replace"), end="")
+    if res.returncode or b"PASS A690 PM4" not in res.stdout or b"p12 boot unchanged" not in res.stdout:
+        raise SystemExit("No verified A690 completion")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("action", choices=["build", "run", "xnu"])
+    p.add_argument("ip", nargs="?")
+    a = p.parse_args()
+    if (a.action == "run") != bool(a.ip):
+        p.error("use build, xnu or run IP")
+    if a.action == "xnu":
+        xnu()
+    else:
+        build()
+        if a.ip:
+            test(a.ip)

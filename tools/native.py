@@ -5,12 +5,22 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import platform_a690 as a690
 from stack import R, X, read, run
 
 
 def patch(dest):
     shutil.copytree(X / "src/Adreno740", dest, ignore=shutil.ignore_patterns(".git"))
     run("git", "apply", "--no-index", R / "gpu/native/a690-ring.patch", cwd=dest)
+    # Select the pinned A6xx CP_ME_INIT path with the native single-queue ring.
+    for ext in (".h", ".cpp"):
+        name = "NativeAdrenoCpInit" + ext
+        shutil.copyfile(X / "src/Adreno650" / name, dest / name)
+
+
+def cp_includes(work):
+    a690.port(work)
+    return ["-I" + str(p) for p in (work, a690.GPU, a690.KIT, a690.MMU, a690.QCOM)]
 
 
 def build():
@@ -38,6 +48,7 @@ def build():
             kit,
             "-I",
             pm4,
+            *cp_includes(Path(work)),
             "-isystem",
             headers,
             "-Wall",
@@ -50,6 +61,8 @@ def build():
             pm4 / "AdrenoPM4.c",
             kit / "NativeAdrenoRing.cpp",
             kit / "NativeAdrenoPreempt.cpp",
+            kit / "NativeAdrenoCpInit.cpp",
+            a690.GPU / "GaokunCp.cpp",
         ]:
             extra = (
                 ["-std=c++23", "-fno-rtti", "-fno-exceptions", "-fapple-kext"]
@@ -64,7 +77,7 @@ def build():
         if read("lipo", "-archs", archive) != "arm64e":
             raise ValueError("architecture")
         archive.replace(dest / archive.name)
-        print("PASS arm64e ring and PM4 object library. No board initialization or active KMD.")
+        print("PASS arm64e ring, A6xx CP init and scratch submit. No hardware activation.")
 
 
 if __name__ == "__main__":

@@ -34,7 +34,9 @@ static int acquire(void *, volatile uint32_t *p, size_t n) {
   assert(p == mem && n == sizeof mem);
   return 0;
 }
+void cpTests();
 int main() {
+  cpTests();
   NativeAdrenoRing ring;
   NativeAdrenoRingIo io{nullptr, wr, rd, barrier, nullptr, lost};
   NativeAdrenoRingCache cache{nullptr, clean, acquire};

@@ -1,0 +1,55 @@
+{
+  "date": "2026-12-17",
+  "scope": "Gaokun3 p12 Linux MSM render node. No macOS hardware initialization, native XNU fence, desktop FPS or scanout tested.",
+  "backup": {
+    "files": 8,
+    "sha256_manifest": "board/D30-Screen.sha256",
+    "log_sha256": "adb420ebdda55eb33d1b5c37259f9282171610c63a7f2a9b5911e52d0b5489e4",
+    "verified_read_only": true,
+    "restored_and_booted": false
+  },
+  "board_profile_sha256": "c7d4bc5b879919657d3c8c6055ea7930cfa753bad855a50db32be74ff32f2c54",
+  "panel": {
+    "sha256": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f",
+    "output": [
+      "probe: OK",
+      "physical=Turnip Adreno (TM) 690 vendor=0x5143 device=0x6090000 api=0x403162",
+      "calibrated_timestamps=false",
+      "AIR scale_and_offset samples=1000 mismatches=0",
+      "AIR colored_vertex+colored_fragment pixels=4096 mismatches=0",
+      "BGRA8 2560x1600 frames=32 pixels=131072000 mismatches=0 warmup=2 encode_blit_wait_median_us=2580 p95_us=2927 max_us=3720",
+      "PASS A690 Metal AIR -> SPIR-V -> Mesa Turnip"
+    ],
+    "measurement": "Offscreen command encoding through GPU draw, readback blit and wait. CPU preparation and comparison excluded."
+  },
+  "scratch": {
+    "sha256": "2498a0890841f41d84e7f630e1ed4079afc852586dc27c83c0ba5acba3d4e2be",
+    "output": [
+      "PASS 67 PM4 packets, 453 words, one 4 KiB page, stale/corrupt/guard rejection",
+      "msm_scratch sha256 2498a0890841f41d84e7f630e1ed4079afc852586dc27c83c0ba5acba3d4e2be",
+      "7.4.0-rc7-gaokun3-1",
+      "driver=msm chip=0xffff06090000 page=4096 faults_before=0",
+      "iova=0x10400c000 words=453 fence=1",
+      "wait=ok src_errors=0 dst_errors=0 guard_errors=0 faults_after=0",
+      "PASS A690 PM4 fill + clockwise copy + DRM fence + guarded readback",
+      "p12 boot unchanged, p5 unmounted"
+    ],
+    "cpu_guard_words": 896,
+    "source_hashes": {
+      "gpu/msm_scratch.c": "9d8b0cdac8eadc1dcc0482934a68d24e646fe1e9441fdc943cee9b148f78cea6",
+      "gpu/native/GaokunScratch.h": "97aa925f3a454d5372fc738c84933f49fa745a639d42e559b44359ed3c6d3f0b",
+      "tests/scratch.c": "ca8ad53677780ee78c7ccc67a22b935430ad2dda2c9315beacf21fc58805c012"
+    },
+    "mesa_headers": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
+    "pm4": "282606b528b2595bc4274ea7490b62b323f35a5f"
+  },
+  "xnu": {
+    "command": "python3 -B tools/scratch.py xnu",
+    "scope": "Compiled isolated entry and static archives using arm64e.kernel compiler records. No final kernel link or flash.",
+    "defined": [
+      "NativeAdrenoCpInit::run",
+      "gaokun::startCp"
+    ],
+    "warning": "Upstream ArmSmmu4KStreams.c:40 -Wsign-conversion"
+  }
+}

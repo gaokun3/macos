@@ -155,7 +155,7 @@ static bool planTables(Device &d) {
                                   {0x60400000, g + 0x1008000, 0x7000, W, 0, 2}};
     const ArmSmmu4KRange cp[] = {{ringVa, c, 0x8000, R | P, 0, 2},
                                  {fenceVa, c + 0x8000, 0x1000, W | P, 0, 2},
-                                 {ringVa + 0xc000, c + 0xc000, 0x1000, W, 0, 2},
+                                 {scratchVa, c + (scratchVa - ringVa), 0x1000, W, 0, 2},
                                  {sqeVa, c + 0x14000, 0xb000, R | ArmSmmu4KExecute, 0, 2}};
     // SC8280XP uses a 16 KiB dummy allocation, so there are two more
     // 4 KiB leaves than in the former 8 KiB layout.

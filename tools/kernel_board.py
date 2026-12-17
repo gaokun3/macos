@@ -101,6 +101,8 @@ def entry(tree):
                     pm4 / "AdrenoPM4.c",
                     ring / "NativeAdrenoRing.cpp",
                     ring / "NativeAdrenoPreempt.cpp",
+                    ring / "NativeAdrenoCpInit.cpp",
+                    a690.GPU / "GaokunCp.cpp",
                 ],
             ),
         ]:

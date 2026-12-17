@@ -4,6 +4,8 @@
 
 **真实 A690 已在 Ubuntu p12 上通过 Metal AIR 计算和绘图测试。** [实测输出](evidence/p12.json) 来自平板的 Linux MSM 和 Mesa Turnip。现有 macOS 桌面仍使用 CPU 合成。D30 Screen 的启动载荷和日志已取回，原 Git 历史、完整板级源码与旧回退包尚未恢复。请勿单独替换 p9 的图形插件。
 
+**A690 命令处理器已在 p12 完成一次独立回读。** [实测记录](evidence/p12-cp.json) 同时保存了 Turnip 复测和直接向 MSM 提交 PM4 的输出。Linux 负责启动设备、地址映射和 fence。XNU 仅完成模块编译和主机测试。
+
 **本地 HVF 已显示软件合成画面。** 七核来宾的 800×600 屏幕出现了彩色背景和鼠标指针，仍未看到登录控件或 Finder 桌面。[D30 差异审计和复测说明](board/gaokun3/PORTING.md) 与 [实测记录](evidence/metal.json) 分开列出了内核服务、TimeSync、插件映射、JIT 和显示拷贝。这些步骤未在平板上复测。
 
 同一 6 GiB 内核窗口的 100 秒无逐条 DMA 跟踪样本完成 2,141 次交换，拒绝 0 次，没有 panic。另一次 120 秒观察在第 81 秒因抢占超时重启，开启逐条跟踪的样本也有超时。尚未证明稳定性。实验内核只在指定条件下为 26C5035r 的 WindowServer 开启软件 Metal JIT 权限，具体限制见移植说明。原 D30 保留为真机基线。
@@ -99,6 +101,17 @@ make verified-check
 
 `make platform` 使用本地私有固件重建并执行平台测试。只有源码时先执行 `python3 tools/stack.py prepare`，再运行 `python3 tools/platform_a690.py --compile-only`。仅编译不会验证固件或执行测试。上述命令都不会访问平板。
 
+### 只验证命令处理器
+
+[共享 PM4 命令](gpu/native/GaokunScratch.h) 在 GPU 虚拟地址 `0x10400c000` 的单个私有页写入 8×8 图案，再逐字旋转复制。两端用同一编码器。主机检查 67 个包的操作码、地址和数量。Linux 以普通用户从 [MSM render 节点](gpu/msm_scratch.c) 提交，等待 fence，比较 64 个源字、64 个结果字和 896 个保护字，并比对前后的 MSM 故障计数。该测试只验证命令处理器的数据搬运，不衡量渲染或帧率。
+
+[原生调用](gpu/native/GaokunCp.cpp) 采用 [Pipa 的启动顺序](https://github.com/xVanTuring/UniXNU-pipa/blob/cdb3d62771e31d48d832853ee0c90964346d78da/package/GpuProbe.cpp#L762-L839) 和 [Adreno650 的单环 CP_ME_INIT](https://github.com/xVanTuring/Adreno650/blob/01db67e0620fe0e70ab8cbce533cbdb1369f5922/NativeAdrenoCpInit.cpp#L50-L59)。A690 的 APRIV 配置参照 [Gaokun3 Linux 设备表](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/adreno/a6xx_catalog.c#L1218-L1237)。必须先在相同租约下完成 GX 配置和 SQE 内容校验，随后初始化单个命令环，确认初始化 fence 和签名 ZAP 认证后，才允许提交回读。失败保留缓冲区并停止。当前板级管理器尚未实现这些硬件操作，启动入口仍仅执行离线检查。
+
+- `python3 tools/scratch.py build` 需要已准备的 Mesa 源码及 Zig，检查地址范围，交叉编译 Linux 程序。
+- `python3 tools/scratch.py run <平板IP>` 会重新编译并只在 p12 的 tmpfs 运行一次，不需要 sudo。测试需要已登录桌面和 GPU 渲染权限。直接提交命令有触发 GPU 恢复的风险。
+- `python3 tools/scratch.py xnu` 复用现有 XNU 编译记录，在临时目录编译板级对象并检查原生命令环库的定义，不改之前测试过的内核。
+- `make check` 包含 [主机上的 CP 测试](tests/cp.cpp)。寄存器、认证和 GPU 回应由测试代码模拟，覆盖停机和拒绝重复提交。真实硬件结果单列在 [p12 记录](evidence/p12-cp.json)。
+
 ## 从这里继续
 
 硬件目标是让 WindowServer 通过 [AdrenoMetal](https://github.com/UniXNU/AdrenoMetal/tree/bfb49d4e7230e03898a51dea0d51c2ba79e69645)、[metal2vulkan](https://github.com/UniXNU/metal2vulkan/tree/87a869f7fc4b73265d4812c40d8cccb6a83c7b17)、[Mesa Turnip](https://docs.mesa3d.org/drivers/freedreno.html) 使用 A690。当前板级代码不注册 GPU 设备。测试程序读入 Metal AIR，生成计算和绘图管线，经 Turnip Darwin 接口提交到单队列。硬件启动接口尚待板级资源管理与实机验收。
@@ -122,7 +135,7 @@ make check
 `make metadata` 仅校验本地菜单、配置及历史清单。`make build` 构建 arm64e 用户态插件。`make check` 验证组件签名、运行能力与主机测试、构建内核命令环库与启动模块，在已有 p12 链接库时同时构建 Linux 离屏程序。依赖、临时源码和二进制在被 Git 忽略的 `.build/`。
 
 - [arm64e 插件和 Turnip](.build/build/adreno-metal-plugin-macos27/NativeAdrenoMetal.bundle/) 已做本地签名校验，尚未进入系统信任或加载流程。
-- [单队列 arm64e 静态库](.build/build/arm64e/libGaokunA690Ring.a) 只含命令环相关组件，不能独立驱动硬件。
+- [单队列 arm64e 静态库](.build/build/arm64e/libGaokunA690Ring.a) 包含命令环、A6xx 初始化和私有页回读代码，仍依赖板级硬件管理。
 - [Linux ARM64 离屏程序](.build/target/aarch64-unknown-linux-gnu/release/gk-turnip) 严格指定 Turnip 和设备标识。此前 Linux 上跑通的原生命令旋转与本程序是不同测试。
 
 ## 复测与后续移植

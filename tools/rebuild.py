@@ -37,6 +37,7 @@ def configure():
         "UniXNU/UniXNU",
         "UniXNU/UniXNU-sheng",
         "UniXNU/Adreno740",
+        "xVanTuring/Adreno650",
         "xVanTuring/UniXNU-pipa",
         "grayawa/Gaokun3-UniXNU",
         "MisaZhu/ewokos.hardwares",

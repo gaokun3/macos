@@ -50,10 +50,10 @@ void inspect() {
     Device *dev = static_cast<Device *>(IOMallocZero(sizeof(Device)));
     if (!dev) return;
     const auto status = prepare(*dev,input);
-    IOLog("GaokunA690: offline status=%u tables=%lu/%lu votes=%u/%u zap=%llu submitted=0\n",
+    IOLog("GaokunA690: offline status=%u tables=%lu/%lu votes=%u/%u zap=%llu submitted=%u\n",
           unsigned(status),(unsigned long)dev->bank[0].tables.leaf_pages,
           (unsigned long)dev->bank[1].tables.leaf_pages,dev->hfi.gpu_count,dev->hfi.gmu_count,
-          (unsigned long long)dev->metadataBytes);
+          (unsigned long long)dev->metadataBytes,dev->cpSubmissions);
     IOFree(dev,sizeof(Device));
 }
 void worker(void *, wait_result_t) {

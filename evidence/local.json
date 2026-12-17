@@ -1,5 +1,5 @@
 {
-  "time": "2026-12-17T12:32:36+08:00",
+  "time": "2026-12-17T15:40:51+08:00",
   "scope": "Local Mac only. IOKit and completion are simulated. No A690 pixels or macOS boot verified.",
   "mesa": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
   "platform_profile": "c7d4bc5b879919657d3c8c6055ea7930cfa753bad855a50db32be74ff32f2c54",
@@ -34,11 +34,12 @@
       "test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 234 filtered out; finished in 0.00s"
     ],
     "native": [
-      "PASS arm64e ring and PM4 object library. No board initialization or active KMD."
+      "PASS arm64e ring, A6xx CP init and scratch submit. No hardware activation."
     ],
     "host": [
       "device: Turnip Adreno (TM) 690 (vendor 0x5143 device 0x6090000)",
       "device destroyed, kernel objects live: 0",
+      "PASS host-only CP init, two fences, 8 failures, no replay",
       "PASS A690 1024 framed IBs, wrap, 64-bit fences, dropped doorbell stopped without replay"
     ],
     "full-host": [
@@ -50,6 +51,9 @@
       "PASS test peer only: 4 HFI startup messages + initial vote + GX handshake; firmware rejection and stale ACK stopped",
       "PASS isolated failures: invalid lease, denied power, clock read, conflicting SID, RSCC timeout, missing HFI ACK, no replay",
       "PASS arm64e A690 platform library. No live mappings or firmware execution."
+    ],
+    "scratch": [
+      "PASS 67 PM4 packets, 453 words, one 4 KiB page, stale/corrupt/guard rejection"
     ]
   },
   "binaries": {
@@ -65,8 +69,9 @@
     }
   },
   "artifacts": {
-    "libGaokunA690Ring.a": "73aaa9441fd06873f9b0a687a715212d0bed82173d6d76e7a1f6b4e2b1023b8c",
-    "libGaokunA690Platform.a": "f8c22efea105b475a0749ccf6c0a378f2efe60d9c0cba8098a818cf66feac5d1",
-    "gk-turnip": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f"
+    "libGaokunA690Ring.a": "0467266bf4ba4245c9079ea4f9793a9a1af519efcf21c162904488aedc60222c",
+    "libGaokunA690Platform.a": "4dcf151be36b8df5db5d54c0a281ee17932b537279aaa0c66bb010b2fd4824f9",
+    "gk-turnip": "6a1128d16d0963860c3633a4db1d17c76a619639d881b7f260bcda763d9dac0f",
+    "gk-msm-scratch": "2498a0890841f41d84e7f630e1ed4079afc852586dc27c83c0ba5acba3d4e2be"
   }
 }

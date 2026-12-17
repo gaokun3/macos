@@ -18,7 +18,14 @@ enum class Step : unsigned {
     Translation,
     Gmu,
     Gx,
-    GxReady
+    GxReady,
+    CpPrepare,
+    CpRing,
+    CpInit,
+    CpZap,
+    CpSubmit,
+    CpReadback,
+    CpVerified
 };
 enum class Failure : unsigned {
     None,
@@ -111,12 +118,14 @@ struct Device {
     uint64_t metadataBytes;
     unsigned segments;
     unsigned claimed, poisoned, retain;
+    uint32_t cpSubmissions, cpCompleted;
     Step step;
     Failure error;
     int detail;
 };
 constexpr size_t heapBytes = 0x1010000, commandBytes = 0x20000, tableBytes = 0x10000;
-constexpr uint64_t ringVa = 0x104000000ULL, fenceVa = ringVa + 0x8000, sqeVa = ringVa + 0x14000;
+constexpr uint64_t ringVa = 0x104000000ULL, fenceVa = ringVa + 0x8000;
+constexpr uint64_t scratchVa = ringVa + 0xc000, sqeVa = ringVa + 0x14000;
 Failure prepare(Device &, const Inputs &);
 Failure start(Device &, const Owner &);
 bool verifyCmdDb(const uint8_t *, size_t);

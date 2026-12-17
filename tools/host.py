@@ -5,7 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from native import patch
+from native import cp_includes, patch
 from stack import R, S, X, run
 
 
@@ -77,6 +77,10 @@ def main():
             kit,
             "-I",
             X / "kits/AdrenoPM4",
+            *cp_includes(Path(t)),
+            kit / "NativeAdrenoCpInit.cpp",
+            R / "gpu/native/GaokunCp.cpp",
+            R / "tests/cp.cpp",
             kit / "NativeAdrenoRing.cpp",
             kit / "NativeAdrenoPreempt.cpp",
             out / "AdrenoPM4.o",
