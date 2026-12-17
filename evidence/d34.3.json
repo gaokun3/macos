@@ -28,8 +28,60 @@
     "trustcache",
     "root policies"
   ],
-  "boot_tested": false,
+  "boot_tested": true,
   "automatic_reboot": false,
   "free_bytes_after": 186142720,
-  "acceptance": "Confirm SMP markers, normal shutdown callouts and desktop presentation. No proof of the cause of a reset before NVMe registration."
+  "acceptance": "Confirm SMP markers, normal shutdown callouts and desktop presentation. No proof of the cause of a reset before NVMe registration.",
+  "physical": [
+    {
+      "boot": 4333,
+      "last_ms": 14856,
+      "records": 45,
+      "sha256": "678a35cb53021ff52fdfbb7f87361d208df70b95f87af3cec57d991d7c4d88bd",
+      "missing_records": 0,
+      "panics": 1,
+      "gpu_asids": [
+        1,
+        2
+      ],
+      "startup_markers": [
+        "GK3SMP: controller attached, boot vector ready cpu=0",
+        "GK3SMP: boot CPU registered, starting secondaries",
+        "GK3SMP: scheduler ready, secondary init count=6",
+        "GK3Power: installed=1 off=1 restart=1"
+      ],
+      "first_finder_ms": null,
+      "last_completed_cpu_copies": null,
+      "same_desktop_pids_observed_ms": null,
+      "power_transitions": [
+        {
+          "ms": 14856,
+          "phase": "system-reset"
+        }
+      ],
+      "panic": "launchd could not load libSystem after decmpfs ubc_upl_map kr=0x3 and cs_blob error 85"
+    },
+    {
+      "boot": 4378,
+      "last_ms": 108459,
+      "records": 99,
+      "sha256": "678a35cb53021ff52fdfbb7f87361d208df70b95f87af3cec57d991d7c4d88bd",
+      "missing_records": 0,
+      "panics": 0,
+      "gpu_asids": [
+        1,
+        2
+      ],
+      "startup_markers": [
+        "GK3SMP: controller attached, boot vector ready cpu=0",
+        "GK3SMP: boot CPU registered, starting secondaries",
+        "GK3SMP: scheduler ready, secondary init count=6",
+        "GK3Power: installed=1 off=1 restart=1"
+      ],
+      "first_finder_ms": 44411,
+      "last_completed_cpu_copies": 461,
+      "same_desktop_pids_observed_ms": 64048,
+      "power_transitions": []
+    }
+  ]
 }

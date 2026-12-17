@@ -11,6 +11,10 @@
 extern "C" {
 void gaokun_log_tick(char (*)[96],unsigned);
 void gaokun_session_start(void);
+#if GK3_USB
+void gaokun_usb_start(void);
+void gaokun_usb_sample(char *,size_t);
+#endif
 void gaokun_gpu_sample(char (*)[96]);
 #if GK3_DISPLAY_IRQ
 void gaokun_display_sample(char *,size_t);
@@ -119,7 +123,13 @@ void run(void *,wait_result_t) {
         previous=now;
         gaokun_perf_sample(rows+6);
         gaokun_gpu_sample(rows+12);
-#if GK3_NATIVE_TOUCH
+#if GK3_USB
+        // Wait for actual desktop presentation before touching USB registers.
+        if(p[0] && p[2] && p[3] && native_owner_data_stage==5 &&
+           __atomic_load_n(&gk_scaled_frames,__ATOMIC_ACQUIRE))gaokun_usb_start();
+        gaokun_usb_sample(rows[19],96);
+        gaokun_log_tick(rows,20);
+#elif GK3_NATIVE_TOUCH
         const auto get=GaokunTouchStats::get;
         snprintf(rows[19],96,"DIGIT bus=%u bound=%u peak=%u palm=%u raw=%u bad=%u us=%u fw=%u",
             get(gTouch.bus),get(gTouch.bound),get(gTouch.peak),get(gTouch.palms),get(gTouch.rawOk),

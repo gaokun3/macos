@@ -31,6 +31,8 @@ def check():
         extra = {
             "display-irq": ["gaokun-display-irq=1"],
             "triple": ["ca-triple-buffer=1"],
+            "usb-survey": ["gaokun-usb-survey=1"],
+            "usb-ordered": ["gaokun-usb-survey=1"],
         }.get(name, [])
         require(boot == args + extra, "unexpected argument change " + name)
         for ext in [".vroot", ".gpuaddon", ".trustcache"]:
@@ -40,6 +42,7 @@ def check():
             (b"GK3Touch: bus=", name in ("spi", "digitizer")),
             (b"GK3Touch: SPI probe=", name == "spi"),
             (b"panelArms=", name == "display-irq"),
+            (b"GK3USB ", name.startswith("usb-") or name == "cover"),
         ]:
             require(
                 (marker in contents) == present, "unexpected kernel feature " + name

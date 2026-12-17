@@ -272,6 +272,11 @@ def main():
         help="Restore the ASID-corrected D34.2 used on boot 3853",
     )
     restore.add_argument(
+        "--restore-d343",
+        action="store_true",
+        help="Restore the D34.3 package from boot 4378, without the USB survey",
+    )
+    restore.add_argument(
         "--variant",
         choices=tuple(VARIANTS),
         help="Select one already-built local kernel profile for update",
@@ -286,6 +291,7 @@ def main():
             or args.restore_d34
             or args.restore_d341
             or args.restore_d342
+            or args.restore_d343
         )
         or args.mode == "update",
         "restoration requires update mode",
@@ -336,6 +342,10 @@ def main():
                 "candidate" if args.variant == "stable" else "candidate-" + args.variant
             )
             ref = (OUT / marker).read_text().strip()
+        if args.restore_d343:
+            ref = json.loads((R / "evidence/d34.3.json").read_text())[
+                "installed_readback"
+            ][ALT]
         if args.restore_d342:
             ref = json.loads((R / "evidence/d34.2.json").read_text())[
                 "installed_readback"

@@ -72,6 +72,7 @@ def performance(hud):
                 "CONTACT",
                 "DIGIT",
                 "GPU",
+                "USB",
             }:
                 continue
             for field, value in re.findall(r"(\w+)=([0-9a-fA-F]+(?:/\d+)?)", row):
@@ -255,6 +256,68 @@ def presentation_summary(summary, perf):
         "wakeups": last.get("GPU.wakes"),
         "deadline_wakes": last.get("GPU.expired"),
         "race_avoided": last.get("GPU.races"),
+    }
+
+
+def usb_evidence(console, hud):
+    # A successful Apple start() is not enumeration. Never export reports.
+    trace = list(
+        dict.fromkeys(
+            [
+                *re.findall(r"GK3USB [^\r\n]+", console.decode(errors="replace")),
+                *(s.strip() for _, s in hud if s.startswith("GK3USB ")),
+            ]
+        )
+    )
+    controllers = {}
+    for line in trace:
+        m = re.match(r"^GK3USB (mp|c0|c1) (.*)$", line)
+        if not m:
+            continue
+        dev = controllers.setdefault(m[1], {"ports": {}})
+        fields = dict(re.findall(r"(\w+)=([0-9a-f]+)(?= |$)", m[2]))
+        if "port" in fields:
+            dev["ports"][fields["port"]] = {
+                k: int(v, 16 if k == "portsc" else 10)
+                for k, v in fields.items()
+                if k != "port"
+            }
+        else:
+            for k, v in fields.items():
+                if k in {
+                    "clocks",
+                    "sid",
+                    "dwc",
+                    "ctl",
+                    "cap",
+                    "hcc",
+                    "db",
+                    "rt",
+                    "cmd",
+                    "sts",
+                    "iman",
+                    "erst",
+                    "used",
+                    "legacy",
+                }:
+                    dev[k] = int(v, 16)
+                elif k in {
+                    "irq",
+                    "role",
+                    "released",
+                    "noop",
+                    "code",
+                    "detached",
+                    "retained",
+                }:
+                    dev[k] = int(v)
+    return {
+        "events": trace,
+        "controllers": controllers,
+        "entered": bool(trace),
+        "complete": all(
+            "released" in controllers.get(k, {}) for k in ("mp", "c0", "c1")
+        ),
     }
 
 
@@ -456,7 +519,7 @@ def decode(path, after=0, d31=False, selected=None):
             and not discontinuities
             and rows[-1][0] - boot + 1 == len(rows)
             and rows[0][3] == 1
-            and release.startswith(("D32", "D33", "D34", "D35"))
+            and release.startswith(("D32", "D33", "D34", "D35", "D36"))
         ),
         "panic_mount_state": mount_failure,
         "root_device_seen": b"Got boot device =" in console,
@@ -506,11 +569,17 @@ def decode(path, after=0, d31=False, selected=None):
         "last_hud": hud[-1][1] if hud else None,
     }
     summary["a690_verified"] = summary["pm4_observed"] and not critical
-    if release.startswith(("D34", "D35")):
+    if release.startswith(("D34", "D35", "D36")):
         gpu = desktop_evidence(samples, events, summary)
         gpu["verified"] = gpu["rendering_observed"] and not critical
         summary["desktop_gpu"] = gpu
         summary["presentation"] = presentation_summary(summary, perf)
+    if release.startswith("D36"):
+        summary["usb"] = usb_evidence(console, hud)
+        summary["smp_online"] = [
+            int(n)
+            for n in re.findall(rb"GK3SMP: cpu=(\d+) online step=7 psci=0", console)
+        ]
     if release.startswith("D35"):
         last = summary["last_performance_sample"] or {}
         bound = last.get("DIGIT.bound") == 1 and last.get("TP.match") == 1
@@ -628,6 +697,15 @@ def main():
             len(gpu["fault_ms"]),
         )
         print("Presentation", summary["presentation"])
+    if "usb" in summary:
+        print(
+            "SMP online markers",
+            summary["smp_online"],
+            "USB survey complete",
+            summary["usb"]["complete"],
+        )
+        for line in summary["usb"]["events"]:
+            print(line)
     if "touch_digitizer" in summary:
         print("Touch digitizer", summary["touch_digitizer"])
     if critical:

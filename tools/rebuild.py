@@ -103,6 +103,14 @@ def armcpu():
     startup = Z / "patches/armcpu/gaokun-startup.patch"
     physical = os.environ.get("GK3_DEVICE") == "1"
     suffix = "-" + digest(startup)[:12] if physical else ""
+    ordered = (
+        Z / "patches/armcpu/ordered-online.patch"
+        if physical
+        and os.environ.get("GK3_BUILD_KIND") in ("usb-ordered", "cover", "usb-c1")
+        else None
+    )
+    if ordered:
+        suffix += "-" + digest(ordered)[:12]
     dest = C / (
         "ArmCpu-" + rev[:9] + "-" + digest(patch)[:12] + "-" + digest(irq)[:12] + suffix
     )
@@ -114,6 +122,8 @@ def armcpu():
         run("git", "apply", "--no-index", patch, irq, cwd=stage)
         if physical:
             run("git", "apply", "--no-index", startup, cwd=stage)
+        if ordered:
+            run("git", "apply", "--no-index", ordered, cwd=stage)
         if not dest.exists():
             stage.rename(dest)
         else:

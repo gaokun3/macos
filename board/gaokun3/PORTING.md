@@ -139,3 +139,14 @@ D35.1 的 [Linux 驱动](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c
 #3853 每帧平均刷新 4.96 ms 和 CPU 旋转 8.39 ms，合计占 60 Hz 一帧约 80%。p12 的 DRM 只读查询显示主屏为 1600×2560、120 Hz、XR30，8 个平面都未列出 90 度旋转或 RGBA16F。与 [SC8280XP DPU 表](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_8_0_sc8280xp.h) 一致。该结论限于当前驱动公开的能力。
 
 [旋转编码器](../../gpu/display/GaokunRotate.mm) 复用 AdrenoMetal 的 scanout AIR 和 GopFramebuffer 的 kEncoded 查表。它以目标网格调度，将横屏 RGhA/BGRA 的采样、颜色转换和旋转合成一次计算。输入与输出均要求独立、已分配、合法的 IOSurface，只导入共享页，拒绝重叠的内存。生成对象尚未链接入当前插件。下一步是让受限服务提供可复用的面板方向目标池，并在应用 SMMU 配好 MDSS 访问权。命令完成后才能翻页，显示控制器在 vblank 锁存并退休上一页后才能复用它。GPU 后处理仍有一次整帧读写；如果要省掉这次写入，须让合成器的最后一遍绘制直接输出到面板方向、显示控制器可接受的表面。
+
+## 副核上线与 USB 交接
+
+[D36](../../evidence/d36.json) 失败后，与刷入前相同的 GK3LOG 最后一次启动仍为 [D34.3 #4378](../../evidence/d34.3.json)。照片可见 `boot CPU registered, starting secondaries`，无法确定复位时的指令。日志写入依赖 NVMe。没有新的头时，不从旧日志推断本次 panic。
+
+[D36.1](../../evidence/d36.1.json) 的 [ArmCpu](patches/armcpu/ordered-online.patch) 在 CPU0 完成注册、其余六个设备节点全部到齐后才派发一个工作线程。XNU 12377 从 `ml_processor_register` 进入 `processor_boot`，旧工作线程使用的 `processor_start_from_kext` 直接返回失败。现在按逻辑核号启动，借 [XNU 自有等待函数](patches/xnu/ordered-online.patch) 确认每核完成启动。只由主核修改共享 GICD_CTLR。保留原生超时和 MPIDR 0、0x200 到 0x700。
+
+- 先看每个 `GK3SMP: cpu=N mpidr=... register` 与对应的 `online step=7 psci=0`。六个副核都完成后应出现 `scheduler ready, secondary init count=6`。如已进入桌面，再核对七核时钟、A690 提交完成数和拷屏。
+- 若出现 `ubc_upl_map kr=0x3`，单独核对共享内核地址区与 WC 池。#4333 记录的共享区为 1061 MiB，GPU 预留 768 MiB。随后 decmpfs 失败、cs_blob 报 85，PID 1 无法载入 libSystem。#4378 共享区为 1328 MiB，未见该错误。两次均有六个副核就绪标记。该差异还不能确定 D36 复位原因。
+- [USB 采集](native/GaokunUsb.cpp) 需要 WindowServer、Finder、Dock、Data 就绪和首帧拷贝。检查三路的 `clocks`、`role`、`cmd`、`sts`、`used`、`legacy` 与端口状态。`complete` 只表示各路都有判定。`released` 仅表示当前寄存器符合静止条件，无法证明 DMA 路由可用。时钟不全时不读取控制器，未触碰 APPS SMMU。
+- Ubuntu p12 的内置 MP 控制器在 0x0a400000，SID 0x800，GIC INTID 165。磁吸盖 12d1:10b8 位于 USB2 端口 3，PORTSC=0x603。另两路 C0、C1 分别为 0x0a600000 和 0x0a800000，SID 0x820、0x860，INTID 835、842。历史 D28 的 PORTSC3=0x80 缺端口电源标记，No-Op 命令也无完成事件。判定位见 [Gaokun3 Linux xHCI 端口定义](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci-port.h#L15-L30)。三路的供电、角色和 DMA 归属需分开验证。

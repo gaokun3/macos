@@ -1,0 +1,18 @@
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -1094,6 +1094,15 @@
+ 	splx(s);
+ }
+ 
++/* Gaokun3 physical boot. Keep the XNU-private start kind and the
++ * standard bring-up timeout inside XNU, not in the board ABI. */
++void gaokun_wait_for_cpu_online(processor_t processor);
++void
++gaokun_wait_for_cpu_online(processor_t processor)
++{
++	processor_wait_for_start(processor, PROCESSOR_FIRST_BOOT);
++}
++
+ LCK_GRP_DECLARE(processor_updown_grp, "processor_updown");
+ LCK_MTX_DECLARE(processor_updown_lock, &processor_updown_grp);
+ 

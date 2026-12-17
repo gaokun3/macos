@@ -301,6 +301,25 @@ extern "C" void gaokun_gpu_log(const char *format,...) {
     endLog(journal.commit(io,Log::Hud,static_cast<unsigned>(strlen(line))));
 }
 
+#if GK3_USB
+// Persist each bring-up boundary. The normal console ring can fill before
+// login; never put HID reports or DMA pointers in these records.
+extern "C" void gaokun_usb_log(const char *,...) __attribute__((format(printf,1,2)));
+extern "C" void gaokun_usb_log(const char *format,...) {
+    char text[224]={};
+    va_list args;
+    va_start(args,format);
+    vsnprintf(text,sizeof(text),format,args);
+    va_end(args);
+    IOLog("GK3USB %s\n",text);
+    if(!beginLog())return;
+    LogIO io{LogIO::ms()+150};
+    auto *line=journal.out->text;
+    snprintf(line,sizeof(journal.out->text),"GK3USB %s\n",text);
+    endLog(journal.commit(io,Log::Hud,static_cast<unsigned>(strlen(line))));
+}
+#endif
+
 // A marker describes the requested transition. Only firmware can confirm
 // a successful reset and it never returns control to this kernel.
 extern "C" void gaokun_log_transition(const char *);
