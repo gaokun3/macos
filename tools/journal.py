@@ -61,12 +61,19 @@ def decode(path, after=0, d31=False):
                 (
                     kind == 1
                     and body.startswith(
-                        (b"Gaokun3 D31 ", b"Gaokun3 D31.1 ", b"Gaokun3 D32 ")
+                        (
+                            b"Gaokun3 D31 ",
+                            b"Gaokun3 D31.1 ",
+                            b"Gaokun3 D32 ",
+                            b"Gaokun3 D32.1 ",
+                        )
                     )
                 )
                 or (
                     kind == 5
-                    and body.startswith((b"D31 root=", b"D31.1 root=", b"D32 root="))
+                    and body.startswith(
+                        (b"D31 root=", b"D31.1 root=", b"D32 root=", b"D32.1 root=")
+                    )
                 )
                 for _, _, _, kind, body in rows
             )
@@ -185,7 +192,7 @@ def decode(path, after=0, d31=False):
             and not discontinuities
             and rows[-1][0] - boot + 1 == len(rows)
             and rows[0][3] == 1
-            and rows[0][4].startswith(b"Gaokun3 D32 ")
+            and rows[0][4].startswith((b"Gaokun3 D32 ", b"Gaokun3 D32.1 "))
         ),
         "panic_mount_state": mount_failure,
         "root_device_seen": b"Got boot device =" in console,

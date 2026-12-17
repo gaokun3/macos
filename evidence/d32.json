@@ -30,5 +30,45 @@
     5
   ],
   "mask": "0xc00",
-  "physical_profile": "board/a690-live.json"
+  "physical_profile": "board/a690-live.json",
+  "boot_tested": true,
+  "first_boot": {
+    "boot": 2539,
+    "sha256": "63ecdf2197c586d146d210b0864e7f8409d975b755fa4741bd4d979709473445",
+    "panics": 0,
+    "records": 51,
+    "last_ms": 148434,
+    "missing_records": 0,
+    "invalid_slots": [],
+    "same_desktop_pids_observed_ms": 90659,
+    "first_finder_ms": 57775,
+    "last_completed_cpu_copies": 49,
+    "last_swap_rejected": 0,
+    "a690_events": [
+      "GK3GPU provider attached, starting DRV2 claim",
+      "GK3GPU irq claim=0",
+      "GK3GPU RSC id=20400 cfg=800c8104",
+      "GK3GPU acquire rc=-3",
+      "GK3GPU provider result=12"
+    ],
+    "a690_submitted": null,
+    "a690_verified": false,
+    "result": "IRQ grant acquired. Rejected RSC 2.4 before accessing TCS, powering GPU or starting the ring."
+  },
+  "d32_1": {
+    "verified_efi_files": {
+      "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
+      "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
+      "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
+      "EFI/UniXNU/Payloads/kernel-d31.macho": "5e1c1e235f4db8d1599ccef11aeeabb262cadccad9945d0dd858e4d8fc2a761c",
+      "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "ba219a25b4acf2f05f4498f19b52d4ba1518a4bdbef84ee03e507f789f238415",
+      "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "802515121d27ab8811a0b6eb1d0ba11886dcdaf60f305ad09f82c2dccc8b54d1",
+      "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+      "EFI/UniXNU/unixnu.toml": "4d339f68dabb4172649677b4fc3b6fce91687006ddbceb5e9e84705bb6760fb1"
+    },
+    "journal_before": 2539,
+    "native_pm4_verified": false,
+    "submitted": null,
+    "boot_tested": false
+  }
 }

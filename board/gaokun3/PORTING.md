@@ -35,6 +35,10 @@ D31.1 的 [挂载入口](patches/xnu/boot-media.patch) 在首次使用 SystemOS�
 
 [原生服务](native/GaokunCold.cpp) 由会话线程在根卷、SystemOS、Data 已就绪，且 Finder、Dock、WindowServer 与一次成功呈现同时可见后触发一次。启动参数是 `gaokun-a690-cold=1`。该流程只测试离屏命令，界面保持原有软件合成。记录由独立 NVMe 队列写入 p5，同步保留控制台输出。
 
+### 首次原生读回
+
+[D32 第 2539 号记录](../../evidence/d32.json) 已进入 Finder，完成中断预留，读到 DRV2 的 ID `0x20400` 和配置 `0x800c8104`。设备报告 2.4 版，DRV2 有 8 个 TCS，每个可容纳 16 个命令。原实现把 Linux 的表名 `reg_offset_ver_2_7` 误读为 2.7 版白名单，返回 -3。没有投票或提交。D32.1 在获取和发送两处共用一次版本判定，仅对该新实测组合增加支持，并核对控制、状态和命令寄存器步长。仍要求 TCS 空闲及全部应答。
+
 ### 本机约束与执行顺序
 
 1. [设备树与命令数据库](../a690-live.json) 确定八个 MMIO 窗口、命令数据库、ZAP 保留区和资源名。D32 在本次启动创建内核 IOService 提供者。[GaokunProvider](package/GaokunProvider.cpp) 独占打开提供者，[BoardAuthority](package/GaokunResources.cpp) 管理存活、静止确认、地址范围和 PAS。ArmCpu 在同一注册锁下检查占用、使能、挂起和活动位，预留 DRV2、SMMU、GMU 与 GPU 的中断。已有使用者、活跃引擎或异常读回会阻止启动。

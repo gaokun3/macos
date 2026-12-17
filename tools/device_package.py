@@ -23,8 +23,8 @@ TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
 
 
-def menu(release="D32", *, single=False):
-    require(release in {"D31", "D31.1", "D32"}, "unknown release")
+def menu(release="D32.1", *, single=False):
+    require(release in {"D31", "D31.1", "D32", "D32.1"}, "unknown release")
     text = (B / "D30-Screen.toml").read_bytes()
     require(hashlib.sha256(text).hexdigest() == HASH[MENU], "invalid D30 menu")
     old = tomllib.loads(text.decode())
@@ -47,7 +47,7 @@ def menu(release="D32", *, single=False):
         a for a in old["entry"][0]["args"].split() if a.partition("=")[0] not in skip
     ]
     args.extend(["gaokun-native=1", "gaokun-cpu-metal=1", "gaokun-timer-check=1"])
-    if release == "D32":
+    if release.startswith("D32"):
         args.append("gaokun-a690-cold=1")
     require(
         len(" ".join(args)) < 1024
@@ -73,9 +73,9 @@ args = "{" ".join(args)}"
         and cfg == old,
         "D30 changed",
     )
-    if single or release == "D32":
-        if release == "D32":
-            new = new.replace(b"D32 Native / Log", b"D32 A690 Cold / Log")
+    if single or release.startswith("D32"):
+        if release.startswith("D32"):
+            new = new.replace(b"Native / Log", b"A690 Cold / Log")
         before = new.split(b"[[entry]]", 1)[0].replace(
             b'default = "macos-27-nvme"', f'default = "{ENTRY}"'.encode()
         )
@@ -159,7 +159,13 @@ def abi(folder):
     ):
         require(symbol in nm, "no " + symbol)
     contents = binary.read_bytes()
-    if b"Gaokun3 D32 macOS 27.3 26C5035r" in contents:
+    if any(
+        marker in contents
+        for marker in (
+            b"Gaokun3 D32 macOS 27.3 26C5035r",
+            b"Gaokun3 D32.1 macOS 27.3 26C5035r",
+        )
+    ):
         for symbol in (
             "_gaokun_mount_summary",
             "_gaokun_wait_boot_media",
@@ -178,7 +184,7 @@ def abi(folder):
             and b"submitted=%u completed=%u init=" in contents,
             "no physical reporting",
         )
-        release = "D32"
+        release = "D32.1" if b"Gaokun3 D32.1 macOS" in contents else "D32"
     elif b"Gaokun3 D31.1 macOS 27.3 26C5035r" in contents:
         for symbol in ("_gaokun_mount_summary", "_gaokun_wait_boot_media"):
             require(symbol in nm, "missing boot volume dependency " + symbol)

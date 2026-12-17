@@ -37,10 +37,7 @@ int send(Rsc &r, const uint32_t (&addr)[3], const uint32_t (&data)[3]) {
     };
     uint32_t id = 0, cfg = 0;
     if (!read(0, id) || !read(12, cfg)) return -42;
-    const unsigned major = (id >> 16) & 255, minor = (id >> 8) & 255;
-    if (!((major == 2 && minor == 7) || major == 3) ||
-        ((cfg >> 12) & 63) < 2 || (cfg >> 27) < 3 || (r.drvId && r.drvId != id))
-        return -43;
+    if (!supportsAppsRsc(id,cfg) || (r.drvId && r.drvId!=id)) return -43;
     if (r.lease.drvId && r.lease.drvId!=id) return -56;
     r.drvId = id;
     const QcomRscLayout layout = qcom_rsc_layout(id);

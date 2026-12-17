@@ -70,13 +70,15 @@ int acquire(IOService *s,RscLease &lease) {
     WindowMap drv;
     if (!drv.open(s,6)) return -2;
     uint32_t id=drv.read(0),cfg=drv.read(0xc);
-    unsigned major=(id>>16)&255, minor=(id>>8)&255;
     gaokun_gpu_log("RSC id=%x cfg=%x",id,cfg);
-    if (!((major==2 && minor==7) || major==3) || cfg==UINT32_MAX ||
-        ((cfg>>12)&63)<8 || (cfg>>27)<3) return -3;
+    if (!supportsAppsRsc(id,cfg)) return -3;
     auto l=qcom_rsc_layout(id);
+    if (id==0x20400 && (l.tcs_stride!=672 || l.cmd_stride!=20 || l.control!=0x14 ||
+        l.status!=0x18 || l.cmd_enable!=0x1c || l.cmd_data!=0x38)) return -11;
     unsigned tcs=2;
     uint32_t irqEnable=drv.read(0xd00),pending=drv.read(0xd00+l.irq_status);
+    gaokun_gpu_log("RSC v%u.%u active=2 total=%u commands=%u en=%x pending=%x",
+        (id>>16)&255,(id>>8)&255,(cfg>>12)&63,cfg>>27,irqEnable,pending);
     if (irqEnable==UINT32_MAX || pending==UINT32_MAX || (pending&3)) return -4;
     for (unsigned i=0;i<2;++i) {
         unsigned base=0xd00+i*l.tcs_stride;
