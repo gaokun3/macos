@@ -980,6 +980,9 @@ def main():
         None,
     )
     if a.gpu_dma:
+        if "attachResident" in report["gpu_functions"]:
+            result["owner_refused"] = "GaokunA690: absent owner refused=1 retained=0" in txt
+            result["pinned_or_submitted"] = "submitted=0 completed=0 pinned=0" not in txt
         result["gpu_dma"] = re.findall(r"GaokunA690: (dma pass=[^\r\n]+)", txt)
     result["software_aes"] = "SoftwareAES: IOAESAccelerator registered" in txt
     (work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -1011,6 +1014,9 @@ def main():
     )
     require(result["software_aes"] and result["armcpu_gic_ready"] == 1, "platform services missing")
     if a.gpu_dma:
+        if "attachResident" in report["gpu_functions"]:
+            require(result["owner_refused"] and not result["pinned_or_submitted"],
+                    "unowned GPU startup did not fail closed")
         require(result["gpu_dma"] == [
             f"dma pass={i} ok=1 pages=1028/8/4/4 attrs=6/6/2/2" for i in (1, 2)
         ], "unexpected GPU DMA mappings")

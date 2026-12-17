@@ -7,7 +7,8 @@
 extern "C" unsigned int pmap_cache_attributes(ppnum_t);
 extern "C" boolean_t pmap_valid_address(uint64_t);
 #include <pexpert/pexpert.h>
-#include "GaokunA690.h"
+#include "GaokunKit.h"
+#include "GaokunCp.h"
 #include "Firmware.h"
 
 extern "C" void gaokun_platform_probe(void);
@@ -65,43 +66,89 @@ struct Buffer {
         OSSafeReleaseNULL(mem);
     }
 };
-void inspect() {
-    using namespace gaokun;
-    // Non-activating memory test. The SMMU configuration describes NC data
-    // and coherent page table walks. All mappings are private to this worker.
-    unsigned test = 0;
-    const bool dma = PE_parse_boot_argn("gaokun-dma-check", &test, sizeof(test)) && test == 1;
-    Buffer heap,cmd,pt0,pt1;
-    Inputs input = {{gmu,sizeof(gmu)}, {sqe,sizeof(sqe)}, {zap,sizeof(zap)}, {}, {}, {}};
-    if(!heap.take(input.heap,heapBytes,dma) || !cmd.take(input.command,commandBytes,dma) ||
-       !pt0.take(input.pt[0],tableBytes,false) || !pt1.take(input.pt[1],tableBytes,false)) {
-        IOLog("GaokunA690: no private contiguous memory, skipped\n");
-        return;
-    }
-    auto validate = [&](unsigned pass) {
-        bool ok = heap.verify(input.heap,true) && cmd.verify(input.command,true) &&
-                  pt0.verify(input.pt[0],false) && pt1.verify(input.pt[1],false);
+// Device contains self-references into its translation tables. Never copy it
+// or release buffers on worker exit following a claim, even on a failed boot.
+struct Resident {
+    Buffer heap, cmd, pt0, pt1;
+    gaokun::Device device{};
+    gaokun::Cp cp{};
+    bool validate(const gaokun::Inputs &input, unsigned pass) {
+        bool ok = heap.verify(input.heap, true) && cmd.verify(input.command, true) &&
+                  pt0.verify(input.pt[0], false) && pt1.verify(input.pt[1], false);
         IOLog("GaokunA690: dma pass=%u ok=%u pages=%u/%u/%u/%u attrs=%x/%x/%x/%x\n",
               pass, unsigned(ok), heap.checked, cmd.checked, pt0.checked, pt1.checked,
               heap.lastAttr, cmd.lastAttr, pt0.lastAttr, pt1.lastAttr);
         return ok;
-    };
-    if (dma && !validate(1)) return;
-    Device *dev = static_cast<Device *>(IOMallocZero(sizeof(Device)));
-    if (!dev) return;
-    const auto status = prepare(*dev,input);
-    if (dma && status == Failure::None) {
-        __asm__ volatile("dsb sy" ::: "memory");
-        if (!validate(2)) {
-            IOFree(dev,sizeof(Device));
-            return;
-        }
     }
+    gaokun::Failure prepareMemory(bool dma) {
+        using namespace gaokun;
+        Inputs input = {{gmu,sizeof(gmu)}, {sqe,sizeof(sqe)}, {zap,sizeof(zap)}, {}, {}, {}};
+        if (!heap.take(input.heap, heapBytes, dma) || !cmd.take(input.command, commandBytes, dma) ||
+            !pt0.take(input.pt[0], tableBytes, false) || !pt1.take(input.pt[1], tableBytes, false) ||
+            (dma && !validate(input, 1))) return Failure::InvalidMemory;
+        Failure status = prepare(device, input);
+        if (dma && status == Failure::None) {
+            __asm__ volatile("dsb sy" ::: "memory");
+            if (!validate(input, 2)) return Failure::InvalidMemory;
+        }
+        return status;
+    }
+};
+
+void reportOffline(gaokun::Failure status, const gaokun::Device &dev) {
     IOLog("GaokunA690: offline status=%u tables=%lu/%lu votes=%u/%u zap=%llu submitted=%u\n",
-          unsigned(status),(unsigned long)dev->bank[0].tables.leaf_pages,
-          (unsigned long)dev->bank[1].tables.leaf_pages,dev->hfi.gpu_count,dev->hfi.gmu_count,
-          (unsigned long long)dev->metadataBytes,dev->cpSubmissions);
-    IOFree(dev,sizeof(Device));
+          unsigned(status),(unsigned long)dev.bank[0].tables.leaf_pages,
+          (unsigned long)dev.bank[1].tables.leaf_pages,dev.hfi.gpu_count,dev.hfi.gmu_count,
+          (unsigned long long)dev.metadataBytes,dev.cpSubmissions);
+}
+
+Resident *resident;
+unsigned ownerAttempted;
+} // namespace
+
+gaokun::Failure gaokun::attachResident(Platform &p) {
+    if (__atomic_exchange_n(&ownerAttempted, 1u, __ATOMIC_ACQ_REL)) return Failure::State;
+    Resident *run = new Resident;
+    if (!run) return Failure::InvalidMemory;
+    auto status = run->prepareMemory(true);
+    if (status == Failure::None) {
+        reportOffline(status, run->device);
+        status = startHardware(run->device, p, run->cp);
+    }
+    const auto &d = run->device;
+    // p.device is set before the first mapping/claim attempt. A failed claim
+    // can have side effects that are not captured in d.retain yet.
+    bool keep = p.device == &d || d.retain || d.claimed;
+    IOLog("GaokunA690: resident status=%u step=%u detail=%d submitted=%u completed=%u pinned=%u\n",
+          unsigned(status), unsigned(d.step), d.detail, d.cpSubmissions, d.cpCompleted, unsigned(keep));
+    if (keep) {
+        __atomic_store_n(&resident, run, __ATOMIC_RELEASE);
+    } else {
+        delete run;
+    }
+    return status;
+}
+
+namespace {
+void inspect() {
+    using namespace gaokun;
+    unsigned test = 0;
+    const bool dma = PE_parse_boot_argn("gaokun-dma-check", &test, sizeof(test)) && test == 1;
+    if (dma) {
+        // Same memory and ownership path as the physical driver. This private
+        // negative control provides no capabilities, handlers or mappings.
+        Platform none{};
+        const auto rc = attachResident(none);
+        IOLog("GaokunA690: absent owner refused=%u retained=%u\n", unsigned(rc == Failure::NoOwner),
+              unsigned(__atomic_load_n(&resident, __ATOMIC_ACQUIRE) != nullptr));
+        return;
+    }
+    Resident *run = new Resident;
+    if (!run) return;
+    const auto status = run->prepareMemory(false);
+    const auto &dev = run->device;
+    reportOffline(status, dev);
+    delete run;
 }
 void worker(void *, wait_result_t) {
     unsigned check = 0;

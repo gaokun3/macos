@@ -74,6 +74,8 @@ def entry(tree):
         shutil.copyfile(gen / "A690Gmu.h", out / "A690Gmu.h")
         ring = gen / "Adreno690"
         native.patch(ring)
+        for header in ("NativeAdrenoRing.h", "NativeAdrenoCpInit.h"):
+            shutil.copyfile(ring / header, out / header)
         pm4 = X / "kits/AdrenoPM4"
         platform = [
             a690.KIT / (k + ".c")
@@ -143,7 +145,7 @@ def entry(tree):
         tree,
         Z / "package/GaokunEntry.cpp",
         obj,
-        ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out)]
+        ["-I" + str(p) for p in (a690.GPU, a690.KIT, a690.MMU, a690.QCOM, out, pm4)]
         + [
             "-mgeneral-regs-only",
             f"-DGK3_STORAGE_VM={int(bool(extras))}",

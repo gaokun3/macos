@@ -179,5 +179,103 @@
       "dma pass=2 ok=1 pages=1028/8/4/4 attrs=6/6/2/2"
     ],
     "scope": "IOKit pages in HVF, before and after prepare. No device mappings or GPU activity."
+  },
+  "resident_check": {
+    "kernel": {
+      "darwin": "25.5.0",
+      "xnu": "12377.121.6",
+      "build": "26C5035r",
+      "sha256": "931b6b341bbb60c9ba2a149171377e39d2d1dfb93da95b79c8f575356f978acd",
+      "bytes": 142819328,
+      "page_bytes": 16384,
+      "closure_count": 88,
+      "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+      "missing": 0,
+      "prelink_stubs": 0,
+      "runtime_qualified": false,
+      "prelink_loadable": false,
+      "symbols": {
+        "_gaokun_platform_probe": "fffffff00c2267c0",
+        "_gaokun_check_timers": "fffffff00c226f70",
+        "_gaokun_timer_fired": "fffffff00c9932ac",
+        "_A690GmuColdStart": "fffffff00c22ec78",
+        "_A690GmuPowerGx": "fffffff00c22f05c",
+        "_unixnu_kernel_stack_shift": "fffffff007dd0808",
+        "_native_legacy_display_late_probe": "fffffff00c2178a4",
+        "__ZN6gaokun7prepareERNS_6DeviceERKNS_6InputsE": "fffffff00c22f45c",
+        "__ZN6gaokun8startKitERNS_6DeviceERNS_8PlatformE": "fffffff00c2338ec",
+        "__ZN16NativeAdrenoRing11submitWordsEPKjmjbbPj": "fffffff00c2363e4"
+      },
+      "board_adt": {
+        "nodes": 19,
+        "cpu_affinity": [
+          "0x0",
+          "0x200",
+          "0x300",
+          "0x400",
+          "0x500",
+          "0x600",
+          "0x700"
+        ],
+        "owned_bytes": 12348030976,
+        "match": "all D30 properties except unique-chip-id and random-seed; not a deployment ADT"
+      },
+      "gpu_functions": {
+        "attachResident": "fffffff00c226248",
+        "startHardware": "fffffff00c239984",
+        "startKit": "fffffff00c2338ec",
+        "voteRsc": "fffffff00c232904",
+        "configureGx": "fffffff00c238e60",
+        "authenticate": "fffffff00c2334d8",
+        "startCp": "fffffff00c237ccc"
+      },
+      "preserved_kernel": "64c29063203dc9794f1a59eb5230d11e0dc1a4dc2c1f01c818edc44deade0877",
+      "scope": "Local XNU prelink only. No hardware lease, no activation, no install."
+    },
+    "scope": "HVF control and private write-combined memory with a missing owner. No PAS call, device access, GPU fence or user session.",
+    "control": {
+      "sample_seconds": 35,
+      "sha256": "931b6b341bbb60c9ba2a149171377e39d2d1dfb93da95b79c8f575356f978acd",
+      "page_size": 16384,
+      "accelerator": "hvf",
+      "processor_avail_count": 7,
+      "timer_test": {
+        "armed": 127,
+        "fired": 127,
+        "wrong": 0
+      },
+      "hand_off": true,
+      "panic": false,
+      "panic_bytes": 0,
+      "root_wait": true,
+      "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+      "lines": [
+        "[    5.722988]: GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0"
+      ]
+    },
+    "owner_gate": {
+      "sample_seconds": 35,
+      "sha256": "931b6b341bbb60c9ba2a149171377e39d2d1dfb93da95b79c8f575356f978acd",
+      "page_size": 16384,
+      "accelerator": "hvf",
+      "processor_avail_count": 7,
+      "timer_test": {
+        "armed": 127,
+        "fired": 127,
+        "wrong": 0
+      },
+      "hand_off": true,
+      "panic": false,
+      "panic_bytes": 0,
+      "root_wait": true,
+      "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+      "lines": [
+        "[    5.598472]: GaokunA690: dma pass=1 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+        "[    5.598926]: GaokunA690: dma pass=2 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+        "[    5.598927]: GaokunA690: offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+        "[    5.598929]: GaokunA690: resident status=6 step=2 detail=0 submitted=0 completed=0 pinned=0",
+        "[    5.599455]: GaokunA690: absent owner refused=1 retained=0"
+      ]
+    }
   }
 }

@@ -43,6 +43,7 @@ def kernel():
             text=True,
         )
         funcs = [
+            "attachResident",
             "startHardware",
             "startKit",
             "voteRsc",
