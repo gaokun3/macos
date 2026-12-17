@@ -113,6 +113,10 @@ make verified-check
 - `python3 tools/scratch.py kernel` 独立构建，保存到 `.build/gaokun3/gpu-cp/<SHA256>/`，还原本地基础内核并核对哈希。
 - `python3 tools/bootcheck.py --hvf --no-text --cpus 7 --seconds 50 --gpu-build <SHA256>` 使用该目录的内核和独立的虚拟启动盘。此命令需要已有 HVF 加载器。
 
+### 16 KiB 页验证
+
+第二个独立内核仅在 HVF 加 `--gpu-dma` 时检查 IOKit 的映射。它在建立 SMMU 页表前后两次读取每个 16 KiB 页的物理地址和缓存属性。实测 GMU 1,028 页与命令区 8 页均为写合并，两个页表池各 4 页均为回写缓存。逐页检查的原始日志见[独立内存记录](evidence/gpu-bringup.json)。检查结束后释放私有缓冲区，没有 DMA 传输。平板设备树的 `gpu-mem@8bf00000` 标有 `no-map`，只覆盖该 16 KiB 页的前 8 KiB。不能把后半页算入显存或做整页写入。
+
 ### 只验证命令处理器
 
 [共享 PM4 命令](gpu/native/GaokunScratch.h) 在 GPU 虚拟地址 `0x10400c000` 的单个私有页写入 8×8 图案，再逐字旋转复制。两端用同一编码器。主机检查 67 个包的操作码、地址和数量。Linux 以普通用户从 [MSM render 节点](gpu/msm_scratch.c) 提交，等待 fence，比较 64 个源字、64 个结果字和 896 个保护字，并比对前后的 MSM 故障计数。该测试只验证命令处理器的数据搬运，不衡量渲染或帧率。

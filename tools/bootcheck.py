@@ -96,6 +96,7 @@ def stage(
     jit,
     refresh,
     scale1,
+    check_dma=False,
 ):
     dest = work / "stage"
     root = dest / "EFI/UniXNU"
@@ -185,6 +186,8 @@ def stage(
         args.append("ethernet=1")
     if metal_service:
         args += ["gaokun-cpu-metal=1", "gpu-prime-system=0"]
+    if check_dma:
+        args.append("gaokun-dma-check=1")
     if check_timers:
         args.append("gaokun-timer-check=1")
     if storage:
@@ -554,6 +557,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cpus", type=int, choices=[1, 2, 7], default=2)
     ap.add_argument("--seconds", type=int, default=40)
+    ap.add_argument("--gpu-dma", action="store_true", help="check physical pages and WIMG in a private GPU build")
     ap.add_argument("--gpu-build", help="SHA-256 of a locally prelinked offline GPU build")
     ap.add_argument(
         "--control", action="store_true", help="run backed-up D30 on identical virtual hardware"
@@ -714,6 +718,8 @@ def main():
     if a.display_only:
         work = work.with_name(work.name + "-notrace")
     kernel = WORK / "kernel/kernel.macho"
+    if a.gpu_dma and not a.gpu_build:
+        ap.error("--gpu-dma requires a private --gpu-build")
     if a.gpu_build is not None:
         if a.storage or a.control or not a.hvf or not re.fullmatch("[0-9a-f]{64}", a.gpu_build):
             ap.error("--gpu-build needs an isolated HVF boot and a full digest")
@@ -723,7 +729,7 @@ def main():
         require(report["sha256"] == digest(kernel) == a.gpu_build
                 and not report["missing"] and not report["prelink_stubs"]
                 and "startHardware" in report["gpu_functions"], "unverified GPU build")
-        work = folder / work.name
+        work = folder / (work.name + ("-dma" if a.gpu_dma else ""))
     work.mkdir(exist_ok=True, parents=True)
     for name in [
         "qemu.log",
@@ -796,6 +802,7 @@ def main():
         a.renderer_jit,
         a.d30_refresh,
         a.native_size,
+        a.gpu_dma,
     )
     serial = work / "serial.log"
     print("Testing", digest(kernel), flush=True)
@@ -972,6 +979,8 @@ def main():
         (l.split("GaokunA690: ", 1)[1] for l in txt.splitlines() if "GaokunA690: offline" in l),
         None,
     )
+    if a.gpu_dma:
+        result["gpu_dma"] = re.findall(r"GaokunA690: (dma pass=[^\r\n]+)", txt)
     result["software_aes"] = "SoftwareAES: IOAESAccelerator registered" in txt
     (work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     if a.storage:
@@ -1001,6 +1010,10 @@ def main():
         "unexpected CPU affinity or scheduler count",
     )
     require(result["software_aes"] and result["armcpu_gic_ready"] == 1, "platform services missing")
+    if a.gpu_dma:
+        require(result["gpu_dma"] == [
+            f"dma pass={i} ok=1 pages=1028/8/4/4 attrs=6/6/2/2" for i in (1, 2)
+        ], "unexpected GPU DMA mappings")
     if not a.control:
         require(result["armcpu_smp_running"] == a.cpus - 1, "secondary CPU count")
         require(

@@ -78,7 +78,13 @@
     ],
     "sample_description": "p12 debugfs, before and during the unprivileged Metal AIR to Turnip probe. Clock tuples contain enable count and Hz. Zero rate on gates is not a measured frequency. Interconnect peaks are requests in kB/s, not measured throughput.",
     "probe_result": "BGRA8 2560x1600 frames=32 pixels=131072000 mismatches=0 warmup=2 encode_blit_wait_median_us=2392 p95_us=2826 max_us=3407",
-    "layout": "board/a690-msm.json"
+    "layout": "board/a690-msm.json",
+    "reserved_gpu_memory": {
+      "address": "0x8bf00000",
+      "bytes": 8192,
+      "no_map": true,
+      "note": "Only the first half of this 16 KiB page is described as GPU reserved. No write to the region."
+    }
   },
   "kernel": {
     "darwin": "25.5.0",
@@ -151,5 +157,27 @@
     "No platform owner called startHardware. Offline GPU preparation only.",
     "No real PAS or RSC changes, no IOSurface or WindowServer tested.",
     "The XNU object compile reported an upstream signed conversion in ArmSmmu4KStreams.c line 40."
-  ]
+  ],
+  "isolated_memory_check": {
+    "sample_seconds": 35,
+    "sha256": "889384b616075c169ce48b072a37145e96964402cbdb745dcc0d7657d567e2ea",
+    "page_size": 16384,
+    "accelerator": "hvf",
+    "processor_avail_count": 7,
+    "timer_test": {
+      "armed": 127,
+      "fired": 127,
+      "wrong": 0
+    },
+    "hand_off": true,
+    "panic": false,
+    "panic_bytes": 0,
+    "root_wait": true,
+    "preparation": "offline status=0 tables=21/4111 votes=9/3 zap=6708 submitted=0",
+    "gpu_dma": [
+      "dma pass=1 ok=1 pages=1028/8/4/4 attrs=6/6/2/2",
+      "dma pass=2 ok=1 pages=1028/8/4/4 attrs=6/6/2/2"
+    ],
+    "scope": "IOKit pages in HVF, before and after prepare. No device mappings or GPU activity."
+  }
 }
