@@ -82,7 +82,7 @@ make verified-check
 
 ## 基线
 
-- [D30 Screen 单项菜单](board/D30-Screen.toml) 与此前 p5 回读的 SHA-256 一致。移除标题后缀也能得到上一版菜单的哈希。[六文件清单](board/D30-Screen.sha256) 中的 6 个文件均已通过 SHA-256 复核。私有副本保存在本机 `.local/backups/`，另含与 #2280 一致的 `GK3LOG.BIN`。4 份本机固件在 `.local/firmware/`。两者均不进入源码包。
+- [D30 Screen 单项菜单](board/D30-Screen.toml) 与此前 p5 回读的 SHA-256 一致。移除标题后缀也能得到上一版菜单的哈希。[启动文件清单](board/D30-Screen.sha256) 的 8 个文件均已通过 SHA-256 复核，含 p5 上的 BOOTAA64.EFI、两个菜单驱动、菜单和四个载荷。这份副本不含 p9，未做恢复启动测试。私有副本保存在本机 `.local/backups/`，另含与 #2280 一致的 `GK3LOG.BIN`。4 份本机固件在 `.local/firmware/`。两者均不进入源码包。
 - [板级信息](board/gaokun3.json) 保存七核 MPIDR、16 KiB 页、11.5 GiB 内存、2× 横屏、I²C 输入、GPU、Iris 和已知固件指纹。未确认归属的 0x100 核仍跳过。
 - [上轮真机记录](evidence/previous.json) 来自会话。#2280 采样在 93.343 至 123.467 秒间新增 16 次完整点击，GOP 完成数始终为 30。最后一次采样为 266 帧、90 次按下与抬起、A690 提交 0。CPU 写屏平均耗时 10.132 ms。记录无法单独定位这 30 秒中是谁阻塞了新帧。
 - [本次本地结果](evidence/local.json) 只记录重新运行的检查。Mac 上的 IOKit 和 GPU 完成信号由测试程序模拟，不能据此推算帧率或认定平板已经启用硬件加速。
@@ -127,6 +127,6 @@ make check
 
 ## 复测与后续移植
 
-1. 在 p12 确认机型和地址后，可运行 `python3 tools/collect.py <平板IP>`，按提示在终端输入 sudo 密码。工具私有只读挂载 p5，只取清单对应的文件和日志，出错即停止。已有导出副本时可运行 `python3 tools/d30.py --import-copy <导出副本目录>`，校验 6 个文件和日志头。副本保存到 `.local/backups/`。导入本地目录不会挂载分区。导出的二进制无法还原全部源码。
+1. 在 p12 确认机型和地址后，可运行 `python3 tools/collect.py <平板IP>`，按提示在终端输入 sudo 密码。工具私有只读挂载 p5，只取清单对应的文件和日志，出错即停止。已有导出副本时可运行 `python3 tools/d30.py --import-copy <导出副本目录>`，校验 8 个文件和日志头。副本保存到 `.local/backups/`。导入本地目录不会挂载分区。导出的二进制无法还原全部源码。
 2. 保持 Ubuntu 图形桌面登录。运行 `python3 tools/probe.py run <平板IP>` 进行小图测试，或运行 `python3 tools/probe.py panel <平板IP>` 同时验证全尺寸连续画面。程序在临时内存中运行，不写 EFI。要求计算输出 1,000 项、绘图 4,096 像素均无差错。重新准备 Linux 链接输入时先执行 `python3 tools/probe.py syslib <平板IP>`，再执行 `python3 tools/probe.py build`。
 3. 保留已验证的 D30 Screen 载荷。存储路径还要核实 PCIe2A 的控制器所有权、固件队列停机、地址窗口、各卷归属与根认证。GPU 路径分开验证电源与时钟、页表、固件认证、真实 fence 和像素，再考虑 WindowServer。每次只换一个测试项，未经单独安排不刷机或重启。

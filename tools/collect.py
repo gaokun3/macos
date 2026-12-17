@@ -1,4 +1,4 @@
-"""Read only the six D30 Screen files and GK3LOG from a private, read-only mount on p12."""
+"""Collect the D30 EFI loader, menu, drivers, payloads and GK3LOG read-only on p12."""
 
 import argparse
 import getpass

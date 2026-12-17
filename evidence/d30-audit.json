@@ -1,6 +1,6 @@
 {
   "scope": "Offline identity and exact names. Missing names can include renamed or replaced implementations. No hardware qualification.",
-  "baseline_files_checked": 6,
+  "baseline_files_checked": 8,
   "D30_addon_bytes": {
     "bootshim/apfs_boot_util": 33616,
     "GPUBundles/GaokunCpuMetal26.bundle/Contents/Frameworks/libvulkan.1.dylib": 762816,

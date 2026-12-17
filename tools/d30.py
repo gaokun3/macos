@@ -36,26 +36,30 @@ def digest(file):
 
 
 def check():
+    saved = B / "D30-Screen.toml"
+    require(digest(saved) == HASH[MENU], "Screen menu changed")
+    menu = tomllib.loads(saved.read_text())
+    drivers = ["EFI/UniXNU/" + driver["path"] for driver in menu["driver"]]
+    require(drivers == ["EFI/UniXNU/Drivers/Gaokun3SlBounce.efi",
+                        "EFI/UniXNU/Drivers/DarwinBoot.efi"], "D30 driver order")
     require(
         set(HASH)
         == {
+            "EFI/BOOT/BOOTAA64.EFI",
+            *drivers,
             MENU,
             KERNEL,
             KERNEL + ".adt",
             KERNEL + ".trustcache",
             KERNEL + ".gpuaddon",
-            "EFI/UniXNU/Drivers/DarwinBoot.efi",
         },
         "wrong payload set",
     )
-    saved = B / "D30-Screen.toml"
-    require(digest(saved) == HASH[MENU], "Screen menu changed")
     before = saved.read_bytes().replace(b' / Screen"', b'"')
     require(
         hashlib.sha256(before).hexdigest() == LAST["d30_before_screen"]["menu_sha256"],
         "D30 menu mismatch",
     )
-    menu = tomllib.loads(saved.read_text())
     (item,) = menu["entry"]
     require(
         item["id"] == menu["boot"]["default"] and "EFI/UniXNU/" + item["path"] == KERNEL,
@@ -110,7 +114,7 @@ def capture(src):
         )
         name = dest / datetime.now().strftime("D30-Screen-%Y%m%d-%H%M%S-%f")
         copy.rename(name)
-        print("PASS 6 matching files and a GK3 log; saved", name)
+        print(f"PASS {len(HASH)} matching files and a GK3 log, saved", name)
 
 
 if __name__ == "__main__":
