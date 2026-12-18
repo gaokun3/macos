@@ -17,7 +17,16 @@ from pathlib import Path
 from collect import READ
 from d30 import HASH, KERNEL, MENU, R, digest, require
 from device import OUT
-from device_package import BACKUP, D31, PMAP_SLICE, menu, options, package
+from device_package import (
+    BACKUP,
+    D31,
+    MP_SWITCHES,
+    PMAP_SLICE,
+    menu,
+    options,
+    package,
+    requires_mp_probe,
+)
 from journal import MARK, records
 from native_releases import VARIANTS
 from probe import GUARD, ssh
@@ -212,6 +221,13 @@ def deployment(slot, *, installed, reference=None, flags=""):
         flags = settings["flags"]
     require(slot in (D31, ALT), "unknown boot slot")
     root, m = package(installed=installed, reference=reference)
+    if requires_mp_probe(options(flags)):
+        image = (root / D31).read_bytes()
+        require(
+            b"cover isolated=1 stage=4 host=0" in image
+            and all(x.encode() + b"\0" in image for x in MP_SWITCHES),
+            "selected image predates isolated MP and WC allocation",
+        )
     if PMAP_SLICE in options(flags):
         image = (root / D31).read_bytes()
         require(

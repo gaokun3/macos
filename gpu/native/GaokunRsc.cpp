@@ -162,15 +162,36 @@ int voteCoverRails(const Rsc &owner,const Image &db) {
         gpb_cmd_db_entry v{};
         if(gpb_cmd_db_find(db.data,db.bytes,rails[i].name,&v) || v.slave!=4 ||
            !v.address || v.address>UINT32_MAX-8 || (v.address&3))return -10-int(i);
-        for(unsigned j=0;j<i;++j)if(base[j]==v.address)return -20-int(i);
+        // Check all three VRM words against the other DRV2 clients.
+        constexpr uint32_t reserved[]={MC0,SH0,ACV,SN0,SN4,CE0,CN0,
+                                       gfxAddress,cxAddress,mxAddress};
+        for(auto address:reserved)
+            if(address>=v.address && address<=v.address+8)return -30-int(i);
+        for(unsigned j=0;j<i;++j)
+            if(base[j]<=v.address+8 && v.address<=base[j]+8)return -20-int(i);
         base[i]=v.address;
     }
     Rsc batch=owner;
+    // The AMC slot is a transport. Its command data does not measure DDR.
+    const auto layout=qcom_rsc_layout(owner.drvId);
+    const size_t slot=tcsBase+owner.lease.tcs*layout.tcs_stride;
+    auto read=[&](size_t off,uint32_t &out) {
+        return !owner.healthy(owner.cookie) && !owner.io.read32(owner.io.cookie,off,&out) &&
+               !owner.io.barrier(owner.io.cookie) && out!=UINT32_MAX;
+    };
+    uint32_t saved=0,seen=0;
+    if(!read(tcsBase,saved) || !read(slot+layout.wait_for_cmpl,seen) || seen)return -60;
     for(unsigned i=0;i<7;++i) {
         const uint32_t addr[3]={base[i],base[i]+8,base[i]+4};
         const uint32_t data[3]={rails[i].mv,7,1};
         if(int rc=send(batch,addr,data))return rc;
     }
+    if(!read(tcsBase,seen) || seen!=saved ||
+       !read(slot+layout.wait_for_cmpl,seen) || seen ||
+       !read(slot+layout.cmd_enable,seen) || seen ||
+       !read(slot+layout.control,seen) || seen ||
+       !read(slot+layout.status,seen) || !(seen&1u) ||
+       batch.confirmed-owner.confirmed!=21)return -61;
     return 0;
 }
 }

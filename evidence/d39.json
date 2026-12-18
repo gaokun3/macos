@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "D39 ad73407b deployed with the user unmap slice option. All nine files verified. No physical boot yet for this image. Boot #6474 used cd3b64e2.",
+  "qualification": "D39 2f1af431 deployed for WC and read-only MP diagnostics after boots #6555 and #6646. Both prior boots show severe slowdown after host startup. No new-image acceptance yet.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
+    "sha256": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
     "bytes": 143065088,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,8 +12,8 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "07de972508ee2b3fbb6ff629e0336a58b9195bb552765330478037c3871de321",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "263bec95262c19ad4c7795ab6b658b0b89cec486ac8ee3c3e90b64b45ced50b7",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
@@ -41,7 +41,7 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
+  "previous": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
@@ -56,15 +56,20 @@
     "keyboard_power_collection": false,
     "single_entry_packages": 9,
     "rollback_menu_sha256": "400434f84e4eb38ceda4b4b4e577d18bd4605b10248e03789d18e85f66fec736",
-    "usb_host_manifest_bindings": 180
+    "usb_host_manifest_bindings": 180,
+    "allocator_slot": 335,
+    "discriminator": "0xcbe1",
+    "apple_create_io_buffer": "0xfffffff00b458d18",
+    "host_bindings": 179,
+    "native_imports": 306
   },
   "requested_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
     "gaokun-cover=1",
-    "ml-timeout-interrupt-masked-b=35498667000",
-    "gaokun-pmap-slice=1"
+    "gaokun-usb-wc=1",
+    "gaokun-usb-gfsr=1"
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
@@ -123,23 +128,23 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d32.macho": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "07de972508ee2b3fbb6ff629e0336a58b9195bb552765330478037c3871de321",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "21ccb9305f1fa4485cef70917cf8aa2daaafb5d1917a796f48108d2aa3d38ab8"
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "263bec95262c19ad4c7795ab6b658b0b89cec486ac8ee3c3e90b64b45ced50b7",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "a45e4fcb7192194fc079c044354b728747513af72b1c26f65a6b48f7b0b300ed"
   },
   "selected_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
     "gaokun-cover=1",
-    "ml-timeout-interrupt-masked-b=35498667000",
-    "gaokun-pmap-slice=1"
+    "gaokun-usb-wc=1",
+    "gaokun-usb-gfsr=1"
   ],
-  "journal_after": 6474,
-  "journal_sha256_before": "a174eeeae90c513df6a0bfc0dc045b457a9745746026595e297ba79b4a45e2b3",
+  "journal_after": 6646,
+  "journal_sha256_before": "35335f6b1a0d43a3499ca19da074535281964c2b13c79f122ff6cf8022b19703",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186060800,
@@ -560,6 +565,367 @@
         "scope": "The window includes exclusive lock acquisition, page-table work and unlock. This trace does not separate them or identify the exiting process."
       },
       "note": "Late interrupt timeout argument observed in launchd boot arguments. A different 5 ms preemption check fired during task exit. No MP callback observed. No keyboard or pointer verification."
+    },
+    {
+      "boot": 6555,
+      "sha256": "35335f6b1a0d43a3499ca19da074535281964c2b13c79f122ff6cf8022b19703",
+      "last_ms": 98284,
+      "records": 91,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "panics": 0,
+      "resets": 0,
+      "first_windowserver_ms": 26252,
+      "first_login_ms": 26252,
+      "first_finder_ms": 94268,
+      "pm4_observed": true,
+      "a690_verified": true,
+      "last_completed_cpu_copies": 42,
+      "cover_input": {
+        "host_started_ms": 30846,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "kernel_sha256": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
+      "menu_sha256": "21ccb9305f1fa4485cef70917cf8aa2daaafb5d1917a796f48108d2aa3d38ab8",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1",
+        "ml-timeout-interrupt-masked-b=35498667000",
+        "gaokun-pmap-slice=1"
+      ],
+      "desktop_gpu_verified": false,
+      "gpu_fault_ms": [],
+      "cover_checkpoints_ms": [
+        [
+          30771,
+          "stage=1 rc=0"
+        ],
+        [
+          30772,
+          "stage=2 rc=0"
+        ],
+        [
+          30774,
+          "stage=3 rc=0"
+        ],
+        [
+          30775,
+          "rails=7 ack=21"
+        ],
+        [
+          30790,
+          "phys=4 siddq=0"
+        ],
+        [
+          30843,
+          "host halted, issuing HCRST"
+        ],
+        [
+          30845,
+          "stage=4 rc=0"
+        ],
+        [
+          30846,
+          "stage=5 rc=0"
+        ]
+      ],
+      "cover_timing": {
+        "samples": [
+          {
+            "ms": 30769,
+            "FRAME.n": 33,
+            "FRAME.flushUs": 5457,
+            "FRAME.copyUs": 10256,
+            "FRAME.gapUs": 26982,
+            "PMAP.singleTicks": 702,
+            "EPSS.state": [
+              2112000,
+              2400000
+            ],
+            "EPSS.L3": 1689600,
+            "EPSS.temp_dC": 350,
+            "COVER.stage": 0,
+            "COVER.irq": 0,
+            "HID.ifs": 0,
+            "HID.kb": 0,
+            "HID.pad": 0
+          },
+          {
+            "ms": 74082,
+            "FRAME.n": 36,
+            "FRAME.flushUs": 266691,
+            "FRAME.copyUs": 602403,
+            "FRAME.gapUs": 30411662,
+            "PMAP.singleTicks": 65808,
+            "EPSS.state": [
+              2112000,
+              2400000
+            ],
+            "EPSS.L3": 1689600,
+            "EPSS.temp_dC": 377,
+            "COVER.stage": 5,
+            "COVER.startPort": 132833,
+            "COVER.reg": 7,
+            "COVER.en": 7,
+            "COVER.irq": 0,
+            "COVER.hits": 0,
+            "COVER.sec": 0,
+            "HID.ifs": 0,
+            "HID.kb": 0,
+            "HID.pad": 0
+          },
+          {
+            "ms": 98284,
+            "FRAME.n": 42,
+            "FRAME.flushUs": 314825,
+            "FRAME.copyUs": 712105,
+            "FRAME.gapUs": 1743580,
+            "PMAP.singleTicks": 65808,
+            "EPSS.state": [
+              2112000,
+              2400000
+            ],
+            "EPSS.L3": 1689600,
+            "EPSS.temp_dC": 380,
+            "COVER.stage": 5,
+            "COVER.startPort": 132833,
+            "COVER.reg": 7,
+            "COVER.en": 7,
+            "COVER.irq": 0,
+            "COVER.hits": 0,
+            "COVER.sec": 0,
+            "HID.ifs": 0,
+            "HID.kb": 0,
+            "HID.pad": 0
+          }
+        ],
+        "pre": {
+          "from_ms": 26252,
+          "to_ms": 30769,
+          "submits": 34,
+          "publish_us_per_submit": 3440.1,
+          "cache_mib": 6629,
+          "cache_cpu_us": 218121,
+          "cache_gb_per_cpu_s": 31.868
+        },
+        "transition": {
+          "from_ms": 30769,
+          "to_ms": 74082,
+          "submits": 3,
+          "publish_us_per_submit": 646787.0,
+          "cache_mib": 580,
+          "cache_cpu_us": 3916983,
+          "cache_gb_per_cpu_s": 0.155
+        },
+        "post": {
+          "from_ms": 74082,
+          "to_ms": 98284,
+          "submits": 7,
+          "publish_us_per_submit": 756977.6,
+          "cache_mib": 1273,
+          "cache_cpu_us": 9985405,
+          "cache_gb_per_cpu_s": 0.134
+        },
+        "max_gap_us": 30411662,
+        "cpus_with_long_preemption_samples": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ]
+      },
+      "note": "Two-second samples bracket the change, not individual MMIO writes. FRAME uses the latest copy. PMAP.singleTicks is a running maximum. MEM reports requested cache ranges per accumulated CPU time, not DRAM bandwidth. Port connection alone does not establish USB enumeration or device identity."
+    },
+    {
+      "boot": 6646,
+      "sha256": "35335f6b1a0d43a3499ca19da074535281964c2b13c79f122ff6cf8022b19703",
+      "last_ms": 58285,
+      "records": 92,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "panics": 0,
+      "resets": 0,
+      "first_windowserver_ms": 26490,
+      "first_login_ms": 26490,
+      "first_finder_ms": null,
+      "pm4_observed": true,
+      "a690_verified": true,
+      "last_completed_cpu_copies": 37,
+      "cover_input": {
+        "host_started_ms": 30175,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "kernel_sha256": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
+      "menu_sha256": "21ccb9305f1fa4485cef70917cf8aa2daaafb5d1917a796f48108d2aa3d38ab8",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1",
+        "ml-timeout-interrupt-masked-b=35498667000",
+        "gaokun-pmap-slice=1"
+      ],
+      "desktop_gpu_verified": false,
+      "gpu_fault_ms": [],
+      "cover_checkpoints_ms": [
+        [
+          30102,
+          "stage=1 rc=0"
+        ],
+        [
+          30103,
+          "stage=2 rc=0"
+        ],
+        [
+          30105,
+          "stage=3 rc=0"
+        ],
+        [
+          30106,
+          "rails=7 ack=21"
+        ],
+        [
+          30120,
+          "phys=4 siddq=0"
+        ],
+        [
+          30173,
+          "host halted, issuing HCRST"
+        ],
+        [
+          30174,
+          "stage=4 rc=0"
+        ],
+        [
+          30175,
+          "stage=5 rc=0"
+        ]
+      ],
+      "cover_timing": {
+        "samples": [
+          {
+            "ms": 30100,
+            "FRAME.n": 29,
+            "FRAME.flushUs": 5437,
+            "FRAME.copyUs": 10221,
+            "FRAME.gapUs": 29597,
+            "PMAP.singleTicks": 677,
+            "EPSS.state": [
+              2112000,
+              2400000
+            ],
+            "EPSS.L3": 1689600,
+            "EPSS.temp_dC": 374,
+            "COVER.stage": 0,
+            "COVER.irq": 0,
+            "HID.ifs": 0,
+            "HID.kb": 0,
+            "HID.pad": 0
+          },
+          {
+            "ms": 32106,
+            "FRAME.n": 33,
+            "FRAME.flushUs": 274245,
+            "FRAME.copyUs": 663273,
+            "FRAME.gapUs": 1714373,
+            "PMAP.singleTicks": 40832,
+            "EPSS.state": [
+              2112000,
+              2400000
+            ],
+            "EPSS.L3": 1267200,
+            "EPSS.temp_dC": 0,
+            "COVER.stage": 5,
+            "COVER.startPort": 132833,
+            "COVER.reg": 7,
+            "COVER.en": 7,
+            "COVER.irq": 0,
+            "COVER.hits": 0,
+            "COVER.sec": 0,
+            "HID.ifs": 0,
+            "HID.kb": 0,
+            "HID.pad": 0
+          },
+          {
+            "ms": 58285,
+            "FRAME.n": 37,
+            "FRAME.flushUs": 283171,
+            "FRAME.copyUs": 621261,
+            "FRAME.gapUs": 1603231,
+            "PMAP.singleTicks": 77080,
+            "EPSS.state": [
+              2112000,
+              2400000
+            ],
+            "EPSS.L3": 1689600,
+            "EPSS.temp_dC": 387,
+            "COVER.stage": 5,
+            "COVER.startPort": 132833,
+            "COVER.reg": 7,
+            "COVER.en": 7,
+            "COVER.irq": 0,
+            "COVER.hits": 0,
+            "COVER.sec": 0,
+            "HID.ifs": 0,
+            "HID.kb": 0,
+            "HID.pad": 0
+          }
+        ],
+        "pre": {
+          "from_ms": 26490,
+          "to_ms": 30100,
+          "submits": 31,
+          "publish_us_per_submit": 3388.7,
+          "cache_mib": 5962,
+          "cache_cpu_us": 191610,
+          "cache_gb_per_cpu_s": 32.627
+        },
+        "transition": {
+          "from_ms": 30100,
+          "to_ms": 32106,
+          "submits": 3,
+          "publish_us_per_submit": 232014.3,
+          "cache_mib": 775,
+          "cache_cpu_us": 1577800,
+          "cache_gb_per_cpu_s": 0.515
+        },
+        "post": {
+          "from_ms": 32106,
+          "to_ms": 58285,
+          "submits": 4,
+          "publish_us_per_submit": 676470.5,
+          "cache_mib": 829,
+          "cache_cpu_us": 6096600,
+          "cache_gb_per_cpu_s": 0.143
+        },
+        "max_gap_us": 13374322,
+        "cpus_with_long_preemption_samples": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      "note": "Two-second samples bracket the change, not individual MMIO writes. FRAME uses the latest copy. PMAP.singleTicks is a running maximum. MEM reports requested cache ranges per accumulated CPU time, not DRAM bandwidth. Port connection alone does not establish USB enumeration or device identity."
     }
   ],
   "local_timeout_comparison": {
@@ -605,7 +971,7 @@
     "budget_ns": 1000000,
     "preemption_threshold_ticks": 120000,
     "deployed": true,
-    "boot_tested": false,
+    "boot_tested": true,
     "scope": "Only ordinary user pmap removals with PMAP_OPTIONS_REMOVE can return early on a page boundary. The existing urgent-AST and 128-leaf controls remain. No change to USB, GPU, preemption checks or TLB completion.",
     "limits": "Time budget is checked between pages. A single page or lock acquisition can exceed it. toLockTicks includes time between the pre-lock timestamp and acquisition. scanTicks ends before table deallocation and unlock. The maxima are independent.",
     "checks": {
@@ -619,6 +985,82 @@
     },
     "prior_menu_sha256": "45e8b2889ce09ec3b130d2b44ef810458c93f3dd7902b4846d9cd4b97d39a36e",
     "verified_files": 9,
-    "journal_unchanged": true
+    "journal_unchanged": true,
+    "observed_boots": [
+      6555,
+      6646
+    ]
+  },
+  "cover_isolation": {
+    "kernel": {
+      "build": "26C5035r",
+      "sha256": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
+      "bytes": 143065088,
+      "closure_count": 88,
+      "page_bytes": 16384,
+      "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+      "missing": 0,
+      "prelink_stubs": 0
+    },
+    "menus": {
+      "isolated": {
+        "options": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=2",
+          "gaokun-usb-gfsr=1"
+        ],
+        "menu_sha256": "593cc9b0707e268a76243f5d3309db1cf2e15df6ecd78095311910abe87a361d"
+      },
+      "host_wc": {
+        "options": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=1",
+          "gaokun-usb-wc=1",
+          "gaokun-usb-gfsr=1"
+        ],
+        "menu_sha256": "a45e4fcb7192194fc079c044354b728747513af72b1c26f65a6b48f7b0b300ed"
+      },
+      "host_wc_low32": {
+        "options": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=1",
+          "gaokun-usb-wc=1",
+          "gaokun-usb-32bit=1",
+          "gaokun-usb-gfsr=1"
+        ],
+        "menu_sha256": "9f8eef9e38fc67cb9e8eb0c66a834d073e109788e959083052edacdc569cc5c5"
+      },
+      "isolated_no_smmu": {
+        "options": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=2"
+        ],
+        "menu_sha256": "83e2d9992789adfe8b289371c48df5572ecf54d7eb00b1053cd9b9df5b76d02b"
+      }
+    },
+    "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
+    "deployed": true,
+    "boot_tested": false,
+    "active_menu": "host_wc",
+    "verified_files": 9,
+    "abi": {
+      "allocator_slot": 335,
+      "discriminator": "0xcbe1",
+      "apple_create_io_buffer": "0xfffffff00b458d18",
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 179,
+      "native_imports": 306,
+      "usb_pipe_methods": 4
+    },
+    "qualification": "Local build, signed slots and p5 readback passed. No hardware boot of this kernel yet. Only the read-only global SMMU status pair is requested. CRCR records control bits and pointer presence only."
   }
 }

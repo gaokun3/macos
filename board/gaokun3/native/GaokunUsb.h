@@ -28,15 +28,16 @@ struct Window {
     Window(const Window&)=delete;
     Window &operator=(const Window&)=delete;
     ~Window(){OSSafeReleaseNULL(mapping);}
-    bool open(unsigned address,unsigned bytes) {
+    bool open(unsigned address,unsigned bytes,bool readOnly=false) {
         if(mapping || !bytes || address%4 || bytes%4)return false;
         auto *memory=IODeviceMemory::withRange(address,bytes);
         if(!memory)return false;
-        mapping=memory->map(kIOMapAnywhere|kIOMapInhibitCache);
+        mapping=memory->map(kIOMapAnywhere|kIOMapInhibitCache|(readOnly?kIOMapReadOnly:0));
         memory->release();
         if(!mapping || !mapping->getVirtualAddress() || mapping->getLength()!=bytes ||
            mapping->getPhysicalAddress()!=address ||
-           (mapping->getMapOptions()&kIOMapCacheMask)!=kIOMapInhibitCache)return false;
+           (mapping->getMapOptions()&kIOMapCacheMask)!=kIOMapInhibitCache ||
+           (readOnly && !(mapping->getMapOptions()&kIOMapReadOnly)))return false;
         ptr=reinterpret_cast<volatile uint32_t *>(mapping->getVirtualAddress());
         length=bytes;
         return true;
@@ -71,6 +72,7 @@ struct Controller {
 }
 #if GK3_USB_HOST
 namespace gkusb { int prepareCoverHost(); }
+extern "C" unsigned gaokun_cover_mode(void);
 extern "C" void gaokun_cover_start(void);
 extern "C" void gaokun_cover_sample(char (*)[96]);
 #endif

@@ -53,6 +53,55 @@ def records(data):
     return {k: sorted(v) for k, v in boots.items()}, corrupt
 
 
+def mp_registers(text):
+    """Same counters in an early USB checkpoint or a periodic session record."""
+    fields = {}
+    for line in text.splitlines():
+        group, _, body = line.removeprefix("GK3USB ").partition(" ")
+        if group not in ("MPREG", "MPFAULT", "MPDMA"):
+            continue
+        for key, raw in re.findall(r"\b(\w+)=([0-9a-f]{1,16})(?= |$)", body):
+            if key in {"cmd", "sts", "crcr", "iman", "port", "clocks", "gfsr", "synr1"}:
+                fields[f"{group}.{key}"] = int(raw, 16)
+            elif raw.isdecimal():
+                fields[f"{group}.{key}"] = int(raw)
+    return fields
+
+
+def cover_runtime(hud, samples):
+    timeline = []
+    by_ms = {row["ms"]: row for row in samples}
+    for ms, text in hud:
+        values = mp_registers(text)
+        if not values:
+            continue
+        point = {"ms": ms, **values}
+        if not text.startswith("GK3USB "):
+            point.update(
+                {
+                    k: v
+                    for k, v in by_ms.get(ms, {}).items()
+                    if k.startswith(
+                        ("EPSS.", "FRAME.", "COVER.", "HID.", "PHASE.", "MEM.")
+                    )
+                }
+            )
+        for field, mask, label in (
+            ("cmd", 1, "run"),
+            ("sts", 1, "halted"),
+            ("sts", 4, "hse"),
+            ("crcr", 8, "crr"),
+            ("iman", 1, "ip"),
+            ("iman", 2, "ie"),
+            ("port", 1, "ccs"),
+        ):
+            value = values.get("MPREG." + field)
+            if value is not None and value != 0xFFFFFFFF:
+                point[label] = bool(value & mask)
+        timeline.append(point)
+    return timeline
+
+
 def performance(hud):
     """Separate accepted presents from active scanout duration, without inferring panel FPS."""
     measurements = []
@@ -117,6 +166,7 @@ def performance(hud):
                 else:
                     data = int(value)
                 values[f"{group}.{field}"] = data
+        values.update(mp_registers(text))
         measurements.append(values)
     intervals = []
     for prev, cur in itertools.pairwise(measurements):
@@ -874,6 +924,12 @@ def decode(path, after=0, d31=False, selected=None):
         ]
     if release == "D39":
         summary["panic_reports"] = panic_reports(critical)
+        runtime = cover_runtime(hud, samples)
+        if runtime:
+            summary["cover_runtime"] = runtime
+            summary["cover_isolated_ms"] = first(
+                r"(?m)^GK3USB cover isolated=1 stage=4 host=0$"
+            )
         # A panic may precede the next two-second sample. Preserve the
         # source and units of each snapshot; the maxima can be independent.
         snapshots = []
@@ -1077,6 +1133,13 @@ def main():
             print(line)
     if "cover_input" in summary:
         print("Cover input observations", summary["cover_input"])
+    if summary.get("cover_runtime"):
+        print(
+            "MP isolated at ms",
+            summary["cover_isolated_ms"],
+            "last snapshot",
+            summary["cover_runtime"][-1],
+        )
     if summary.get("pmap_removal"):
         print("Last user unmap measurements", summary["pmap_removal"][-1])
     if "parallel" in summary:

@@ -96,7 +96,7 @@ int prepareCoverHost() {
     IODelay(200);
     if(!qsc.change(8,1<<8,0)||!qsc.change(8,1<<24,1<<24))return -110;
     IODelay(50);
-    // Keep QSCRATCH power-event IRQs disabled until a wakeup owner exists.
+    // No QSCRATCH power-event W1C or wake IRQ writes without an owner.
     if(core.read(0xc120)!=0x33313130 || !core.change(0xc110,0x800,0x800))return -111;
     constexpr unsigned rst=1u<<31;
     for(unsigned i=0;i<4;i++)
@@ -123,6 +123,11 @@ int prepareCoverHost() {
     for(auto r:bus)core.write(r.off,r.val);
     if(!core.change(0xc60c,1u<<16,1u<<16) || core.read(0xc100)!=bus[0].val ||
        !core.wait(sts,1|fatal,1) || !halted(core))return -127;
+    unsigned diff=0;
+    for(unsigned i=0;i<sizeof(bus)/sizeof(bus[0]);++i)
+        if(core.read(bus[i].off)!=bus[i].val)diff|=1u<<i;
+    gaokun_usb_log("cover busDiff=%x gctl=%x qscratch=%x clocks=%x",
+                   diff,core.read(0xc110),qsc.read(8),mask);
     if((core.read(legacy)&0x100ff)!=1 || !core.change(legacy,1u<<24,1u<<24))return -128;
     // No RUN/doorbell here. Only the Apple host may install new DMA rings.
     gaokun_usb_log("cover host halted, issuing HCRST");

@@ -1,15 +1,47 @@
 # Gaokun3 阶段 1 · D39 登录输入
 
-[已写入 p5 的 D39](../../evidence/d39.json) 以 [D37 #5331](../../evidence/d37.json) 的触控、EC 和按键为对照，增加 `gaokun-cover=1`。背光、外部 USB-C、SPI、三缓冲和两项并行实验关闭。未改用户账号、登录验证或壁纸设置。
+[实机待测 D39](../../evidence/d39.json) 已换为 `2f1af431`。当前是主控运行模式，启用 WC 和只读 APPS SMMU 采样，未限制为低 32 位。保留原生触控、EC 和按键。已从菜单移除 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`，未修改 XNU 的超时、调度和页表代码。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
 
 ## 磁吸键盘盖短测
 
-接好磁吸盖再手动冷启动。登录界面先移动触控板、试实体按下，再点密码框按一个普通字母，确认只出现一个圆点，按退格删除。只在本机正常输入密码。登录后测试打字、拖动、双指滚动。若重启、黑屏、明显发热或无输入，直接回 Ubuntu p12，无需重跑或拍照。回读 `make logs HOST=192.168.26.128`，检查下一次启动号大于 6474，版本 D39。回退用 `make restore-d37 HOST=192.168.26.128`。
+接好磁吸盖再手动冷启动。登录界面先移动触控板、试实体按下，再点密码框按一个普通字母，确认只出现一个圆点，按退格删除。只在本机正常输入密码。登录后测试打字、拖动、双指滚动。若重启、黑屏、明显发热或无输入，直接回 Ubuntu p12，无需重跑或拍照。回读 `make logs HOST=192.168.26.128`，检查下一次启动号大于 6646，版本 D39。回退用 `make restore-d37 HOST=192.168.26.128`。
 
 - [启动顺序](native/GaokunSession.cpp) 从 Data、WindowServer、loginwindow 和首帧就绪开始，在 Finder 和 Dock 启动前即可发起磁吸盖匹配。主动模式仅读取 MP 状态并启动内部主控。关闭磁吸盖时保持原三路被动采集。只读记录保留 `released` 含义，不能用它判定最终是否枚举。
 - [HID 桥](native/GaokunBoardHid.cpp) 采用 [sheng macOS 描述符](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/KeyboardCover.cpp#L16-L30) 和 [Wn8030 的指针算法](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/Wn8030.c#L265-L318)。保留华为接口 2 的 USB 端点 0x81。键盘转报告 5，触控板转相对鼠标报告 26。支持机械按下和双指滚动路径，尚未验收原生手势。去除 iPadOS 的 Keyboard Power 持续按下。配置失败会记录非零 `PAD.fail` 位图，仍尝试读取基本键盘。
 - [主控](native/GaokunCover.cpp) 将 IRQ 165 固定交给 IM0，单独轮询 IM1/2，参考 [R35 的 IMAN 处理](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L828-L911)。`COVER.stage=5` 表示主控 start 成功。进一步看启动时的 `startPort` 快照、`hits`、`sec`，`PAD.seen` 与 `HID.ifs` 位 2 表示接口 2 进入匹配或绑定，`kb` 是已送出的键盘报告数，`PAD.raw` 是触控板包数，`HID.pad` 是指针输出数，`wheel` 和 `click` 是滚动与按键变化次数。无按键内容、密码、触点坐标或原始包日志。进程存在和报告计数都不能证明用户已解锁。
 - 若磁吸盖不可用，后续可独立采用 macOS 辅助功能键盘。[一加的登录代理](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/eb01b55f4b/userland/osk/org.erhai.osk.plist) 覆盖 LoginWindow 和 Aqua 会话。此轮未安装代理或更改 Data 偏好。
+
+## #6646 与 #6555 的共同现象
+
+两次记录都来自同一份 [GK3LOG 摘要](../../evidence/d39.json) 和旧内核 `ad73407b`。#6646 有 92 条完整记录，末次 58.285 s，未记录 panic 或 Finder。#6555 有 91 条记录，94.268 s 才首次采到 Finder。两次均无 USB 中断、HID 绑定或操作成功的证据。离屏 PM4 校验通过，持续桌面验收未通过。
+
+| #6646 采样 | 刷缓存 | 旋转拷屏 | PMAP 单页批次峰值 |
+| --- | ---: | ---: | ---: |
+| 30.100 s，启动前 | 5.437 ms | 10.221 ms | 677 ticks，28.2 µs |
+| 32.106 s，启动后 | 274.245 ms | 663.273 ms | 40,832 ticks，1.701 ms |
+| 58.285 s，末次 | 283.171 ms | 621.261 ms | 77,080 ticks，3.212 ms |
+
+30.106 s 七路供电完成，30.120 s 四路 PHY 就绪，30.173 s 发出 HCRST，30.175 s 主控启动成功。首次前后样本中最近一次刷新与拷屏分别慢 50.4 倍、64.9 倍。相同帧号的重复采样不能算作新帧。26.490–30.100 s 的 31 次提交平均发布用时 3.389 ms，32.106–58.285 s 的 4 次平均 676.47 ms。相应缓存维护量除以累计 CPU 时间为 32.627 和 0.143 GB/s，包含重复范围，不能当作 DDR 硬件带宽。#6555 同口径为 31.868 和 0.134 GB/s。#6646 的 462 ticks 来自 26.490 s。CPU0–5 都留下过长窗口记录，无法证明所有核同时降频。需要对照隔离模式，暂不将前三次历史 panic 归为同一根因。
+
+## MP 寄存器和供电审查
+
+| 路径 | 核对结果和保留边界 |
+| --- | --- |
+| [DRV2](../../gpu/native/GaokunRsc.cpp) | #6646 显示 RSC 2.4，两个槽空闲。[租约选择](native/GaokunCold.cpp) 按序取首个空闲槽，符合 TCS0 条件。GPU 冷启动的 9 条请求已完成。复用活动槽会改写命令暂存字，不会在代码中撤销先前的 BCM 请求。 |
+| [同板 VRM 序列](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L1349-L1435) | 七个 slave 4 资源按 +0、+8、+4 写入电压、模式 7、启用 1。ldod10/ldoc8/ldod2 为 912/1800/3072 mV，ldob1/ldod8/ldoc1/ldod7 为 912/912/1800/3072 mV。新检查拒绝三字范围相互重叠或触及 MC0、SH0、ACV 等保留地址。 |
+| [活动请求](https://github.com/torvalds/linux/blob/master/drivers/soc/qcom/rpmh-rsc.c) | 检查两槽空闲，暂开所选 IRQ 位，清本槽事件，编程 3 条命令与 WAIT/ENABLE 掩码 7，发出 AMC，确认新 IRQ 及逐条 ISSUED/COMPL，清触发、使能、等待和本槽 IRQ，恢复 IRQ 掩码。新检查拒绝旧等待位，复核 21 条完成和最终空闲。失败可能留下部分投票。未取得实际 DDR/BCM 频率。 |
+| [GCC](https://github.com/torvalds/linux/blob/master/drivers/clk/qcom/gcc-sc8280xp.c) | [板级初始化](native/GaokunCoverPhy.cpp) 在固件已停机、OS 持有时脉冲 0xab000，开启 0xab010/18/1c/84/88 和 0x8c044–50 九个分支，0xab060/68 只改低两位。共享 NoC 0x5d000/1c/20/24 只读。 |
+| [QSCRATCH 与 PHY](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L1821-L2010) | QSCRATCH +8 依序切位 8、0/3、9、8、24。不复制未接管的唤醒中断 W1C，也不改 PORTSC。GCTL、四路 GUSB2PHYCFG 和两路 GUSB3PIPECTL 保持复位。逐路脉冲 0x12008–14 并核对 0x088e7000–0x088ea000 四组 [SNPS](https://github.com/torvalds/linux/blob/master/drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c) 的覆盖、POR、PLL、参考时钟、VBUS、参数 63/c7/17/03、SUSPEND、SIDDQ 与释放顺序。 |
+| DWC3 运行前 | 对照 R35 释放 PHY 和 GCTL，恢复总线、阈值和定时。新 `busDiff` 位 0–6 按顺序核对 c100、c104、c108、c10c、c12c、c11c、c630。c60c 仅改位 16。复核旧主控所有权，HCRST 后检查停机和旧环清空。未向 APPS SMMU 写入或更改 SID。 |
+
+[Linux DT](https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/sc8280xp.dtsi) 的 MP 节点指向 SID 0x800、GIC SPI 133（INTID 165），包含 usb-ddr 与 apps-usb 两条互联路径。两个节点都未声明 dma-coherent，[Linux 的判定](https://github.com/torvalds/linux/blob/master/drivers/of/address.c) 还检查 DMA 父节点和平台默认值。WC 只验证由该分配器返回的内存，不足以证明所有传输路径或旧故障的原因。
+
+## 新内核观测点
+
+- [ABI 校验](../../tools/cover_abi.py) 核对 AppleUSBXHCI 原始 createIOBuffer 地址 `0xfffffff00b458d18`、槽 335、AppleUSBHostController 引入的 PAC 标识 `0xcbe1`、子类覆盖和原始虚表调用。原槽不再依赖独立的 opaque 导入，现为 179 个主控绑定、306 个原生导入。主控与 nub 都声明唤醒和睡眠预算 1500 mA/口、15000 mW/控制器。它们是 USB 框架预算，不改变实际供电能力。
+- `MPDMA` 的 n 为分配次数，wcOK 为逐页验证 WC 通过的次数，lowOK 为可选低地址检查通过的次数，fail/attr 为失败与缓存属性异常次数。失败不回落到普通缓存。32 位路径按 16 KiB 对齐，要求物理连续且整段低于 4 GiB。默认不开。
+- [运行态快照](native/GaokunCover.cpp) 在检查点和约两秒一次的会话记录中采集。查看 `summary.json` 的 `cover_runtime` 与 `performance.json`。按 [xHCI 定义](https://github.com/torvalds/linux/blob/master/drivers/usb/host/xhci.h) 解码 USBCMD.RUN、USBSTS.HCH/HSE、CRCR.CRR、IMAN0 和 PORTSC3.CCS。CRCR 只保留低四控制位和指针非零标志，避免把 DMA 地址写入 EFI。CCS=1 只证明有连接，不能凭它识别 12d1:10b8。
+- `gaokun-usb-gfsr=1` 使用只读映射，仅读取 [MMU-500](https://github.com/torvalds/linux/blob/master/drivers/iommu/arm/arm-smmu/arm-smmu.h) 全局 0x48、0x54，不清故障。valid=0 表示无有效读数。全局故障可能早已存在，也不能排除其他上下文的故障。对比启停前后的寄存器变化以及同一采样的 EPSS.state、L3、FRAME.n、flushUs 和 copyUs。[同板 EL2 警告](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L1798-L1804) 说明访问本身也可能复位。若仅到 stage 4 且没有第一份寄存器快照，优先关闭此读数作对照。
 
 ## #6474 进程退出时的抢占超时
 
@@ -39,7 +71,7 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 
 `GK3CoverIRQ reg=7 en=7 irq=0 inside=0 hits=0 sec=0 unhandled=0` 显示三个向量都已启用，快照没有记录回调。调用栈里没有 AppleUSBXHCI。XNU `IOFilterInterruptEventSource.h` 规定过滤器运行在一级中断上下文，`ml_at_interrupt_context()` 同时检查关中断状态和 CPU 的中断状态指针。轮询线程仅围绕回调关中断仍不能建立真实 IRQ 上下文，也不能防止另一核同时进入 IM0。本次保留驱动原样。后续若出现次级派发，再核实实际过滤器与线程同步。
 
-**已部署、待实测的菜单对照。** D30 原菜单含 `ml-timeout-interrupt-masked-b=35498667000`，D31 起打包时被过滤。当前 XNU 的 `interrupt-masked` 默认值为 12,000 ticks。按 `bsd/kern/bsd_init.c:1235` 与 `osfmk/kern/machine.c:1488–1707`，后缀 `-b` 在 BSD 初始化末尾生效，单位为皮秒。24 MHz 下预期为 851,968 ticks，约 35.499 ms，与 `osfmk/arm/arm_init.c` 的 macOS 默认值一致。此设置保留 panic 检查，但放宽全系统后期关中断阈值，可能掩盖较短的延迟。它仅用于判断当前启动阻塞是否来自阈值差异。没有缩短锁等待或扫描耗时。
+**历史菜单对照，已撤回。** D30 原菜单含 `ml-timeout-interrupt-masked-b=35498667000`，D31 起打包时被过滤。当前 XNU 的 `interrupt-masked` 默认值为 12,000 ticks。按 `bsd/kern/bsd_init.c:1235` 与 `osfmk/kern/machine.c:1488–1707`，后缀 `-b` 在 BSD 初始化末尾生效，单位为皮秒。24 MHz 下预期为 851,968 ticks，约 35.499 ms，与 `osfmk/arm/arm_init.c` 的 macOS 默认值一致。此设置保留 panic 检查，但放宽全系统后期关中断阈值，可能掩盖较短的延迟。它仅用于判断当前启动阻塞是否来自阈值差异。没有缩短锁等待或扫描耗时。
 
 ## D39 中断和显示判读
 
@@ -85,16 +117,18 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 
 在 Mac 仓库根目录运行。等平板回到 Ubuntu p12 并确认可以更新后再执行。首次由 D38 切到 D39 使用轮换槽，每次指定完整开关集合。不设置 BootNext，不自动重启。
 
-**p5 已更新至 `ad73407b`，9 个文件回读通过。** 相对 #6474 的 `cd3b64e2` 保留原有参数，只增加 `gaokun-pmap-slice=1`。GK3LOG 和两份 FAT 簇链核验通过，尚未实机启动。下面是部署记录，无需重复执行。
+**当前已部署主控 WC 版，以下命令只用于复现或后续授权切换。** 首轮观察是否出现有效 IRQ、键鼠输入和持续的新帧。若仍降速，下一轮用同一内核在 HCRST 后停机，无需重编。停机模式只检查性能，键盘盖没有输入是预期行为。
 
 ```sh
 export HOST=192.168.26.128
-flags='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1 ml-timeout-interrupt-masked-b=35498667000'
-test "$(cat .build/native/candidate)" = ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120 &&
-make preflight && make update BOOT_ARGS="$flags gaokun-pmap-slice=1" && make verify
+base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
+# 当前已装，无需重复
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1" && make verify
+# 仅在授权隔离测试后执行
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1" && make verify
 ```
 
-回到 Ubuntu 后执行 `make logs HOST=192.168.26.128`，检查启动号、命令行、PMAP 分段记录、panic 和 HID 报告。键盘和触控板实机通过后，再在通过的完整参数集合上单独追加 `gaokun-bl=1` 测试背光。
+模式 2 的期望是 `cover isolated=1 stage=4 host=0`、RUN=0、HCH=1、CRR=0，无主控 DMA 分配和 IRQ。若此时也降速，优先分离读寄存器、供电、GCC、PHY 和 DWC3 恢复步骤。若停机正常、运行变慢，排查主控运行、DMA 与枚举。出现早期复位时可单独去除 `gaokun-usb-gfsr=1`，不更改其他参数。只有 WC 分配正常且需要验证地址宽度时才加 `gaokun-usb-32bit=1`。
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
 
@@ -104,7 +138,7 @@ make preflight && make update BOOT_ARGS="$flags gaokun-pmap-slice=1" && make ver
 | `gaokun-digitizer=1` | 用单指点图标，滑动列表，双指缩放并抬手。应有 `DIGIT bus=1 bound=1 peak>=2`、`TP.match=1`、`TPERR.hid=0`，核对操作结果与抬手。面板 UUID 绑定失败时保留原指针路径。I²C 仍为五触点，未启用软件 SPI。 |
 | `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1` | 查看电量、拔插充电器、开合盖、分别轻按音量键。期望 `EC.stage=4`、`read` 增长、`err=0`、`ac` 和 `lid` 随操作变化、`BTN.stage=2`、`HID.btn` 增长。合盖只报告状态，不注入电源键，不启用睡眠。若有异常，将两个开关拆开定位。 |
 | `gaokun-bl=1` | 先在中等亮度附近小幅调节，确认两侧一致、无闪屏，`BL.stage=4`、`req` 和 `ok` 增长、`failed=0`。若只有 stage=3，未获得 AppleARMBacklight 类匹配。若 req=0，查 macOS CoreBrightness 路由和权限。 |
-| `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1` | 本轮只新增磁吸盖。接好磁吸盖，进桌面后试打字、移动、点按、双指滚动。检查 `cover_steps`、`COVER.stage=5`、`irq` 增长、`HID.reg=1`，`ifs` 的 0x4 位表示接口 2 读线程，0x1 位表示辅助接口。需要 `kb` 和 `pad` 都有增长、`err=0` 和真实交互。没有记录按键内容或触点坐标。 |
+| `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1` | 主控运行模式默认请求 WC。接好磁吸盖，进桌面后试打字、移动、点按、双指滚动。检查 `cover_steps`、`COVER.stage=5`、`irq` 增长、`HID.reg=1`，`ifs` 的 0x4 位表示接口 2 读线程，0x1 位表示辅助接口。需要 `kb` 和 `pad` 都有增长、`err=0` 和真实交互。没有记录按键内容或触点坐标。 |
 
 **首选回退至 D37 #5331**，保留原生触摸、电池和实体键。仅从原 Ubuntu p12 执行部署。若需更早的 D36.3 #4679，另用 `make restore-d363 HOST=192.168.26.128`。
 
@@ -116,7 +150,7 @@ make restore-d37 HOST=192.168.26.128
 
 - [桌面采集](native/GaokunSession.cpp) 在 D37 和 D38 等待 WindowServer、Finder、Dock、Data 和首帧就绪后启动外设。D39 的磁吸盖采用上文登录时机。`BL`、`EC`、`BTN`、`HID`、`COVER`、`DIGIT` 同时记录，避免旧互斥分支吞掉其他模块的诊断。帧等待计数 `FENCE.sumUs` 是 32 位累计值，长时间运行需按回绕计算。
 - [构建适配器](../../tools/board_drivers.py) 从固定提交读取背光、EC、按键、SPMI 和键盘盖报告格式，在构建目录使用[补丁](patches/r35)。背光使用双 DSI 0x51 和 [sheng 的 macOS 亮度属性](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/AppleARMBacklight.cpp#L497-L557)，不添加 Sandbox 授权。EC 仅读电池与合盖状态，保留必要的 GENI 总线配置，不写电池控制命令。按钮使用 SPMI observer 读取 PMIC 状态，不改 PMIC 中断配置。MMIO 访问仍可能导致硬件故障。
-- [MP 唤醒](native/GaokunCoverPhy.cpp) 要求已发布的 A690 DRV2 租约、空闲 TCS、七路 cmd-db VRM 地址、停机状态和 OS 所有权。复用 [RSC](../../gpu/native/GaokunRsc.cpp) 的应答检查，执行 MP BCR、QSCRATCH、四个 PHY、DWC3 总线恢复及 HCRST。只在复位后要求旧 DMA 环清空，不读取继承的环内容，也不映射 APPS SMMU。能否沿用固件 DMA 路由仍须上机确认。失败时停止，不能保证撤回已发出的电源投票。
+- [MP 唤醒](native/GaokunCoverPhy.cpp) 要求已发布的 A690 DRV2 租约、空闲 TCS、七路 cmd-db VRM 地址、停机状态和 OS 所有权。复用 [RSC](../../gpu/native/GaokunRsc.cpp) 的应答检查，执行 MP BCR、QSCRATCH、四个 PHY、DWC3 总线恢复及 HCRST。只在复位后要求旧 DMA 环清空，不读取继承的环内容，也不在 PHY 初始化中映射 APPS SMMU。能否沿用固件 DMA 路由仍须上机确认。失败时停止，不能保证撤回已发出的电源投票。
 - [主控](native/GaokunCover.cpp) 采用 AppleUSBXHCI 和初始屏蔽的 IRQ 165。阶段 -1 代表资源、类或线程，-2 代表匹配或 nub，-3 代表供电或复位，-4 代表二次检查或主控启动。-3 下的 rc 负值可对照 `prepareCoverHost` 和 `voteCoverRails`。`released=0` 保留为复位前快照。
 - [HID](native/GaokunBoardHid.cpp) 在本机 MP 下匹配 12d1:10b8 的接口 0 和 2，优先匹配专用驱动。接口 2 使用中断端点 0x81。解码[原报告布局](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/NativeHidInput.cpp#L490-L595)，不向 EP0 转发 GET_REPORT，清设备远程唤醒，选择 Report 协议和触控板模式。通过默认无 idle policy 和常驻中断 IN 请求防止空闲挂起，不与 Apple 主控抢写 PORTSC。若通用驱动先接管，本方案不改系统虚表。键盘、触控板手势与热插拔均待验证。
 - 外部 USB-C 当前只采集。规划 `gaokun-usbc=1` 从固定 Host 的 C1 开始，独立核对 PHY、供电、SID 0x860 与 IRQ 842。C0 再接华为 EC/UCSI 的角色、方向与 VBUS 状态。未实现前工具拒绝这个参数。不能将 MP 的复位序列搬到两个外部口。

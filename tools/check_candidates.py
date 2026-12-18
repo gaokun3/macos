@@ -10,6 +10,7 @@ from device_package import (
     D30_MASKED_BSD,
     D31,
     MASKED_BSD,
+    MP_SWITCHES,
     PMAP_SLICE,
     SWITCHES,
     menu,
@@ -20,6 +21,8 @@ from stack import read
 
 
 def check_cover_timeout():
+    # Historical menus are required for readback/rollback, including the
+    # already-installed #6646 image. Never inherit them in the USB tests.
     cover = "gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1"
     baseline = tomllib.loads(menu("D39", single=True, flags=cover).decode())
     trial = tomllib.loads(
@@ -62,8 +65,51 @@ def check_cover_timeout():
         raise ValueError("unexpected timeout override accepted " + flags)
 
 
+def check_mp_menus():
+    base = "gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1"
+    baseline = tomllib.loads(menu("D39", single=True, flags=base).decode())["entry"][0]
+    for mode in (1, 2):
+        flags = f"{base} gaokun-cover={mode} gaokun-usb-gfsr=1"
+        if mode == 1:
+            flags += " gaokun-usb-wc=1"
+        trial = tomllib.loads(menu("D39", single=True, flags=flags).decode())["entry"]
+        args = trial[0]["args"].split()
+        require(
+            len(trial) == 1
+            and trial[0]["path"] == baseline["path"]
+            and set(args) == set(baseline["args"].split()) | set(flags.split())
+            and not any(
+                x.startswith(("ml-timeout-", PMAP_SLICE, "interrupt-masked-debug-mode"))
+                for x in args
+            )
+            and len(trial[0]["args"]) < 1000,
+            "unsafe MP comparison menu",
+        )
+    low32 = menu(
+        "D39",
+        single=True,
+        flags=base + " gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-32bit=1",
+    )
+    require(b"gaokun-usb-32bit=1" in low32, "missing low-DMA option")
+    for release, flags in (
+        ("D38", "gaokun-cover=2"),
+        ("D39", "gaokun-cover=3"),
+        ("D39", "gaokun-usb-gfsr=1"),
+        ("D39", "gaokun-cover=2 gaokun-usb-32bit=1"),
+        ("D39", "gaokun-cover=2 gaokun-usb-wc=1"),
+        ("D39", f"gaokun-cover=2 {D30_MASKED_BSD}"),
+        ("D39", f"gaokun-cover=1 gaokun-usb-wc=1 {PMAP_SLICE}=1"),
+    ):
+        try:
+            menu(release, single=True, flags=flags)
+        except ValueError:
+            continue
+        raise ValueError("invalid MP combination accepted " + flags)
+
+
 def check():
     check_cover_timeout()
+    check_mp_menus()
     stats = {}
     baseline = None
     args = None
@@ -126,6 +172,12 @@ def check():
             require(
                 b"GK3BT n=" in contents
                 and b"GK3CoverIRQ irq=" in contents
+                and b"cover isolated=1 stage=4 host=0" in contents
+                and all(k.encode() + b"\0" in contents for k in MP_SWITCHES)
+                and all(
+                    k in contents
+                    for k in (b"MPREG mode=", b"MPFAULT ro=", b"MPDMA wc=")
+                )
                 and b"startPort=%x" in contents,
                 "missing D39 panic and cover diagnostics",
             )

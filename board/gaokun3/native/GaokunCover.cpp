@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Internal MP only. The Apple host retains its DMA allocator. Bind the
+// Internal MP only. Bind the
 // two 12d1:10b8 HID interfaces before generic matching, without altering
 // system vtables, USB-C roles or the firmware APPS SMMU route.
 #include <IOKit/IOLib.h>
@@ -12,6 +12,9 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
+#include <mach/vm_param.h>
+#include <vm/memory_types.h>
+#include <kern/task.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <pexpert/pexpert.h>
@@ -27,6 +30,11 @@ void gaokun_cover_classes(void) __asm__("__GLOBAL__sub_I_GaokunCover.cpp");
 bool gaokun_cover_bind(void);
 uint64_t armcpu_spi_count(uint32_t);
 void gaokun_usb_checkpoint(void);
+unsigned int pmap_cache_attributes(ppnum_t);
+}
+extern "C" unsigned gaokun_cover_mode(void) {
+    unsigned mode=0;
+    return PE_parse_boot_argn("gaokun-cover",&mode,sizeof(mode)) && (mode==1 || mode==2)?mode:0;
 }
 namespace {
 constexpr unsigned irq=165;
@@ -39,6 +47,16 @@ static_assert(secondaryMask(1,7)==0 && secondaryMask(7,1)==0);
 static_assert(secondaryMask(7,7)==6 && secondaryMask(6,3)==2 && secondaryMask(5,7)==4);
 static_assert(pending(3) && !pending(1) && !pending(2) && !pending(UINT32_MAX));
 int phase,reason;
+// Only the MP worker configures these, before publishing the host.
+unsigned coverMode,wcRequested,lowRequested,faultRequested;
+unsigned allocations,wcVerified,lowVerified,failed,wrongCache;
+unsigned option(const char *name,unsigned initial) {
+    unsigned v=initial;
+    PE_parse_boot_argn(name,&v,sizeof(v));
+    return v==1;
+}
+unsigned counter(const unsigned &v){return __atomic_load_n(&v,__ATOMIC_ACQUIRE);}
+void inc(unsigned &v){__atomic_fetch_add(&v,1u,__ATOMIC_RELAXED);}
 void stage(int p,int rc=0) {
     __atomic_store_n(&reason,rc,__ATOMIC_RELEASE);
     __atomic_store_n(&phase,p,__ATOMIC_RELEASE);
@@ -79,6 +97,10 @@ class GaokunCoverNub final:public IOService {
     Slot slots[vectors]{};
     IOSimpleLock *lock=nullptr;
     gkusb::Controller view;
+    // R35 GaokunUsbXhci.cpp:505-511. Only the global fault pair. This
+    // separate CPU mapping is read-only; never acknowledge or retarget faults.
+    gkusb::Window faults;
+    bool faultMapped=false;
     // Only the slot table and these two masks require the lock. Publish
     // one coherent value for the watcher and lockless journal snapshots.
     unsigned registered=0,enabled=0,route=0;
@@ -190,9 +212,14 @@ class GaokunCoverNub final:public IOService {
         return busy?kIOReturnBusy:rc;
     }
 public:
+    bool openView() {
+        if(!view.gcc.open(0x100000,0xac000,true) || !view.core.open(mpBase,0xd000,true))return false;
+        if(faultRequested)faultMapped=faults.open(0x15000000,0x58,true);
+        return true;
+    }
     bool prepare() {
         lock=IOSimpleLockAlloc();
-        if(!lock || !view.gcc.open(0x100000,0xac000) || !view.core.open(mpBase,0xd000))return false;
+        if(!lock)return false;
         // ArmCpu stores the context for the platform lifetime.
         retain();
         uint32_t bits=0;uint64_t router=0;
@@ -230,8 +257,39 @@ public:
     IOReturn unregisterInterrupt(int src) override {return update(src,false,true);}
     void captureStartPort() {
         unsigned clocks=0;
-        if(live() && ml_get_interrupts_enabled() && view.clocked(gkusb::mp,clocks))
+        if(ml_get_interrupts_enabled() && view.clocked(gkusb::mp,clocks))
             __atomic_store_n(&startPort,view.core.read(gkusb::portsc(3)),__ATOMIC_RELEASE);
+    }
+    // Session / bring-up threads only. No register reads in panicStats.
+    void runtime(char (*rows)[96]) const {
+        unsigned clocks=0;
+        const bool ok=ml_get_interrupts_enabled() && view.clocked(gkusb::mp,clocks) &&
+            view.core.read(0xc120)==0x33313130 && (view.core.read(0xc110)&0x3800)==0x1000;
+        if(ok) {
+            const auto &c=view.core;
+            const uint32_t command=c.read(gkusb::cmd), status=c.read(gkusb::sts);
+            const uint64_t ring=c.readPair(gkusb::crcr);
+            const uint32_t im=c.read(gkusb::iman), port=c.read(gkusb::portsc(3));
+            // Keep CRCR control/CRR bits, never persist command DMA addresses.
+            // Pointer bits can be read-as-zero on xHCI implementations.
+            snprintf(rows[0],96,"MPREG mode=%u cmd=%x sts=%x crcr=%x ptr=%u iman=%x port=%x",
+                coverMode,command,status,unsigned(ring&15),unsigned((ring>>6)!=0),im,port);
+        } else snprintf(rows[0],96,"MPREG mode=%u clocks=%x skipped=1",coverMode,clocks);
+        if(ok && faultMapped) {
+            const uint32_t fsr=faults.read(0x48),syn=faults.read(0x54);
+            snprintf(rows[1],96,"MPFAULT ro=1 valid=%u gfsr=%x synr1=%x clocks=%x",
+                unsigned(fsr!=UINT32_MAX && syn!=UINT32_MAX),fsr,syn,clocks);
+        } else snprintf(rows[1],96,"MPFAULT ro=%u valid=0 enabled=%u clocks=%x",
+                        unsigned(faultMapped),faultRequested,clocks);
+        snprintf(rows[2],96,"MPDMA wc=%u low=%u n=%u wcOK=%u lowOK=%u fail=%u attr=%u",
+                 wcRequested,lowRequested,counter(allocations),counter(wcVerified),
+                 counter(lowVerified),counter(failed),counter(wrongCache));
+    }
+    void checkpoint() const {
+        char rows[3][96]={};
+        runtime(rows);
+        for(auto &row:rows)gaokun_usb_log("%s",row);
+        gaokun_usb_checkpoint();
     }
     void sample(char (*rows)[96],int step) const {
         const unsigned r=get(route);
@@ -258,6 +316,53 @@ extern "C" void gaokun_cover_panic(char *s,size_t size) {
 class GaokunCoverHost final : public AppleUSBXHCI {
     OSDeclareDefaultStructors(GaokunCoverHost)
 public:
+    // Slot 335. The typed alias preserves the AppleUSBHostController PAC
+    // discriminator in sheng's flat 26C5035r declaration (cover_abi.py).
+    IOBufferMemoryDescriptor *XHCI_CREATE_IO_BUFFER(IOOptionBits opts,mach_vm_size_t capacity) override {
+        inc(allocations);
+        if(!capacity || capacity>UINT64_MAX-PAGE_MASK){inc(failed);return nullptr;}
+        if(wcRequested)opts=(opts&~kIOMapCacheMask)|kIOMapWriteCombineCache;
+        IOBufferMemoryDescriptor *buf=nullptr;
+        if(lowRequested) {
+            // R35's low-DMA option, using this kernel's 16 KiB page size.
+            // Non-pageable IOBufferMemoryDescriptor is auto-prepared by XNU.
+            const uint64_t bytes=(capacity+PAGE_MASK)&~uint64_t(PAGE_MASK);
+            if(bytes>UINT32_MAX || (opts&(kIOMemoryPageable|kIOMemoryPurgeable))) {
+                inc(failed);
+                return nullptr;
+            }
+            buf=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+                opts|kIODirectionInOut|kIOMemoryPhysicallyContiguous|kIOMemoryHostPhysicallyContiguous,
+                bytes,uint64_t(UINT32_MAX)&~uint64_t(PAGE_MASK));
+            if(buf)buf->setLength(capacity);
+        } else {
+            buf=AppleUSBXHCI::XHCI_CREATE_IO_BUFFER(opts,capacity);
+        }
+        if(!buf){inc(failed);return nullptr;}
+        if(!wcRequested && !lowRequested)return buf;
+        bool valid=buf->getLength()==capacity;
+        uint64_t base=0;
+        for(uint64_t offset=0;valid && offset<capacity;) {
+            IOByteCount span=0;
+            const uint64_t pa=buf->getPhysicalSegment(offset,&span,kIOMemoryMapperNone);
+            if(!offset)base=pa;
+            const uint64_t step=capacity-offset<PAGE_SIZE?capacity-offset:PAGE_SIZE;
+            if(!pa || (pa&PAGE_MASK) || span<step ||
+               (lowRequested && (pa!=base+offset || pa>UINT32_MAX-(step-1)))) {
+                valid=false;
+                break;
+            }
+            if(wcRequested && (pmap_cache_attributes(ppnum_t(atop(pa)))&VM_WIMG_MASK)!=VM_WIMG_WCOMB) {
+                inc(wrongCache);
+                valid=false;
+            }
+            offset+=step;
+        }
+        if(!valid){buf->release();inc(failed);return nullptr;}
+        if(wcRequested)inc(wcVerified);
+        if(lowRequested)inc(lowVerified);
+        return buf;
+    }
     uint32_t XHCI_DESIRED_POWER() override {return 3;}
     uint64_t XHCI_READ64(void *base,uint32_t offset) override {
         auto *p=reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base)+offset);
@@ -276,7 +381,38 @@ public:
 OSDefineMetaClassAndStructors(GaokunCoverHost,AppleUSBXHCI)
 
 namespace {
+// R35 uses OSData on the provider and OSNumber on both so the host
+// can supply initBusCurrent even without an IODT parent. No power writes.
+bool budget(IOService *s,bool provider) {
+    constexpr uint32_t port=1500,supply=15000;
+    if(provider) {
+        auto *current=OSData::withBytes(&port,sizeof(port));
+        auto *power=OSData::withBytes(&supply,sizeof(supply));
+        const bool ok=current && power &&
+            s->setProperty("usb-port-current-wake-limit",current) &&
+            s->setProperty("usb-port-current-sleep-limit",current) &&
+            s->setProperty("usb-controller-wake-pwr-supply",power) &&
+            s->setProperty("usb-controller-sleep-pwr-supply",power);
+        OSSafeReleaseNULL(current);
+        OSSafeReleaseNULL(power);
+        if(!ok)return false;
+    }
+    return s->setProperty("kUSBWakePortCurrentLimit",port,32) &&
+           s->setProperty("kUSBSleepPortCurrentLimit",port,32) &&
+           s->setProperty("kUSBWakePowerSupply",supply,32) &&
+           s->setProperty("kUSBSleepPowerSupply",supply,32) &&
+           s->setProperty("kUSBRemoteWakeOverride",false) &&
+           s->setProperty("kUSBHostDevicePropertyRemoteWakeOverride",false);
+}
+
 bool publish() {
+    coverMode=gaokun_cover_mode();
+    if(!coverMode)return false;
+    const bool host=coverMode==1;
+    wcRequested=host && option("gaokun-usb-wc",1);
+    lowRequested=host && option("gaokun-usb-32bit",0);
+    faultRequested=option("gaokun-usb-gfsr",0);
+    gaokun_usb_log("cover mode=%u wc=%u low=%u faultRead=%u",coverMode,wcRequested,lowRequested,faultRequested);
     stage(1);
     (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOUSBHostFamily");
 
@@ -295,11 +431,13 @@ bool publish() {
     gaokun_cover_classes();
     if (OSMetaClass::postModLoad(h)) return false;
     stage(2);
-    if(!gaokun_cover_bind())return false;
-    (void)OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBHub");
-    (void)OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBHostCompositeDevice");
-    (void)OSKextLoadKextWithIdentifier("com.apple.driver.usb.IOUSBHostHIDDevice");
-    (void)OSKextLoadKextWithIdentifier("com.apple.driver.AppleHIDKeyboard");
+    if(host) {
+        if(!gaokun_cover_bind())return false;
+        (void)OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBHub");
+        (void)OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBHostCompositeDevice");
+        (void)OSKextLoadKextWithIdentifier("com.apple.driver.usb.IOUSBHostHIDDevice");
+        (void)OSKextLoadKextWithIdentifier("com.apple.driver.AppleHIDKeyboard");
+    }
     auto *nub=OSTypeAlloc(GaokunCoverNub);
     auto *ranges=OSArray::withCapacity(1);
     auto *window=IODeviceMemory::withRange(mpBase,0x8000);
@@ -310,30 +448,45 @@ bool publish() {
     if (ready) {
         nub->setName("usb2-mp");
         nub->setDeviceMemory(ranges);
-        ready=nub->attach(IOService::getPlatform());
+        ready=budget(nub,true) && nub->attach(IOService::getPlatform());
     }
     OSSafeReleaseNULL(window); OSSafeReleaseNULL(ranges); OSSafeReleaseNULL(number);
     if (!ready) {OSSafeReleaseNULL(nub);return false;}
-    auto *hc=OSTypeAlloc(GaokunCoverHost);
-    if (!hc || !hc->init() || !hc->attach(nub)) {OSSafeReleaseNULL(hc);return false;}
-    hc->setProperty("kUSBRemoteWakeOverride",false);
-    hc->setProperty("kUSBHostDevicePropertyRemoteWakeOverride",false);
+    GaokunCoverHost *hc=nullptr;
+    if(host) {
+        hc=OSTypeAlloc(GaokunCoverHost);
+        if(!hc || !hc->init() || !budget(hc,false) || !hc->attach(nub)) {
+            OSSafeReleaseNULL(hc);return false;
+        }
+    }
     stage(3);
     if(int rc=gkusb::prepareCoverHost()){stage(-3,rc);return false;}
     stage(4);
     // Recheck immediately before handing over. Keep the owner pinned
     // after starting the host even if the controller reports failure.
-    if(!checkHost()) {stage(-4,-204);return false;}
+    if(!checkHost() || !nub->openView()) {stage(-4,-204);return false;}
+    if(!host) {
+        // HCRST completed and no inherited DMA ring is active. Do not
+        // attach SPI 165, start the poller or let Apple install DMA rings.
+        nub->captureStartPort();
+        __atomic_store_n(&liveNub,nub,__ATOMIC_RELEASE);
+        gaokun_usb_log("cover isolated=1 stage=4 host=0");
+        gaokun_usb_checkpoint();
+        nub->checkpoint();
+        return true;
+    }
+    nub->checkpoint();
     if(!nub->prepare()) {stage(-4,-205);return false;}
     __atomic_store_n(&liveNub,nub,__ATOMIC_RELEASE);
-    if(!hc->start(nub)) {nub->quiesce();stage(-4,-206);return false;}
+    if(!hc->start(nub)) {nub->quiesce();stage(-4,-206);nub->checkpoint();return false;}
     nub->captureStartPort();
+    stage(5);
+    nub->checkpoint();
     return true;
 }
 void worker(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"gaokun-cover");
-    if(publish())stage(5);
-    else {
+    if(!publish()) {
         int last=__atomic_load_n(&phase,__ATOMIC_ACQUIRE);
         if(last>=0)stage(-last,-1);
     }
@@ -342,8 +495,7 @@ void worker(void *,wait_result_t) {
 }
 extern "C" void gaokun_cover_start(void) {
     static unsigned once;
-    unsigned enabled=0;
-    if (!PE_parse_boot_argn("gaokun-cover",&enabled,sizeof(enabled)) || enabled!=1 ||
+    if (!gaokun_cover_mode() ||
         __atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL)) return;
     thread_t thread=nullptr;
     if (kernel_thread_start(worker,nullptr,&thread)==KERN_SUCCESS) thread_deallocate(thread);
@@ -353,7 +505,11 @@ extern "C" void gaokun_cover_start(void) {
 extern "C" void gaokun_cover_sample(char (*rows)[96]) {
     const int step=__atomic_load_n(&phase,__ATOMIC_ACQUIRE);
     auto *n=__atomic_load_n(&liveNub,__ATOMIC_ACQUIRE);
-    if(n && step>=4){n->sample(rows,step);return;}
+    if(n && (step==5 || (step==4 && coverMode==2))){
+        n->sample(rows,step);
+        n->runtime(rows+2);
+        return;
+    }
     rows[1][0]=0;
     snprintf(rows[0],96,"COVER stage=%d rc=%d irq=%llu",step,__atomic_load_n(&reason,__ATOMIC_ACQUIRE),
             step>=4?(unsigned long long)armcpu_spi_count(irq):0ULL);

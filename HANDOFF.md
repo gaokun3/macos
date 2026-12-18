@@ -2,9 +2,9 @@
 
 2026-12-18 · 华为 MateBook E Go（SC8280XP / Adreno 690）· 系统版本固定为 `26C5035r`。
 
-**p5 已切换至 [D39](evidence/d39.json) `ad73407b`，9 个文件回读通过。** 上次启动 #6474 使用 `cd3b64e2`，命令行包含后期关中断参数。进程退出时，CPU4 在撤销页表映射的禁止抢占窗口内净耗时 10.682 ms，触发 5 ms 保护。未采到磁吸盖中断回调。
+**p5 已切换至 [D39](evidence/d39.json) `2f1af431`，9 个文件回读通过。** #6555 和 #6646 都在主控启动后严重降速，USB 无中断，键盘和指针尚未验收。当前为主控运行模式，WC 和只读 SMMU 采样开启，低地址限制关闭。已撤回后期关中断阈值和页表分段参数。
 
-**下一步看[阶段 1 对照与判读](board/gaokun3/STAGE1.md)。** 新菜单在 #6474 参数上只增加 `gaokun-pmap-slice=1`。无需重复部署。等待手动冷启动，检查启动号大于 6474、PMAP 耗时和磁吸盖输入。恢复 D37 #5331 用 `make restore-d37 HOST=平板地址`。
+**下一步看[阶段 1 对照与判读](board/gaokun3/STAGE1.md)。** 只读取大于 #6646 的新启动。若仍降速，先用同一内核的 `gaokun-cover=2` 区分准备与运行阶段，切换菜单需明确授权。若在首次寄存器采样前复位，优先去掉 `gaokun-usb-gfsr=1`。恢复 D37 #5331 用 `make restore-d37 HOST=平板地址`。
 
 **对照基准是 [D34 启动 #3378](evidence/d34.json)。** WindowServer 向 A690 提交 1,690 次任务，连同两次内核自检，1,692 次全部完成。桌面进程号连续约 152 秒没变，GOP 拷屏 1,014 次，零拒绝、零 panic。另一次早期重启没留下日志头，原因未明。
 
@@ -71,7 +71,7 @@ for component in ("OS", "Cryptex1,SystemOS", "Cryptex1,AppOS"):
 PY
 ```
 
-材料齐备后执行 **`make native`**，只在本地构建并打包。读取 `.build/native/candidate` 得到内核 SHA-256，在 `.build/native/<SHA-256>/device.json` 核对 `missing` 和 `prelink_stubs` 均为 0。构建检查 334 个 HID、427 个 xHCI 虚函数槽和 307 个导入地址。用 `make package` 复核 `.build/native/packages/<SHA-256>/` 中的候选包。
+材料齐备后执行 **`make native`**，只在本地构建并打包。读取 `.build/native/candidate` 得到内核 SHA-256，在 `.build/native/<SHA-256>/device.json` 核对 `missing` 和 `prelink_stubs` 均为 0。构建检查 334 个 HID、427 个 xHCI 虚函数槽和 306 个导入地址。用 `make package` 复核 `.build/native/packages/<SHA-256>/` 中的候选包。
 
 ## 原机短测、判读与回退
 
@@ -93,7 +93,7 @@ PY
 
 1. **先验证冷启动。** 关注动态 ASID 与两个上下文读回是否一致，以及是否再出现 WindowServer 反复退出。若开机几秒内复位且无新日志头，单独定位 NVMe 就绪前的阶段。不要把没有证据的复位归因于 ASID。
 2. **再查等待和旋转。** 对比 `polls_per_request`、`wakeups`、`deadline_wakes`。IRQ 只负责唤醒，完成以命令环时间戳为准。要把旋转移到 GPU，先离屏验证 `(x,y) → (1599-y,x)`、四角、行跨度和写完成信号。现有 `fb-gpu=1` 只支持同尺寸路径。
-3. **键盘盖单独推进。** [内部 USB 原型](board/gaokun3/native/GaokunCover.cpp) 在 D39 改为登录前接管，待实测。完整构建后用 `python3 -B tools/cover_abi.py` 检查 427 个槽和 180 个导入，再确认内部 xHCI 的固件交接、DMA 与中断归属。键盘和触摸板还没有实机验收。
+3. **键盘盖单独推进。** [内部 USB 原型](board/gaokun3/native/GaokunCover.cpp) 在 D39 改为登录前接管，待实测。完整构建后用 `python3 -B tools/cover_abi.py` 检查 427 个槽和 179 个主控导入，再确认内部 xHCI 的固件交接、DMA 与中断归属。键盘和触摸板还没有实机验收。
 
 ## 参考项目与修改入口
 

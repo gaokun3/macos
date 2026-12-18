@@ -11,6 +11,14 @@ from kernel_board import kernel_cpp
 from rebuild import T
 from stack import R, X, read
 
+# AppleUSBHostController introduces this method. The short sheng declaration
+# derives directly from IOService. Use sheng's typed alias convention so that
+# clang emits the introducing method's actual discriminator for the override.
+BUFFER_SLOT = 335
+APPLE_BUFFER = "__ZN12AppleUSBXHCI14createIOBufferEjy"
+BUFFER_ALIAS = "__ZN12AppleUSBXHCI19createIOBuffer_8006Ejy"
+BUFFER_OVERRIDE = "__ZN15GaokunCoverHost19createIOBuffer_8006Ejy"
+
 
 def header(dest):
     sheng = X / "src/UniXNU-sheng"
@@ -28,7 +36,19 @@ def header(dest):
     src = blob("build-gop-legacy-display-27.py")
     # Reuse sheng's exact IOService overrides. Tail method names, types and
     # clang ABI discriminators are specific to this macOS build.
-    text = ["#pragma once", "#include <IOKit/IOService.h>"]
+    require(
+        spec["methods"][str(BUFFER_SLOT)]["name"] == "opaque335_194973"
+        and int(spec["slots"][BUFFER_SLOT][1], 16) == 0xCBE1,
+        "unexpected AppleUSBHostController allocator contract",
+    )
+    text = [
+        "#pragma once",
+        "#include <IOKit/IOService.h>",
+        "#include <IOKit/IOBufferMemoryDescriptor.h>",
+        "#define XHCI_CREATE_IO_BUFFER createIOBuffer_8006",
+        'static_assert(__builtin_ptrauth_string_discriminator("_ZN22AppleUSBHostController14createIOBufferEjy")==0xcbe1);',
+        f'static_assert(__builtin_ptrauth_string_discriminator("{BUFFER_ALIAS[1:]}")==0xcbe1);',
+    ]
     for slot, macro in spec["macros"].items():
         text.append(f"#define {macro} {spec['methods'][slot]['name']}")
     a = src.index("class AppleUSBXHCI : public IOService {{")
@@ -39,6 +59,11 @@ def header(dest):
         .replace("{xhci_abi['instance_size']}", spec["instance_size"])
     )
     for i in range(spec["base_slots"], len(spec["slots"])):
+        if i == BUFFER_SLOT:
+            text.append(
+                " virtual IOBufferMemoryDescriptor *XHCI_CREATE_IO_BUFFER(IOOptionBits, mach_vm_size_t);"
+            )
+            continue
         method = spec["methods"][str(i)]
         text.append(" virtual {returns} {name}({parameters});".format(**method))
     text.extend(
@@ -64,7 +89,7 @@ def verify(spec, obj):
     # D30 overrode these three methods directly. Check their original
     # Apple text symbols as well as the fixture targets and PAC tags.
     apple = {
-        335: "__ZN12AppleUSBXHCI14createIOBufferEjy",
+        BUFFER_SLOT: APPLE_BUFFER,
         418: "__ZN12AppleUSBXHCI9regRead32Eyj",
         420: "__ZN12AppleUSBXHCI10regWrite32Eyjj",
     }
@@ -84,7 +109,30 @@ def verify(spec, obj):
             and (word >> 32) & 65535 == int(disc, 16),
             f"USB slot {index} signature {sym}",
         )
-        if "12AppleUSBXHCI" in sym:
+        if index == BUFFER_SLOT:
+            addr = int(target, 16) + slide
+            require(
+                sym == BUFFER_OVERRIDE
+                and body.get(APPLE_BUFFER) == addr
+                and any(n == "__ZTV12AppleUSBXHCI" and k == 1 for n, _, k in symbols),
+                "wrong MP createIOBuffer override or base allocator",
+            )
+            # -fapple-kext lowers qualified base calls through the original
+            # vtable, so slot 335 no longer needs a separate opaque import.
+            asm = read(
+                LLVM / "llvm-objdump", "--macho", "-dr", "--no-show-raw-insn", obj
+            )
+            method = asm.split(BUFFER_OVERRIDE + ":", 1)[1].split("\n_", 1)[0]
+            offset = hex(16 + 8 * index)
+            require(
+                "__ZTV12AppleUSBXHCI@GOTPAGE" in method
+                and re.search(r"ldr\s+x\d+, \[x\d+, #" + offset + r"\]", method)
+                and re.search(
+                    r"movk\s+x\d+, #0xcbe1, lsl #48\s+[\da-f]+:\s+blraa\s", method
+                ),
+                "base allocator dispatch offset or diversity changed",
+            )
+        elif "12AppleUSBXHCI" in sym:
             addr = int(target, 16) + slide
             require(
                 (
@@ -188,6 +236,21 @@ def verify_final(data, nm, links):
         return [base + (w & 0x3FFFFFFF) for w in words]
 
     xhci = table("12AppleUSBXHCI", spec["slots"])
+    wc = BUFFER_OVERRIDE in symbols
+    if wc:
+        host = table("15GaokunCoverHost", spec["slots"])
+        require(
+            xhci[BUFFER_SLOT]
+            == symbols.get(APPLE_BUFFER)
+            == int(spec["slots"][BUFFER_SLOT][0], 16)
+            + int(spec["collection_slide"], 16)
+            and host[BUFFER_SLOT] == symbols.get(BUFFER_OVERRIDE)
+            and host[BUFFER_SLOT] != xhci[BUFFER_SLOT],
+            "final xHCI slot 335 does not match WC subclass and original allocator",
+        )
+        print(
+            "Verified 26C5035r createIOBuffer slot 335, PAC 0xcbe1 and original call target"
+        )
     usb = table("18IOUSBHostHIDDevice", hid["slots"])
     raw = table("11IOHIDDevice", hid["slots"])
     for call in ("9getReport", "9setReport"):
@@ -199,7 +262,7 @@ def verify_final(data, nm, links):
         )
     slide = int(spec["collection_slide"], 16)
     require(len(xhci) == 427 and len(usb) == 334, "bad USB ABI")
-    require(len(links) == 180, "incomplete xHCI binding table")
+    require(len(links) == (179 if wc else 180), "incomplete xHCI binding table")
     for sym, addr in links.items():
         if sym in spec["bindings"]:
             require(
@@ -262,5 +325,5 @@ if __name__ == "__main__":
             "candidate host import mismatch",
         )
         print(
-            "Checked 180 named host bindings and 4 direct interface/pipe methods against 26C5035r"
+            f"Checked {len(links)} named host bindings and 4 direct interface/pipe methods against 26C5035r"
         )

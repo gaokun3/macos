@@ -49,6 +49,7 @@ KERNEL_SWITCHES = (
 PARALLEL_SWITCHES = ("gaokun-parallel-present", "gaokun-parallel-cache")
 PMAP_SLICE = "gaokun-pmap-slice"
 SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer", *PARALLEL_SWITCHES, PMAP_SLICE)
+MP_SWITCHES = ("gaokun-usb-wc", "gaokun-usb-32bit", "gaokun-usb-gfsr")
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -61,11 +62,32 @@ def options(raw):
         key, _, v = token.partition("=")
         require(
             key not in values
-            and ((key in SWITCHES and v in ("0", "1")) or token == D30_MASKED_BSD),
+            and (
+                (key in (*SWITCHES, *MP_SWITCHES) and v in ("0", "1"))
+                or token == "gaokun-cover=2"
+                or token == D30_MASKED_BSD
+            ),
             "invalid or duplicate board option " + token,
         )
         values[key] = v
-    return {key: values[key] for key in (*SWITCHES, MASKED_BSD) if key in values}
+    mode = values.get("gaokun-cover")
+    if set(values).intersection(MP_SWITCHES):
+        require(mode in ("1", "2"), "MP options require the internal cover")
+        require(
+            mode == "1" or not set(values).intersection(MP_SWITCHES[:2]),
+            "isolated mode has no DMA",
+        )
+    return {
+        key: values[key]
+        for key in (*SWITCHES, MASKED_BSD, *MP_SWITCHES)
+        if key in values
+    }
+
+
+def requires_mp_probe(selected):
+    return selected.get("gaokun-cover") == "2" or bool(
+        set(selected).intersection(MP_SWITCHES)
+    )
 
 
 def menu(release=STABLE, *, single=False, flags=""):
@@ -118,6 +140,12 @@ def menu(release=STABLE, *, single=False, flags=""):
         if release in UNIFIED:
             board = {"legacy-hw-color": "1", "gaokun-wc-budget": "1"}
             selected = options(flags)
+            if requires_mp_probe(selected):
+                require(release == "D39", "MP probe requires D39")
+                require(
+                    MASKED_BSD not in selected and selected.get(PMAP_SLICE) != "1",
+                    "MP comparisons use baseline XNU checks",
+                )
             if PMAP_SLICE in selected:
                 require(
                     release == "D39", "pmap slicing requires a compatible D39 kernel"
@@ -247,8 +275,13 @@ def abi(folder):
     )
     touch = "_gaokun_touch_start" in nm
     unified = "_gaokun_cover_supply" in nm
+    count = 118 if touch else 46
+    if unified:
+        from cover_abi import BUFFER_OVERRIDE
+
+        count = 306 if BUFFER_OVERRIDE in nm else 307
     require(
-        len(defs) == len(dict(defs)) == (307 if unified else 118 if touch else 46),
+        len(defs) == len(dict(defs)) == count,
         "native ABI list",
     )
     if unified:
