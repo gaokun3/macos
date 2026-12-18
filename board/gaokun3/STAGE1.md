@@ -4,12 +4,22 @@
 
 ## 磁吸键盘盖短测
 
-接好磁吸盖再手动冷启动。登录界面先移动触控板、试实体按下，再点密码框按一个普通字母，确认只出现一个圆点，按退格删除。只在本机正常输入密码。登录后测试打字、拖动、双指滚动。若重启、黑屏、明显发热或无输入，直接回 Ubuntu p12，无需重跑或拍照。回读 `make logs HOST=192.168.26.128`，检查下一次启动号大于 6393，版本 D39。回退用 `make restore-d37 HOST=192.168.26.128`。
+接好磁吸盖再手动冷启动。登录界面先移动触控板、试实体按下，再点密码框按一个普通字母，确认只出现一个圆点，按退格删除。只在本机正常输入密码。登录后测试打字、拖动、双指滚动。若重启、黑屏、明显发热或无输入，直接回 Ubuntu p12，无需重跑或拍照。回读 `make logs HOST=192.168.26.128`，检查下一次启动号大于 6474，版本 D39。回退用 `make restore-d37 HOST=192.168.26.128`。
 
 - [启动顺序](native/GaokunSession.cpp) 从 Data、WindowServer、loginwindow 和首帧就绪开始，在 Finder 和 Dock 启动前即可发起磁吸盖匹配。主动模式仅读取 MP 状态并启动内部主控。关闭磁吸盖时保持原三路被动采集。只读记录保留 `released` 含义，不能用它判定最终是否枚举。
 - [HID 桥](native/GaokunBoardHid.cpp) 采用 [sheng macOS 描述符](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/KeyboardCover.cpp#L16-L30) 和 [Wn8030 的指针算法](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/Wn8030.c#L265-L318)。保留华为接口 2 的 USB 端点 0x81。键盘转报告 5，触控板转相对鼠标报告 26。支持机械按下和双指滚动路径，尚未验收原生手势。去除 iPadOS 的 Keyboard Power 持续按下。配置失败会记录非零 `PAD.fail` 位图，仍尝试读取基本键盘。
 - [主控](native/GaokunCover.cpp) 将 IRQ 165 固定交给 IM0，单独轮询 IM1/2，参考 [R35 的 IMAN 处理](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L828-L911)。`COVER.stage=5` 表示主控 start 成功。进一步看启动时的 `startPort` 快照、`hits`、`sec`，`PAD.seen` 与 `HID.ifs` 位 2 表示接口 2 进入匹配或绑定，`kb` 是已送出的键盘报告数，`PAD.raw` 是触控板包数，`HID.pad` 是指针输出数，`wheel` 和 `click` 是滚动与按键变化次数。无按键内容、密码、触点坐标或原始包日志。进程存在和报告计数都不能证明用户已解锁。
 - 若磁吸盖不可用，后续可独立采用 macOS 辅助功能键盘。[一加的登录代理](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/eb01b55f4b/userland/osk/org.erhai.osk.plist) 覆盖 LoginWindow 和 Aqua 会话。此轮未安装代理或更改 Data 偏好。
+
+## #6474 进程退出时的抢占超时
+
+[D39 #6474](../../evidence/d39.json) 确认启动行包含 `ml-timeout-interrupt-masked-b=35498667000`。31.661 秒记录主控启动成功，31.795 秒 panic。USB 三个中断向量均已启用，未记录回调，尚无键盘输入验收结果。上轮调整的关中断超时和本次的抢占超时是两个独立检查。
+
+CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗时 271,511 ticks，减去中断 15,133 ticks，净耗时 256,378 ticks（10.682 ms），超过 120,000 ticks（5 ms）。按 `cd3b64e2` 实机内核核对，进程退出经 `task_terminate_internal`、`vm_map_terminate`、`vm_map_delete_handle_entry` 进入 `pmap_remove_options_internal`。偏移 `+0x88` 禁抢占，`+0x90` 取独占锁，`+0x19c` 调用范围撤销，`+0x1bc` 解锁，`+0x1c0` 恢复抢占时触发检查。单凭该栈无法区分锁等待、反向映射链扫描、记账或硬件暂停各自的耗时。不能根据控制台最后一条退出日志确定进程名。
+
+[页表分段补丁](patches/xnu/pmap-slice.patch) 沿用 UniXNU `arm64-pmap-remove-batch.patch` 的 128 项上限。开关 `gaokun-pmap-slice=1` 仅作用于普通用户页表的撤销操作。每批至少推进一个逻辑页，在下一页之前检查约 1 ms 预算，复用 XNU 紧急抢占时返回的 `eva` 继续处理。保留原来的页表边界、引用计数、记账、TLB 同步和 5 ms 保护。没有在持锁时主动调度。单页处理和取锁都可能超过预算，仍需真机测量。
+
+下一次查看 `summary.json` 的 `pmap_removal`。计数 `batches` 应增长，`cuts` 只在触发时间预算时增加。各时间字段为累计峰值，除以 24 转为微秒。`toLockTicks` 从调用加锁前计到拿到锁，可能包含调度延迟。`scanTicks` 包含拿锁后到范围撤销完成的耗时，截止于页表释放与解锁之前。`singleTicks` 仅统计处理一项的批次。峰值可能来自不同批次，不可相加。旧日志无这些字段。
 
 ## #6393 灰屏重启
 
@@ -75,17 +85,16 @@
 
 在 Mac 仓库根目录运行。等平板回到 Ubuntu p12 并确认可以更新后再执行。首次由 D38 切到 D39 使用轮换槽，每次指定完整开关集合。不设置 BootNext，不自动重启。
 
-**当前 p5 已在 #6393 的配置上单独追加 D30 的后期关中断超时参数。** 9 个文件回读通过，内核和槽位不变。以下为部署记录，无需重复执行。
+**当前 p5 仍为 #6474 的内核 `cd3b64e2`。** 页表分段候选 `ad73407b` 已完成本地编译、打包与 ABI 核验，尚未上机。仅在授权后更新，保留原有开关，只增加 `gaokun-pmap-slice=1`。旧内核不识别该开关，部署工具会拒绝。
 
 ```sh
 export HOST=192.168.26.128
-flags='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1'
-test "$(cat .build/native/installed)" = cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291 &&
-cmp -s .build/native/candidate .build/native/installed &&
-make preflight && make update BOOT_ARGS="$flags ml-timeout-interrupt-masked-b=35498667000" && make verify
+flags='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1 ml-timeout-interrupt-masked-b=35498667000'
+test "$(cat .build/native/candidate)" = ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120 &&
+make preflight && make update BOOT_ARGS="$flags gaokun-pmap-slice=1" && make verify
 ```
 
-回到 Ubuntu 后执行 `make logs HOST=192.168.26.128`，检查新启动号、实际命令行、panic 和 HID 报告。若授权恢复原阈值，沿用同一内核和槽位，按上面命令移除最后的超时参数。键盘和触控板实机通过后，再在通过的完整参数集合上单独追加 `gaokun-bl=1` 测试背光。
+回到 Ubuntu 后执行 `make logs HOST=192.168.26.128`，检查启动号、命令行、PMAP 分段记录、panic 和 HID 报告。键盘和触控板实机通过后，再在通过的完整参数集合上单独追加 `gaokun-bl=1` 测试背光。
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
 

@@ -40,6 +40,7 @@ extern volatile uint32_t native_legacy_direct[14];
 void gaokun_parallel_start(void);
 void gaokun_parallel_sample(char *,size_t);
 void gaokun_gpu_cost_sample(char (*)[96]);
+void gaokun_pmap_window(unsigned,uint64_t,uint64_t,uint64_t,unsigned,bool);
 #endif
 #if GK3_DISPLAY_IRQ
 void gaokun_display_sample(char *,size_t);
@@ -70,7 +71,30 @@ struct alignas(128) Window {
     uint64_t seq, start, end, intr, a, b, c, exit;
 };
 Window samples[8];
+#if GK3_MAIN
+// One writer per CPU while the pmap lock holds preemption disabled.
+// Collect scalar times only, never a process identity, VA or PTE.
+struct alignas(128) Removal {
+    uint64_t batches, cuts, toLockMax, scanMax, singleMax;
+};
+Removal removals[8];
+#endif
 }
+#if GK3_MAIN
+extern "C" void gaokun_pmap_window(unsigned cpu,uint64_t start,uint64_t acquired,
+                                   uint64_t end,unsigned leaves,bool cut) {
+    if(cpu>=8 || acquired<start || end<acquired)return;
+    auto &r=removals[cpu];
+    const auto peak=[](uint64_t &v,uint64_t n) {
+        if(n>__atomic_load_n(&v,__ATOMIC_RELAXED))__atomic_store_n(&v,n,__ATOMIC_RELAXED);
+    };
+    __atomic_fetch_add(&r.batches,1ULL,__ATOMIC_RELAXED);
+    if(cut)__atomic_fetch_add(&r.cuts,1ULL,__ATOMIC_RELAXED);
+    peak(r.toLockMax,acquired-start);
+    peak(r.scanMax,end-acquired);
+    if(leaves==1)peak(r.singleMax,end-acquired);
+}
+#endif
 extern "C" void gaokun_preempt_sample(unsigned cpu,uint64_t start,uint64_t end,uint64_t intr,
                                       uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t exit) {
     if (cpu>=8 || end<start || intr>end-start) return;
@@ -89,6 +113,25 @@ extern "C" void gaokun_preempt_summary(char *buf,size_t size) {
     if (!buf || !size) return;
     *buf=0;
     size_t used=0;
+#if GK3_MAIN
+    // Called for both normal journal snapshots and the first panic.
+    uint64_t batches=0,cuts=0,toLock=0,scan=0,single=0;
+    const auto sample=[](const uint64_t &v){return __atomic_load_n(&v,__ATOMIC_RELAXED);};
+    for(auto &r:removals) {
+        batches+=sample(r.batches);
+        cuts+=sample(r.cuts);
+        const auto a=sample(r.toLockMax), b=sample(r.scanMax), c=sample(r.singleMax);
+        if(a>toLock)toLock=a;
+        if(b>scan)scan=b;
+        if(c>single)single=c;
+    }
+    if(batches) {
+        int count=snprintf(buf,size,"PMAP batches=%llu cuts=%llu toLockTicks=%llu scanTicks=%llu singleTicks=%llu\n",
+                           batches,cuts,toLock,scan,single);
+        if(count<=0 || size_t(count)>=size)return;
+        used=size_t(count);
+    }
+#endif
     for(unsigned i=0;i<8;++i) {
         auto &w=samples[i];
         auto seq=__atomic_load_n(&w.seq,__ATOMIC_ACQUIRE);

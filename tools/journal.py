@@ -89,6 +89,7 @@ def performance(hud):
                 "BO",
                 "PHASE",
                 "PROBE",
+                "PMAP",
             }:
                 continue
             for field, value in re.findall(r"(\w+)=(-?[0-9a-fA-F]+(?:/\d+)?)", row):
@@ -873,6 +874,32 @@ def decode(path, after=0, d31=False, selected=None):
         ]
     if release == "D39":
         summary["panic_reports"] = panic_reports(critical)
+        # A panic may precede the next two-second sample. Preserve the
+        # source and units of each snapshot; the maxima can be independent.
+        snapshots = []
+        for _, ms, _, kind, body in rows:
+            if kind not in (3, 5):
+                continue
+            match = re.search(
+                rb"^PMAP batches=(\d+) cuts=(\d+) toLockTicks=(\d+) scanTicks=(\d+) singleTicks=(\d+)$",
+                body,
+                re.MULTILINE,
+            )
+            if match:
+                count, cuts, lock, scan, single = map(int, match.groups())
+                snapshots.append(
+                    {
+                        "ms": ms,
+                        "source": "panic" if kind == 3 else "sample",
+                        "batches": count,
+                        "cuts": cuts,
+                        "to_lock_max_ticks": lock,
+                        "scan_max_ticks": scan,
+                        "single_max_ticks": single,
+                    }
+                )
+        if snapshots:
+            summary["pmap_removal"] = snapshots
 
         # Stage 5 records only that the controller accepted start().
         # Keep actual input and successful authentication separate.
@@ -1050,6 +1077,8 @@ def main():
             print(line)
     if "cover_input" in summary:
         print("Cover input observations", summary["cover_input"])
+    if summary.get("pmap_removal"):
+        print("Last user unmap measurements", summary["pmap_removal"][-1])
     if "parallel" in summary:
         print("Parallel work and GPU costs", summary["parallel"])
     if "peripherals" in summary:

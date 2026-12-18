@@ -173,6 +173,8 @@ def configure():
             f.write(name + "\n")
         if os.environ.get("GK3_BUILD_KIND") in ORDERED_SMP:
             f.write("ordered-online.patch\n")
+        if os.environ.get("GK3_BUILD_KIND") == "stable":
+            f.write("pmap-slice.patch\n")
     rebuild.Z = STAGE
     rebuild.OS = tomllib.loads(
         (rebuild.U / "profiles/os" / rebuild.BASE / "profile.toml").read_text()

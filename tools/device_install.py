@@ -17,7 +17,7 @@ from pathlib import Path
 from collect import READ
 from d30 import HASH, KERNEL, MENU, R, digest, require
 from device import OUT
-from device_package import BACKUP, D31, menu, options, package
+from device_package import BACKUP, D31, PMAP_SLICE, menu, options, package
 from journal import MARK, records
 from native_releases import VARIANTS
 from probe import GUARD, ssh
@@ -212,6 +212,12 @@ def deployment(slot, *, installed, reference=None, flags=""):
         flags = settings["flags"]
     require(slot in (D31, ALT), "unknown boot slot")
     root, m = package(installed=installed, reference=reference)
+    if PMAP_SLICE in options(flags):
+        image = (root / D31).read_bytes()
+        require(
+            PMAP_SLICE.encode() + b"\0" in image and b"PMAP batches=" in image,
+            "selected image predates the pmap slice switch",
+        )
     prior = tomllib.loads((root / MENU).read_text())["entry"][-1]
     release = prior["title"].split(" - ")[1].split()[0]
     body = menu(release, single=True, flags=flags).replace(

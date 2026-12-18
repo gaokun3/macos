@@ -47,7 +47,8 @@ KERNEL_SWITCHES = (
 # This option is read from kern.bootargs by the signed WindowServer plugin.
 # It is not a kernel feature and must not be looked up in the XNU image.
 PARALLEL_SWITCHES = ("gaokun-parallel-present", "gaokun-parallel-cache")
-SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer", *PARALLEL_SWITCHES)
+PMAP_SLICE = "gaokun-pmap-slice"
+SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer", *PARALLEL_SWITCHES, PMAP_SLICE)
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -117,6 +118,10 @@ def menu(release=STABLE, *, single=False, flags=""):
         if release in UNIFIED:
             board = {"legacy-hw-color": "1", "gaokun-wc-budget": "1"}
             selected = options(flags)
+            if PMAP_SLICE in selected:
+                require(
+                    release == "D39", "pmap slicing requires a compatible D39 kernel"
+                )
             if MASKED_BSD in selected:
                 require(
                     release == "D39"

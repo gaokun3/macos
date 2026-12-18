@@ -1,6 +1,6 @@
 {
   "release": "D39",
-  "qualification": "D39 cd3b64e2 had an unlogged reset and a scheduler panic at boot #6393. The only p5 change since then is the late interrupt timeout option. Readback passed. The new menu has not been boot-tested.",
+  "qualification": "D39 #6474 reached MP host start. Task exit triggered a CPU4 preemption timeout in pmap_remove_options_internal. The cover input path is still unverified.",
   "kernel": {
     "build": "26C5035r",
     "sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
@@ -385,6 +385,177 @@
         "masked_interval": "Processor-set lock acquisition, queue scan and unlock through splx. No breakdown of lock wait vs scan duration."
       },
       "note": "All three xHCI sources registered and enabled. No SPI delivery, secondary callback or action in progress observed. Cover input unverified. The previous no-header attempt remains unattributed."
+    },
+    {
+      "boot": 6474,
+      "sha256": "a174eeeae90c513df6a0bfc0dc045b457a9745746026595e297ba79b4a45e2b3",
+      "records": 81,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 31803,
+      "panics": 1,
+      "resets": 0,
+      "first_windowserver_ms": 27841,
+      "first_login_ms": 27841,
+      "first_finder_ms": null,
+      "pm4_observed": true,
+      "a690_verified": false,
+      "last_completed_cpu_copies": 23,
+      "scanout": {
+        "blank": 0,
+        "bgra": 0,
+        "bga": 0,
+        "half": 24,
+        "rejected": 0,
+        "reason": 0,
+        "badFmt": 0,
+        "fourcc": 0,
+        "gated": 23,
+        "ahead": 1,
+        "afterGate": 3,
+        "duringCopy": 1,
+        "reuse": 0
+      },
+      "cover_input": {
+        "host_started_ms": 31661,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
+      "menu_sha256": "45e8b2889ce09ec3b130d2b44ef810458c93f3dd7902b4846d9cd4b97d39a36e",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1",
+        "ml-timeout-interrupt-masked-b=35498667000"
+      ],
+      "desktop_gpu_verified": false,
+      "gpu_fault_ms": [],
+      "cover_checkpoints_ms": [
+        [
+          31587,
+          "stage=1 rc=0"
+        ],
+        [
+          31588,
+          "stage=2 rc=0"
+        ],
+        [
+          31590,
+          "stage=3 rc=0"
+        ],
+        [
+          31591,
+          "rails=7 ack=21"
+        ],
+        [
+          31605,
+          "phys=4 siddq=0"
+        ],
+        [
+          31658,
+          "host halted, issuing HCRST"
+        ],
+        [
+          31660,
+          "stage=4 rc=0"
+        ],
+        [
+          31661,
+          "stage=5 rc=0"
+        ]
+      ],
+      "last_periodic_sample_ms": 31585,
+      "panic": {
+        "seq": 6553,
+        "ms": 31795,
+        "caller": "0xfffffff00c295f50",
+        "return_addresses": [
+          "0xfffffff00bb85ef8",
+          "0xfffffff00bb57b98",
+          "0xfffffff00bb57970",
+          "0xfffffff00ba88340",
+          "0xfffffff00ba9c1dc",
+          "0xfffffff00ba88c8c",
+          "0xfffffff00b9c7a10",
+          "0xfffffff00bec829c"
+        ],
+        "cover_irq": {
+          "irq": 0,
+          "reg": 7,
+          "en": 7,
+          "inside": 0,
+          "hits": 0,
+          "sec": 0,
+          "unhandled": 0
+        },
+        "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
+        "call_sites": [
+          {
+            "pc": "0xfffffff00c295f4c",
+            "nearest_symbol": "_kern_timeout_try_panic",
+            "offset": "0x294"
+          },
+          {
+            "pc": "0xfffffff00bb85ef4",
+            "nearest_symbol": "__collect_preemption_disable_measurement",
+            "offset": "0x1ac"
+          },
+          {
+            "pc": "0xfffffff00bb57b94",
+            "nearest_symbol": "_pmap_remove_options_internal",
+            "offset": "0x1c0"
+          },
+          {
+            "pc": "0xfffffff00bb5796c",
+            "nearest_symbol": "_pmap_remove_options",
+            "offset": "0xc0"
+          },
+          {
+            "pc": "0xfffffff00ba8833c",
+            "nearest_symbol": "_vm_map_delete_handle_entry",
+            "offset": "0x3f0"
+          },
+          {
+            "pc": "0xfffffff00ba9c1d8",
+            "nearest_symbol": "_vm_map_delete_and_iunlock_internal",
+            "offset": "0x2d8"
+          },
+          {
+            "pc": "0xfffffff00ba88c88",
+            "nearest_symbol": "_vm_map_terminate",
+            "offset": "0x68"
+          },
+          {
+            "pc": "0xfffffff00b9c7a0c",
+            "nearest_symbol": "_task_terminate_internal",
+            "offset": "0x408"
+          },
+          {
+            "pc": "0xfffffff00bec8298",
+            "nearest_symbol": "_exit_with_reason",
+            "offset": "0x1d4"
+          }
+        ],
+        "after_stage5_ms": 134,
+        "class": "preemption disable timeout exceeded",
+        "cpu": 4,
+        "limit_us": 5000,
+        "gross_ticks": 271511,
+        "interrupt_ticks": 15133,
+        "net_ticks": 256378,
+        "net_us": 10682.417,
+        "disable_site": "0xfffffff00bb57a5c",
+        "enable_site": "0xfffffff00bb57b94",
+        "xnu_path": "osfmk/arm/pmap/pmap.c pmap_remove_options_internal",
+        "scope": "The window includes exclusive lock acquisition, page-table work and unlock. This trace does not separate them or identify the exiting process."
+      },
+      "note": "Late interrupt timeout argument observed in launchd boot arguments. A different 5 ms preemption check fired during task exit. No MP callback observed. No keyboard or pointer verification."
     }
   ],
   "local_timeout_comparison": {
@@ -404,7 +575,41 @@
     "kernel_unchanged": true,
     "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
     "journal_unchanged": true,
-    "boot_tested": false
+    "boot_tested": true,
+    "observed_boot": 6474,
+    "argument_present": true,
+    "effective_limit_measured": false
   },
-  "current_options_boot_tested": false
+  "current_options_boot_tested": true,
+  "pmap_slice": {
+    "baseline_boot": 6474,
+    "kernel": {
+      "build": "26C5035r",
+      "sha256": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
+      "bytes": 143065088,
+      "closure_count": 88,
+      "page_bytes": 16384,
+      "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+      "missing": 0,
+      "prelink_stubs": 0
+    },
+    "only_added_arg": "gaokun-pmap-slice=1",
+    "slot": "EFI/UniXNU/Payloads/kernel-d32.macho",
+    "menu_sha256": "21ccb9305f1fa4485cef70917cf8aa2daaafb5d1917a796f48108d2aa3d38ab8",
+    "default_enabled": false,
+    "budget_ns": 1000000,
+    "preemption_threshold_ticks": 120000,
+    "deployed": false,
+    "boot_tested": false,
+    "scope": "Only ordinary user pmap removals with PMAP_OPTIONS_REMOVE can return early on a page boundary. The existing urgent-AST and 128-leaf controls remain. No change to USB, GPU, preemption checks or TLB completion.",
+    "limits": "Time budget is checked between pages. A single page or lock acquisition can exceed it. toLockTicks includes time between the pre-lock timestamp and acquisition. scanTicks ends before table deallocation and unlock. The maxima are independent.",
+    "checks": {
+      "profiles": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "native_imports": 307,
+      "rollback_boot": 5331,
+      "switch_combinations": 2048
+    }
+  }
 }

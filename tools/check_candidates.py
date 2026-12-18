@@ -6,7 +6,15 @@ import tomllib
 import desktop_addon
 from d30 import MENU, R, digest, require
 from device import OUT
-from device_package import D30_MASKED_BSD, D31, MASKED_BSD, SWITCHES, menu, package
+from device_package import (
+    D30_MASKED_BSD,
+    D31,
+    MASKED_BSD,
+    PMAP_SLICE,
+    SWITCHES,
+    menu,
+    package,
+)
 from native_releases import ORDERED_SMP, USB_SURVEYS, VARIANTS
 from stack import read
 
@@ -24,7 +32,23 @@ def check_cover_timeout():
     )
     baseline["entry"][0]["args"] = before + " " + D30_MASKED_BSD
     require(trial == baseline, "D39 timing comparison changed other settings")
+    sliced = tomllib.loads(
+        menu(
+            "D39", single=True, flags=f"{cover} {D30_MASKED_BSD} {PMAP_SLICE}=1"
+        ).decode()
+    )
+    bounded = sliced["entry"][0]["args"].split()
+    require(
+        [arg for arg in bounded if arg != PMAP_SLICE + "=1"]
+        == trial["entry"][0]["args"].split()
+        and bounded.count(PMAP_SLICE + "=1") == 1
+        and len(" ".join(bounded)) < 1000,
+        "pmap slice changed the D39 baseline",
+    )
     for release, flags in (
+        ("D38", f"{PMAP_SLICE}=1"),
+        ("D39", f"{PMAP_SLICE}=2"),
+        ("D39", "ml-timeout-sched-preemption-b=0"),
         ("D38", D30_MASKED_BSD),
         ("D39", f"{MASKED_BSD}=0"),
         ("D39", f"{MASKED_BSD}=1"),
@@ -112,6 +136,8 @@ def check():
             (b"panelArms=", name == "display-irq"),
             (b"gaokun-cover", name == "stable"),
             (b"PAD seen=", name == "stable"),
+            (b"PMAP batches=", name == "stable"),
+            (PMAP_SLICE.encode() + b"\0", name == "stable"),
             (b"spurious=%u fallback=%u unhandled=%u", name == "stable"),
             (b"SCAN blank=", name == "stable"),
             (b"badFmt=%u fourcc=", name == "stable"),

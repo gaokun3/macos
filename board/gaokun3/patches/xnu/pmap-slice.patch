@@ -1,0 +1,104 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -40,4 +40,6 @@
+ #include <mach/boolean.h>
+ #include <kern/bits.h>
++#include <kern/clock.h>
++#include <mach/mach_time.h>
+ #include <kern/thread.h>
+ #include <kern/sched.h>
+@@ -4251,6 +4253,18 @@
+ 
+ 
+-MARK_AS_PMAP_TEXT int
+-pmap_remove_range_options(
++/* Gaokun3 #6474: keep XNU's 128-leaf ceiling and urgent-AST check.
++ * An expensive shared-page list can exhaust a time budget well before
++ * the count limit. Only the resumable user removal below opts in. */
++static TUNABLE(uint32_t, gaokun_pmap_slice, "gaokun-pmap-slice", 0);
++extern void gaokun_pmap_window(unsigned, uint64_t, uint64_t, uint64_t, unsigned, bool);
++
++struct gaokun_remove_slice {
++	uint64_t start;
++	uint64_t budget;
++	bool cut;
++};
++
++MARK_AS_PMAP_TEXT static int
++pmap_remove_range_slice(
+ 	pmap_t pmap,
+ 	vm_map_address_t va,
+@@ -4259,5 +4273,6 @@
+ 	vm_map_address_t *eva,
+ 	bool *need_strong_sync __unused,
+-	int options)
++	int options,
++	struct gaokun_remove_slice *slice)
+ {
+ 	pt_entry_t     *cpte;
+@@ -4319,7 +4334,17 @@
+ 		 * so we need to be as aggressive as possible in checking for preemption when we can.
+ 		 */
+-		if (__improbable((eva != NULL) && npages++ && pmap_pending_preemption())) {
+-			*eva = va;
+-			break;
++		if (eva != NULL && npages++) {
++			if (__improbable(pmap_pending_preemption())) {
++				*eva = va;
++				break;
++			}
++			/* Always finish at least one logical page. No PVH lock is
++			 * held here. Use the existing partial-range accounting and
++			 * TLBI path, then let pmap_remove_options resume at va. */
++			if (slice && mach_absolute_time() - slice->start >= slice->budget) {
++				slice->cut = true;
++				*eva = va;
++				break;
++			}
+ 		}
+ 
+@@ -4504,4 +4529,13 @@
+ }
+ 
++/* Table reclaim and callers without a resumable range keep their ABI
++ * and the original urgent-AST policy. */
++MARK_AS_PMAP_TEXT int
++pmap_remove_range_options(pmap_t pmap, vm_map_address_t va, pt_entry_t *bpte,
++    pt_entry_t *epte, vm_map_address_t *eva, bool *need_strong_sync, int options)
++{
++	return pmap_remove_range_slice(pmap, va, bpte, epte, eva, need_strong_sync, options, NULL);
++}
++
+ 
+ /*
+@@ -4544,5 +4578,15 @@
+ 	}
+ 
++	struct gaokun_remove_slice timing = { 0 };
++	struct gaokun_remove_slice *slice = NULL;
++	if (gaokun_pmap_slice == 1 && pmap->type == PMAP_TYPE_USER &&
++	    (options & PMAP_OPTIONS_REMOVE) && end > start) {
++		nanoseconds_to_absolutetime(NSEC_PER_MSEC, &timing.budget);
++		slice = &timing;
++		timing.start = mach_absolute_time();
++	}
++
+ 	pmap_lock(pmap, PMAP_LOCK_EXCLUSIVE);
++	const uint64_t acquired = slice ? mach_absolute_time() : 0;
+ 
+ 	tte_p = pmap_tte(pmap, start);
+@@ -4567,6 +4611,12 @@
+ 		}
+ 
+-		remove_count = pmap_remove_range_options(pmap, start, bpte, epte, &eva,
+-		    &need_strong_sync, options);
++		remove_count = pmap_remove_range_slice(pmap, start, bpte, epte, &eva,
++		    &need_strong_sync, options, slice);
++
++		if (slice) {
++			/* Snapshot before either unlock path can trigger hygiene. */
++			gaokun_pmap_window(cpu_number(), timing.start, acquired, mach_absolute_time(),
++			    (unsigned)((eva - start) >> pt_attr_leaf_shift(pt_attr)), timing.cut);
++		}
+ 
+ 		if ((pmap->type == PMAP_TYPE_USER) && (ptep_get_info(pte_p)->refcnt == 0)) {
