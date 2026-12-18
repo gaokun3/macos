@@ -19,7 +19,9 @@ from device_package import (
     PMAP_SLICE,
     SWITCHES,
     menu,
+    options,
     package,
+    validate_mp_update,
 )
 from native_releases import ORDERED_SMP, USB_SURVEYS, VARIANTS
 from stack import read
@@ -72,6 +74,23 @@ def check_cover_timeout():
 
 def check_mp_menus():
     base = "gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1"
+    full = [
+        "gaokun-usb-wc=1",
+        "gaokun-usb-gfsr=1",
+        f"{MP_CHECK}=1",
+        f"{MP_CB}=1",
+        f"{MP_S2}=1",
+    ]
+    host = f"{base} gaokun-cover=1 "
+    validate_mp_update(options(base))
+    validate_mp_update(options(host + " ".join(full)))
+    validate_mp_update(options(f"{base} gaokun-cover=2"))
+    for n in range(len(full)):
+        try:
+            validate_mp_update(options(host + " ".join(full[:n])))
+        except ValueError:
+            continue
+        raise ValueError("unchecked host deployment accepted")
     baseline = tomllib.loads(menu("D39", single=True, flags=base).decode())["entry"][0]
     for mode in (1, 2):
         flags = f"{base} gaokun-cover={mode} gaokun-usb-gfsr=1"
@@ -311,6 +330,10 @@ def check():
                         b"MPPEER matches=",
                         MP_POOL.encode() + b"\0",
                         b"MPPOOL s1=",
+                        b"MPCLASS refs=",
+                        b"nc=%u reject=%u",
+                        b"UsbHostControllerUSB2LPMPolicy",
+                        b"UsbHostControllerUSB3LPMPolicy",
                         b"MPBAND phase=",
                         b"MPRESULT checked=",
                         b"MPLOOK cb=",

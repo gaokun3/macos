@@ -306,10 +306,20 @@ struct DomainView {
         return r.global.read(0)==r.control && !r.global.read(0x48);
     }
     int inspectPool(const Route &r) const {
-        unsigned classes[3]={};
-        for(unsigned i=16;i<121;++i)
-            ++classes[poolClass(i,direct[i],linked[i],attr[i])];
+        // #7607 rejected all 105 before inspecting any SCTLR. Separate
+        // actual references from descriptor policy using only the saved
+        // snapshot. IHI 0062D.c 2.6.2: CBAR is not initialized on reset.
+        // Its contents cannot be used as a hardware ownership bitmap.
+        unsigned classes[3]={},refs=0,types[4]={};
+        for(unsigned i=16;i<121;++i) {
+            const unsigned group=poolClass(i,direct[i],linked[i],attr[i]);
+            ++classes[group];
+            if(direct[i] || linked[i])++refs;
+            else ++types[contextType(attr[i])];
+        }
         gaokun_usb_log("MPPOOL s1=%u zero=%u excluded=%u first=16 last=120",classes[1],classes[2],classes[0]);
+        gaokun_usb_log("MPCLASS refs=%u t0=%u t1=%u t2=%u t3=%u",
+            refs,types[0],types[1],types[2],types[3]);
         gaokun_usb_checkpoint();
         if(!classes[1] && !classes[2])return -251;
         unsigned checked=0,busy=0,ambiguous=0,faulted=0,selected=0;
@@ -614,6 +624,9 @@ int qualifyMP(bool runCommand,Window &context,Window &stage2) {
         return path?path:-240;
     }
     if(path || !runCommand)return path;
+    // Do not treat an unmatched default or a wildcard rule as a grant to MP.
+    if(route.matches!=1 || route.slot!=8 || !DomainView::exactSid(route.smr,mp.sid) ||
+       (route.control&(1u<<3)))return -254;
     if(width<36 || width>64 || (initial&busErrors) ||
        test.core.read(8)!=0x140000f1 || test.core.read(0x28)!=1)return -219;
     if(!test.arena.allocate())return -220;

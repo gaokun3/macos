@@ -134,6 +134,19 @@ def options(raw):
     }
 
 
+def validate_mp_update(selected):
+    # Keep historical D39 menus reproducible for readback. Never deploy
+    # the pre-#7094 host sequence again, even with a menu-only change.
+    if selected.get("gaokun-cover") == "1":
+        require(
+            all(
+                selected.get(k) == "1"
+                for k in ("gaokun-usb-wc", "gaokun-usb-gfsr", MP_CHECK, MP_CB, MP_S2)
+            ),
+            "MP host deployment requires WC and the complete nested route check",
+        )
+
+
 def requires_mp_probe(selected):
     return selected.get("gaokun-cover") == "2" or bool(
         set(selected).intersection(MP_SWITCHES)
@@ -327,13 +340,14 @@ def abi(folder):
     unified = "_gaokun_cover_supply" in nm
     count = 118 if touch else 46
     if unified:
-        from cover_abi import BUFFER_OVERRIDE, MMIO32
+        from cover_abi import BUFFER_OVERRIDE, DMA_OVERRIDE, MMIO32
 
         # A typed override replaces one opaque Apple import. Keep both
         # previous layouts verifiable for installed and rollback images.
         count = (
             307
             - int(BUFFER_OVERRIDE in nm)
+            - int(DMA_OVERRIDE in nm)
             - sum(
                 "__ZN15GaokunCoverHost" + method[0] in nm for method in MMIO32.values()
             )

@@ -592,6 +592,7 @@ def mp_qualification(events):
         "MPPEER",
         "MPREF",
         "MPPOOL",
+        "MPCLASS",
         "MPBAND",
         "MPRESULT",
         "MPLOOK",
@@ -731,6 +732,23 @@ def mp_qualification(events):
                 for k in ("busy", "ambiguous", "faulted")
             ]
             checked = fields.get("MPRESULT.checked", -1)
+            # #7607 ran the CBAR prefilter but read zero candidate SCTLRs.
+            # MPREF covers CB16..125. MPPOOL only covers CB16..120, so
+            # never subtract MPREF.unref from 105 to infer exclusions.
+            breakdown = True
+            if any(k.startswith("MPCLASS.") for k in fields):
+                classes = [
+                    fields.get("MPCLASS." + k, -1)
+                    for k in ("refs", "t0", "t1", "t2", "t3")
+                ]
+                breakdown = (
+                    min(classes) >= 0
+                    and sum(classes) == 105
+                    and classes[2] == counts[0]
+                    and 0 <= counts[1] <= classes[1]
+                    and sum(classes) - sum(counts[:2]) == counts[2]
+                )
+                fields["pool_breakdown_valid"] = breakdown
             complete = (
                 fields.get("MPPOOL.first") == 16
                 and fields.get("MPPOOL.last") == 120
@@ -752,17 +770,21 @@ def mp_qualification(events):
                     )
                 )
             )
-            fields["pool_scan_complete"] = complete or (
+            filtered_out = (
                 fields.get("MPPLAN.refs") == -251
                 and counts == [0, 0, 105]
                 and fields.get("MPPOOL.first") == 16
                 and fields.get("MPPOOL.last") == 120
-                and selected is None
+                and not any(k.startswith(("MPBAND.", "MPRESULT.")) for k in fields)
                 and not bank_checks
             )
+            fields["pool_scan_complete"] = breakdown and (complete or filtered_out)
+            if fields["pool_scan_complete"]:
+                fields["pool_banks_examined"] = 0 if filtered_out else checked
             target_ok = (
                 target_ok
                 and complete
+                and breakdown
                 and selected == candidate
                 and fields.get("shared_with_both_usb_c")
                 and fields.get("MPBANK.type") in (0, 1)
@@ -1359,6 +1381,8 @@ def decode(path, after=0, d31=False, selected=None):
                 "COVER.spurious",
                 "COVER.fallback",
                 "COVER.unhandled",
+                "COVER.nc",
+                "COVER.reject",
             )
             if key in last
         }
@@ -1509,6 +1533,10 @@ def main():
                 "unclaimed candidate observed",
                 mp["unclaimed_candidate_observed"],
             )
+            if mp.get("pool_banks_examined") == 0:
+                print(
+                    "MP descriptor filter excluded all candidates. No candidate enable bits were checked."
+                )
         if mp.get("stopped_before_dma"):
             print(
                 "MP guard stopped before DMA, no command attempted.",

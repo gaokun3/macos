@@ -31,6 +31,7 @@ from device_package import (
     options,
     package,
     requires_mp_probe,
+    validate_mp_update,
 )
 from journal import MARK, records
 from native_releases import VARIANTS
@@ -225,6 +226,8 @@ def deployment(slot, *, installed, reference=None, flags=""):
         )
         flags = settings["flags"]
     require(slot in (D31, ALT), "unknown boot slot")
+    if not installed:
+        validate_mp_update(options(flags))
     root, m = package(installed=installed, reference=reference)
     if requires_mp_probe(options(flags)):
         image = (root / D31).read_bytes()

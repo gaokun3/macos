@@ -18,6 +18,14 @@ BUFFER_SLOT = 335
 APPLE_BUFFER = "__ZN12AppleUSBXHCI14createIOBufferEjy"
 BUFFER_ALIAS = "__ZN12AppleUSBXHCI19createIOBuffer_8006Ejy"
 BUFFER_OVERRIDE = "__ZN15GaokunCoverHost19createIOBuffer_8006Ejy"
+DMA_SLOT = 336
+APPLE_DMA = "__ZN12AppleUSBXHCI13getDMACommandEjj"
+DMA_ALIAS = "__ZN12AppleUSBXHCI19getDMACommand_74006Ejj"
+DMA_OVERRIDE = "__ZN15GaokunCoverHost19getDMACommand_74006Ejj"
+DMA_FACTORY = (
+    "__ZN32AppleUSBHostControllerDMACommand11withServiceEPFbP12IODMACommand"
+    "NS0_9Segment64EPvjEPFbP8OSObjectS2_jbEP22AppleUSBHostControllerNS0_14MappingOptionsES3_"
+)
 # 26C5035r symbols and the pinned sheng vtable agree on both methods.
 # Keep the original unsigned long long base argument (Itanium 'y').
 MMIO32 = {
@@ -32,7 +40,7 @@ MAPPER = 0x310
 XHCI_TAG = 0x5B4
 
 
-def verify_ring_policy(data, segs, symbols, base):
+def verify_ring_policy(data, segs, symbols, base, caller_dma):
     """Verify the pinned init, descriptor call sites and AC64 selector."""
 
     def word(va, fmt="<I"):
@@ -44,6 +52,30 @@ def verify_ring_policy(data, segs, symbols, base):
     def check(pc, *expected):
         for i, insn in enumerate(expected):
             require(word(pc + i * 4) == insn, f"MP DMA ABI drift at {pc + i * 4:#x}")
+
+    if caller_dma:
+        # Slot 336 creates a fresh Apple command with MappingOptions=0.
+        # Check the mapping argument, import, and returnDMACommand release.
+        get = symbols[APPLE_DMA]
+        check(get + 0xD0, 0xAA1003E0, 0xAA1303E2, 0x52800003, 0xD2800004)
+        check(get + 0xF8, 0x14000000 | ((0xFFFFFFF00B498E5C - get - 0xF8) // 4))
+        check(0xFFFFFFF00B498E5C, 0xD0FEABF1, 0x91264231, 0xF9400230, 0xD71F0A11)
+        factory = word(0xFFFFFFF008A16990, "<Q")
+        require(
+            factory >> 63 and base + (factory & 0x3FFFFFFF) == symbols[DMA_FACTORY],
+            "MP client DMA factory changed",
+        )
+        put = symbols["__ZN12AppleUSBXHCI16returnDMACommandEP12IODMACommand"]
+        check(
+            put + 0x18,
+            0xF8428E08,
+            0xAA1003E2,
+            0xAA0803F0,
+            0xAA0103E0,
+            0xAA0203F1,
+            0xF2E750F1,
+            0xD71F0A11,
+        )
 
     # MOV 0x703 / MOV 3 / CSEL, then STR W8, [X19, #ringOptions].
     init = symbols["__ZN22AppleUSBHostController4initEP12OSDictionary"]
@@ -155,10 +187,19 @@ def header(dest):
         and int(spec["slots"][BUFFER_SLOT][1], 16) == 0xCBE1,
         "unexpected AppleUSBHostController allocator contract",
     )
+    require(
+        spec["methods"][str(DMA_SLOT)]["name"] == "opaque336_136249"
+        and int(spec["slots"][DMA_SLOT][1], 16) == 0x6263,
+        "unexpected USB client DMA contract",
+    )
     text = [
         "#pragma once",
         "#include <IOKit/IOService.h>",
         "#include <IOKit/IOBufferMemoryDescriptor.h>",
+        "#include <IOKit/IODMACommand.h>",
+        "#define XHCI_GET_DMA_COMMAND getDMACommand_74006",
+        'static_assert(__builtin_ptrauth_string_discriminator("_ZN22AppleUSBHostController13getDMACommandEjj")==0x6263);',
+        f'static_assert(__builtin_ptrauth_string_discriminator("{DMA_ALIAS[1:]}")==0x6263);',
         "#define XHCI_CREATE_IO_BUFFER createIOBuffer_8006",
         'static_assert(__builtin_ptrauth_string_discriminator("_ZN22AppleUSBHostController14createIOBufferEjy")==0xcbe1);',
         f'static_assert(__builtin_ptrauth_string_discriminator("{BUFFER_ALIAS[1:]}")==0xcbe1);',
@@ -196,6 +237,9 @@ def header(dest):
                 f' static_assert(__builtin_ptrauth_string_discriminator("_ZN12AppleUSBXHCI{suffix}")=={tag});'
             )
             text.append(f" virtual {declaration};")
+            continue
+        if i == DMA_SLOT:
+            text.append(" virtual IODMACommand *XHCI_GET_DMA_COMMAND(UInt32,UInt32);")
             continue
         if i == BUFFER_SLOT:
             text.append(
@@ -241,9 +285,11 @@ def verify(spec, obj):
             and (word >> 32) & 65535 == int(disc, 16),
             f"USB slot {index} signature {sym}",
         )
-        if index == BUFFER_SLOT or index in MMIO32:
+        if index in (BUFFER_SLOT, DMA_SLOT) or index in MMIO32:
             if index == BUFFER_SLOT:
                 original_sym, override = APPLE_BUFFER, BUFFER_OVERRIDE
+            elif index == DMA_SLOT:
+                original_sym, override = APPLE_DMA, DMA_OVERRIDE
             else:
                 suffix = MMIO32[index][0]
                 original_sym = "__ZN12AppleUSBXHCI" + suffix
@@ -370,7 +416,9 @@ def verify_final(data, nm, links):
     xhci = table("12AppleUSBXHCI", spec["slots"])
     mmio = any("__ZN15GaokunCoverHost" + m[0] in symbols for m in MMIO32.values())
     wc = BUFFER_OVERRIDE in symbols
+    caller_dma = DMA_OVERRIDE in symbols
     require(not mmio or wc, "partial MP host overrides")
+    require(not caller_dma or mmio, "missing MP ring checks for client DMA")
     if wc:
         host = table("15GaokunCoverHost", spec["slots"])
         require(
@@ -386,7 +434,19 @@ def verify_final(data, nm, links):
             "Verified 26C5035r createIOBuffer slot 335, PAC 0xcbe1 and original call target"
         )
         if mmio:
-            verify_ring_policy(data, segs, symbols, base)
+            verify_ring_policy(data, segs, symbols, base, caller_dma)
+            if caller_dma:
+                require(
+                    xhci[DMA_SLOT]
+                    == symbols.get(APPLE_DMA)
+                    == int(spec["slots"][DMA_SLOT][0], 16)
+                    + int(spec["collection_slide"], 16)
+                    and host[DMA_SLOT] == symbols[DMA_OVERRIDE] != xhci[DMA_SLOT],
+                    "wrong MP caller DMA slot or Apple base target",
+                )
+                print(
+                    "Verified 26C5035r getDMACommand slot 336, PAC 0x6263 and Apple DMA factory"
+                )
             for i, (suffix, _, _) in MMIO32.items():
                 require(
                     xhci[i]
@@ -411,7 +471,7 @@ def verify_final(data, nm, links):
     slide = int(spec["collection_slide"], 16)
     require(len(xhci) == 427 and len(usb) == 334, "bad USB ABI")
     require(
-        len(links) == 180 - int(wc) - (len(MMIO32) if mmio else 0),
+        len(links) == 180 - int(wc) - int(caller_dma) - (len(MMIO32) if mmio else 0),
         "incomplete xHCI binding table",
     )
     for sym, addr in links.items():

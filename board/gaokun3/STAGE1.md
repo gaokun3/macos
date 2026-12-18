@@ -4,7 +4,26 @@
 
 ## 当前部署与验证范围
 
-D39 `119d0d2f` 已完成隔离检查。新内核 `6bf34178` 已通过本地编译、ABI、9 个候选包和 #5331 回退核验，已在 #7499 后更新 p5 唯一启动项，独立回读 9/9，日志未变。等待手动冷启动验证。保持隔离模式，不启用键盘和触控板。最新实机记录为 #7499，无需重跑旧镜像。
+D39 `6bf34178` 是 p5 唯一启动项。#7607 后只读回查 9/9，日志与双 FAT 簇链核验通过，已卸载。保持 `gaokun-cover=2 gaokun-usb-audit=1 gaokun-usb-pool=1` 隔离检查。无需再跑同一筛选。
+
+## #7607 实机结果
+
+[D39 #7607](../../evidence/d39.json) 的 SHA-256 为 `b1a5f1bdc0b1c3ed9a4a61e0bb82af01ccd7d61cc46d9b8558e29a96b8288712`。106 条记录至 64.925 秒，无丢失、CRC 错误或 panic。七核上线，42.404 秒首次采到 Finder 与 Dock。A690 离屏和桌面验证均通过，513 次用户提交、零提交错误、395 次拷屏。最后一次采样硬件计数为提交 515、完成 513，未确认所有命令已退休。
+
+- 30.470 秒，`MPREF unref=98 highest=123` 统计 CB16–125。`MPPOOL s1=0 zero=0 excluded=105` 只统计 CB16–120。高于 120 的未引用项最多 3 个且至少有 123，所以区间内有 95–97 个没有观察到引用，却仍被属性条件排除。无法从这一版日志还原具体 TYPE 分布。
+- 30.471 秒，`MPPLAN refs=-251 tables=0 attached=0`。预筛结束，未进入候选 SCTLR 读取。CB6 与两个 USB-C 共用，指向启用的 CB126，`MPGATE host=0 rc=-237`。两级故障位均未置位。单页未启用的页表复核通过，未发 No-Op。
+- 13 次采样均为端口 3 已连接、主控停机，无 HSE。没有枚举、IRQ 或 HID 报告。没有证据将此前的重启归因于某个具体地址或中断。
+
+[Arm IHI 0062D.c §2.6.2](https://documentation-service.arm.com/static/5f900d34f86e16515cdc08fb#page=79) 规定复位不初始化 CBAR。属性既不能证明某项在使用，也不能授予使用权。[本板 Linux 重置流程](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/arm/arm-smmu/arm-smmu.c#L1658-L1690) 会重建全局流配置并处理全部上下文，之后由[软件位图](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/arm/arm-smmu/arm-smmu.c#L665-L673)分配。现有 XNU 无此所有权交接。保留固件路由，不按编号试写、不重置共享控制器。
+
+下一步要在平台交接时取得可验证的 MP 独占域或有效设备地址，确认映射范围、权限和撤销顺序。首个运行验证只允许一页归 XNU 所有的 WC 缓冲，限制命令页只读，其余三页可回写，完成一次 No-Op 后停机并核对故障。确认映射来源前不进行新一轮主控试启动。
+
+### 仅本地核验的 `fe3821a1`
+
+- 避免裸 `gaokun-cover=1` 跳过路由检查。安装器在更新时检查 WC、故障采样、路由、CB 和第二级开关，保留历史菜单回读。驱动也拒绝缺失检查的配置。默认或掩码匹配不能触发试命令。现有 -237 拦截不变。
+- 参考 [Pipa 同版驱动](https://github.com/DevEslam1/UniXNU-pipa-macos27/blob/e0a4a456327e6bd4473e31fad5fede8803637b80/package/PipaUsbHost.cpp#L815-L842)。在槽 336 调用苹果原始分配器，保留回调和具体命令类型。只为未准备、未绑定内存、无映射器的默认命令启用 XNU 的 `kNonCoherent`。XNU 12377 的 `IODMACommand.cpp` 在 prepare 和 complete 的缓存选项开启时对实际传输区间执行维护。仅给内部 MP 主控设置两个 LPM 策略属性。运行效果待验证。
+- `cover_abi.py` 校验槽 336 的 0x6263、苹果方法、工厂入口与释放路径。新增覆盖替代一个旧的间接导入，现为 303 个导入、176 个主控绑定。将来用 `COVER.nc` 和 `COVER.reject` 判读命令配置，另看 HID 和实际报告。缓存维护无法代替地址映射。
+- `MPCLASS` 从已有快照区分已引用与各类属性，不增加硬件读。该行在 #7607 中不存在。无需为此单独刷机。
 
 ## #7499 实机结果
 

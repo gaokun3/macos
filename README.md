@@ -4,7 +4,7 @@
 
 华为 MateBook E Go，SC8280XP，Adreno 690，26C5035r。[D34 实机启动 #3378](evidence/d34.json) 已确认 WindowServer 使用物理 A690 渲染，1,690 次用户态提交，连同两次内核自检共 1,692 次提交和完成。GOP 实际呈现 1,014 帧。首次早期重启没有留下日志头。
 
-**[D39 #7499](evidence/d39.json) 在 43.299 秒首次采到 Finder 和 Dock。** 磁吸盖和两个 USB-C 口共用 CB6。三个已查候选均处于启用状态。单页页表核验通过，未接管硬件。下一步见[隔离检查与验收](board/gaokun3/STAGE1.md)。
+**[D39 #7607](evidence/d39.json) 在 42.404 秒首次采到 Finder 和 Dock。** 13 次采样均检测到磁吸盖端口连接。共享 CB6 的第二级转换仍然开启，筛选未找到符合当前条件的独立上下文。主控保持停机，键盘与触控板尚不可用。详见[实机结果与后续条件](board/gaokun3/STAGE1.md)。
 
 D39 使用同一个内核和单项菜单，按需启用原生触摸、背光、电池与合盖、实体键、磁吸盖。详见[阶段 1 开关、短测判据与回退](board/gaokun3/STAGE1.md)。默认保留 D36.3 的七核、Turnip、横屏、I²C 指针和持久日志，新增动态共享 VA 预算，外设开关默认关闭。
 
@@ -24,7 +24,7 @@ D39 使用同一个内核和单项菜单，按需启用原生触摸、背光、�
 
 | 入口 | 作用 |
 | --- | --- |
-| `make native` | 构建原生内核并打包，核验 304 个导入地址、427 个 xHCI 和 334 个 HID 虚函数槽、固件、卷校验表及 ADT，不访问平板 |
+| `make native` | 构建原生内核并打包，核验 303 个导入地址、427 个 xHCI 和 334 个 HID 虚函数槽、固件、卷校验表及 ADT，不访问平板 |
 | `make local-digitizer local-spi local-display-irq local-triple local-rotate` | 分别编译候选和旋转对象，保留默认部署指针 |
 | `make local-usb-survey local-usb-ordered` | 本地分别构建 D36 和 D36.1 |
 | `make local-usb-budget` | 在 D36.1 基础上构建 D36.2，单独限制 A690 启动预留量，保留默认部署指针 |

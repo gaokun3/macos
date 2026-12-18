@@ -4,6 +4,7 @@
 // system vtables, USB-C roles or the firmware APPS SMMU route.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
+#include <IOKit/IODMACommand.h>
 #include <machine/machine_routines.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -51,6 +52,7 @@ int phase,reason;
 // Only the MP worker configures these, before publishing the host.
 unsigned coverMode,wcRequested,lowRequested,faultRequested;
 unsigned allocations,wcVerified,lowVerified,failed,wrongCache,rxBuffer;
+unsigned callerNC,callerRejected;
 // Only count register *writes* in the Apple accessors. These are not
 // readbacks or proof that the hardware consumed a descriptor.
 unsigned runWrites,cmdBells,slotBells,ringWrites,highRings,portResets;
@@ -437,8 +439,9 @@ public:
         const unsigned r=get(route);
         snprintf(rows[0],96,"COVER stage=%d rc=0 irq=%u reg=%u en=%u hits=%u startPort=%x",step,
                  get(arrivals),r&7u,(r>>8)&7u,get(dispatched),get(startPort));
-        snprintf(rows[1],96,"COVER sec=%u spurious=%u fallback=%u unhandled=%u",
-                 get(secondary),get(spurious),get(fallback),get(unhandled));
+        snprintf(rows[1],96,"COVER sec=%u spurious=%u fallback=%u unhandled=%u nc=%u reject=%u",
+                 get(secondary),get(spurious),get(fallback),get(unhandled),
+                 counter(callerNC),counter(callerRejected));
     }
     void panicStats(char *s,size_t size) const {
         const unsigned r=get(route);
@@ -503,6 +506,25 @@ extern "C" IOBufferMemoryDescriptor *gaokun_cover_rx_buffer(void) {
     return buf;
 }
 
+// PipaUsbHost.cpp uses kNonCoherent for client-supplied WB buffers.
+// Keep Apple's freshly-created AppleUSBHostControllerDMACommand subclass
+// and callback. Use XNU's declared base members, not a cast to a sibling
+// subclass or a fixed offset. A mapped or prepared command is not ours to
+// change. This does not provide any device address translation.
+namespace {
+struct CoverTransfer : IODMACommand {
+    static bool configure(IODMACommand &command) {
+        auto &flags=command.*&CoverTransfer::fMappingOptions;
+        if((command.*&CoverTransfer::fActive) || (command.*&CoverTransfer::fMapper) ||
+           (command.*&CoverTransfer::fMemory))return false;
+        if(flags==kNonCoherent)return true;
+        if(flags!=kMapped)return false;
+        flags=kNonCoherent;
+        return true;
+    }
+};
+}
+
 class GaokunCoverHost final : public AppleUSBXHCI {
     OSDeclareDefaultStructors(GaokunCoverHost)
 public:
@@ -553,6 +575,18 @@ public:
         if(wcRequested)inc(wcVerified);
         if(lowRequested)inc(lowVerified);
         return buf;
+    }
+    // Slot 336. Internal command/event rings never use this allocator.
+    IODMACommand *XHCI_GET_DMA_COMMAND(UInt32 options,UInt32 alignment) override {
+        auto *command=AppleUSBXHCI::XHCI_GET_DMA_COMMAND(options,alignment);
+        if(!command)return nullptr;
+        if(mpMapper || !CoverTransfer::configure(*command)) {
+            inc(callerRejected);
+            command->release(); // 26C5035r returnDMACommand is a release
+            return nullptr;
+        }
+        inc(callerNC);
+        return command;
     }
     uint32_t XHCI_DESIRED_POWER() override {return 3;}
     // 26C5035r slots 418/420. Keep Apple's ml_io_* calls (including
@@ -643,7 +677,10 @@ bool publish() {
         stage(-1,-208);
         return false;
     }
-    if((gkusb::poolAuditRequested() && !gkusb::domainAuditRequested()) ||
+    // #7607: an omitted guard must never let the full host use physical
+    // ring pointers on the shared CB6 -> CB126 translation path.
+    if((host && (!check || !gkusb::nestedCheckRequested())) ||
+       (gkusb::poolAuditRequested() && !gkusb::domainAuditRequested()) ||
        (gkusb::domainAuditRequested() && (host || !gkusb::nestedCheckRequested())) ||
        (gkusb::nestedCheckRequested() && !gkusb::contextCheckRequested()) ||
        (gkusb::contextCheckRequested() && !check) ||
@@ -701,7 +738,10 @@ bool publish() {
             return false;
         }
         gaokun_usb_log("cover ring policy=%x->%x low=%u",originalPolicy,selectedPolicy,lowRequested);
-        if(!budget(hc,false) || !hc->attach(nub)) {
+        if(!budget(hc,false) ||
+           !hc->setProperty("UsbHostControllerUSB2LPMPolicy",false) ||
+           !hc->setProperty("UsbHostControllerUSB3LPMPolicy",false) ||
+           !hc->attach(nub)) {
             hc->release();return false;
         }
     }
