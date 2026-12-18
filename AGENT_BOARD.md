@@ -4,21 +4,21 @@ Multi-agent shared status board for **Gaokun3 native macOS 27.3 (`26C5035r`)**.
 Keep this file **short (<150 lines), factual, and current**. Never write passwords, secrets, or raw logs here.
 
 ## 1. Live Snapshot
-- **Branch / HEAD** main @ fbf126b (local)
-- **Installed on p5** D39 21f69417… sole kernel-d31.macho. gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-audit=1. Approved preflight/update/verify 9/9, both FAT chains intact, journal identical. Unmounted, no reboot.
+- **Branch / code checkpoint** dev @ 39ecb5f (driver and deployed evidence)
+- **Installed on p5** D39 119d0d2f… sole kernel-d32.macho. gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-audit=1. Approved preflight/update/verify 9/9. Journal and both FAT chains intact. Unmounted, no reboot.
 - **Rollback** D37 #5331 via make restore-d37. D36.3 via make restore-d363.
-- **Last recorded boot** D39 #7290 on 83fbf0ef, SHA-256 `1b5d4465c2956542e70423d8edf3695892354c85d91f6cea03ac2746c0f8be3b`. 103 records to 73.554 s, no panic or losses. Finder and Dock first seen at 41.679 s.
-- **Pending** Cold test of 21f69417. Isolation only, no keyboard or touchpad expected. No live domain claim, No-Op or host activation. Prior hardware evidence remains #7290.
+- **Last recorded boot** D39 #7393 on 21f69417, SHA-256 `4b6d08f85eaaef40e9be990e204594438387096e2293429e351e06dbe546a77c`. 106 records to 75.751 s. No panic or losses. Finder and Dock first seen at 52.391 s.
+- **Pending** Cold test 119d0d2f, unchanged isolation flags. No input expected. Candidate status not yet hardware-verified. No activation or ownership claim.
 
 ## 2. Subsystem Status Matrix
 | Subsystem | State | Evidence / Notes |
 | --- | --- | --- |
 | SMP (7 cores) + PSCI | HW-verified | Six APs and restart notification sequence at #4804. |
 | NVMe + Verified Root + p9 Data | ✅ HW-verified | Stable since D31.1 |
-| A690 Desktop | #7290 verified | 728 user submits, zero submit errors, 514 copies and no sampled GPU faults. |
+| A690 Desktop | #7393 verified | 638 user submits, zero submit errors, 411 copies, no sampled GPU fault. |
 | Display / Scanout | #6822 background flashes black, foreground stays visible | blank=0, badFmt=0, rejected=0, wallpaper family denies=2. Causality unknown. Owner prioritizes cover. |
 | Touch (HX83121A) | #5331 two contacts observed | 7523 HID reports, 107 multi-touch, 398/398 down/up. Gesture fluidity pending. GENI SPI/GPI later. |
-| Keyboard Cover | p12 translated DMA confirmed, XNU pending | 12d1:10b8 MP port 3, group 9 solo in Linux, interface 2 endpoint 0x81. 21f69417 tests unreferenced bank census and an inactive one-page graph. |
+| Keyboard Cover | #7393 inactive graph verified, references -244 | Slot 8 exact, CB6 shared. 119d0d2f checks peers and up to three candidates read-only. No DMA. |
 | Backlight / EC Battery / Buttons | EC + buttons hardware-verified #5331 | Lid detection only. BL off until cover passes, then test BL.stage=4, req/ok increasing, failed=0. |
 | Wi-Fi (`QCNFA765` / `ath11k`) | 📋 Planned (Stage 2) | Combine `UniXNU/Ath12kWifi` + `GaokunAth11k.c` + `UniXNU-sheng/WifiNet.cpp` |
 | Audio / BT / USB-C / Iris | 📋 Planned (Stage 3–4) | `GaokunAdsp/Audio` + `NativeIOA2Audio`; `GaokunBluetooth` + `QcaBluetooth`; `QcomDwc3`; `QcomIris` |
@@ -50,6 +50,8 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 
 - **p12 after #7290**: Approved read-only check found EL2, strict translated DMA, SID 0x800, MP solo in group 9. Command and event ring IOVAs are 36-bit. Linux IORT RMR count 0 does not indicate a free CB. See evidence/d39.json mp_linux. No /dev/mem access.
 
+- **#7393**: Exact match for SID 0x800. Three direct CB6 references and seven CB126 links. 98 unreferenced higher banks, highest index 123. Old -244 returned before reading MPBANK. Do not infer CB123 state or peer identities. 1536 inactive descriptor reads, four leaves, zero controller submissions.
+
 ## 3b. External USB/xHCI References (online leads, not verified on this board)
 - **Same OS (`26C5035r`) non-coherent DWC3 + `AppleUSBXHCI` + HID**: [DevEslam1/UniXNU-pipa-macos27](https://github.com/DevEslam1/UniXNU-pipa-macos27) (`package/PipaUsbHost.cpp`, `scripts/patch-xhci-single-ir.py`, 2026-12-16; host/build-verified only, not HW-proven on macOS 27). Key macOS 27.3 items currently missing in our `GaokunCover`:
   1. Caller transfer buffers need `"dma-noncoherent"=true` on nub+host + `getDMACommand()` (slot 336) `forceNonCoherent()` (`PipaUsbHost.cpp:822,836-842,935`); `[+0x5ac]/[+0x5b0]` WC only covers internal rings.
@@ -67,16 +69,16 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 
 ## 4. Active Work & Locks
 *(Claim a task + file scope before editing; clear it when done.)*
-- Codex — #7393 MP results and Stage 1B driver work, tools, evidence and docs. No further p5 changes without permission.
 
 ## 5. Next Priority Queue
-1. **Stage 1B**: After the owner returns to Ubuntu, make logs HOST=192.168.6.188. Require boot >7290. Check MPDOMAIN, MPSTREAM, MPREF, MPBANK, MPPT, MPPLAN and isolated=1. -237 remains expected, no MPTEST. Do not infer ownership or DMA from an inactive graph.
-2. **Stage 1B**: Confirm a sanctioned DMA mapping or exclusive domain lease before activation. No broad mapping, SMMU writes, timeout changes, private walks or new deployment without approval. Backlight after keyboard/pad.
+1. **Stage 1B**: When back in p12, make logs HOST=192.168.6.188. Require boot >7393. Read MPPEER, MPREF, MPLOOK, MPSKIP, MPBANK, MPPLAN. Distinguish exact selector, shared source and unclaimed candidate. No writes or active domain on this image.
+2. **Stage 1B**: Confirm platform mapping authority and exclusive lease before any activation. Never change shared CB6 or CB126. No SMMU writes or further p5 deployments without explicit authorization. Backlight after input passes.
 3. **Stage 2**: Port QCNFA765 Wi-Fi (`ath11k` + `UniXNU/Ath12kWifi` + `WifiNet`).
 4. **Stage 3**: Measure GX, implement DCVS/thermal retire, address lock contention and imported BO maintenance with surface ownership and multi-client isolation. Then GaokunRotate / DPU 8.0 VBlank flips.
 5. **Stage 4**: Audio (`NativeIOA2Audio`), Bluetooth (`QcaBluetooth`), USB-C (`c0`/`c1`), sleep/lid, `QcomIris`.
 
 ## 6. Recent Handoff Log (Keep Last 8 Entries)
+- **2026-12-18 (Codex)**: Archived #7393 and deployed approved 119d0d2f isolation check. Four gates, 9 replays, p5 9/9 and #5331 recovery verified. Driver snapshot 39ecb5f on dev. No reboot.
 - **2026-12-18 (Codex)**: fbf126b verified p12 MP DMA and deployed approved 21f69417 isolation audit. Four gates, 8 replays, #5331 rollback and 9/9 files verified. No reboot.
 - **2026-12-18 (Codex)**: b27fe0e archived #7290, distinguished S2 enabled vs fault in journal.py, checked 8 boot replays and p5 9/9. No reflash or reboot.
 - **2026-12-18 (Codex)**: 7e55ab2 audited §3b, archived #7194 and built S2 guard. f980f89 recorded approved 83fbf0ef mode 1 deployment to 6.188, verified 9/9 and recovery. No reboot.
@@ -84,4 +86,3 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 - **2026-12-18 (Review)**: Added §3b online USB/xHCI references (QcomDwc3 coherence, tb710fu 3-interrupter single-SPI, OnePlus #378, TRB target-0, diagnostics). Read-only; no code/p5 changes.
 - **2026-12-18 (Codex)**: e95e7e8 archived #7094, deployed approved bf9b5055 guarded CB6 test after all four gates. p5 9/9 and local rollback checked. No reboot.
 - **2026-12-18 (Codex)**: dd7c67d archived #7010, ff3536f recorded owner-approved guarded MP 36af41bd deployment. All gates passed, verified 9/9 and #5331 recovery. No reboot.
-- **2026-12-18 (Codex)**: f7d163a archived #6929, deployed approved MP ring policy 317b234e after all gates, verified p5 and local #5331 rollback for both slots. No reboot.
