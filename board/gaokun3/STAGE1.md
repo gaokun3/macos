@@ -18,6 +18,19 @@ D39 `6bf34178` 是 p5 唯一启动项。#7607 后只读回查 9/9，日志与双
 
 下一步要在平台交接时取得可验证的 MP 独占域或有效设备地址，确认映射范围、权限和撤销顺序。首个运行验证只允许一页归 XNU 所有的 WC 缓冲，限制命令页只读，其余三页可回写，完成一次 No-Op 后停机并核对故障。确认映射来源前不进行新一轮主控试启动。
 
+### 设备地址交接 · `2b329b43` 仅本地核验
+
+核对了与 p5 回读摘要一致的 ADT 和 EFI 文件。19 个 ADT 节点中没有 USB 或 SMMU 节点，也没有 `iommu-parent`。内部 MP 的 IOService 由 `GaokunCover.cpp` 动态创建，未设置此属性。XNU 12377 的 `iokit/Kernel/IOMapper.cpp` 中，`copyMapperForDeviceWithIndex` 在属性缺失时直接返回空值。现有 nub 不能通过这个接口获取设备专用映射。固件的 ConIn 也没有提供运行期 DMA 映射。
+
+安装版 DarwinBoot 在 RVA `0x1509c` 读取 CurrentEL，EL1 分支直接进入内核，EL2 分支先设置 CPU 的 EL2 寄存器再返回 EL1。静态检查只能证明存在两条路径。CPU 的 VTTBR_EL2 与 USB 的 CB126 属于不同地址转换单元，不能由前者推断后者已关闭。
+
+- [GaokunMpCheck.cpp](native/GaokunMpCheck.cpp) 分开保存 CPU 物理地址和设备地址。对照[本板 Linux 的暂存区](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci-mem.c#L1646-L1685)及[事件段表](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci-mem.c#L1796-L1820)，DCBAA、暂存区数组、Link TRB、事件段表和完成指针比较均使用设备地址。
+- 在独立且未启用的页表里使用与 PA 不同的 IOVA。只在私有表中选择首个非零、16 KiB 对齐的页。不能把该 IOVA 用在 CB126 上。`MPPT distinct=1` 仅表示检查了地址不同的布局，仍要求 `active=0` 并核对整张表。
+- 命令完成后按[本板 Linux 的事件队列更新逻辑](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci-ring.c#L3098-L3126)推进 ERDP。停机复位后核对命令、指针和空白区，允许事件段及两块暂存区变化。发生总线故障、路由变化、内存异常或无法确认停机时保留页，禁止交给 Apple 主控。
+- [日志解析器](../../tools/journal.py) 分别记录 `inactive_distinct_iova_verified`、`command_completed`、`probe_retired` 和 `gate_passed`。旧记录没有 `MPSTOP intact=1` 时不能当成本轮停机回收通过。回放 15 份实机记录及 452 个非空 USB 事件前缀，未误报通过。
+
+未读取固件页表或写入 APPS SMMU。原有 `-237` 保护仍有效。无需部署本地候选来重复 #7607。
+
 ### 仅本地核验的 `fe3821a1`
 
 - 避免裸 `gaokun-cover=1` 跳过路由检查。安装器在更新时检查 WC、故障采样、路由、CB 和第二级开关，保留历史菜单回读。驱动也拒绝缺失检查的配置。默认或掩码匹配不能触发试命令。现有 -237 拦截不变。

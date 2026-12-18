@@ -226,41 +226,86 @@ struct Route {
 constexpr unsigned page=16384,cmdRing=0,events=4096,dcbaaOff=5120;
 constexpr unsigned arrayOff=6144,tableOff=6400,pad0=8192,pad1=12288;
 constexpr unsigned eventCount=64,link=4096-16;
+constexpr uint32_t noop=(23u<<10)|1;
 static_assert(events+16*eventCount<=dcbaaOff && dcbaaOff+65*8<=arrayOff &&
               arrayOff+16<=tableOff && tableOff+16<=pad0 && pad1+4096==page);
+static_assert(((cmdRing|events|tableOff|dcbaaOff|arrayOff)&63)==0);
+constexpr bool validPage(uint64_t address) {
+    return address && !(address&(page-1)) && address<=(1ull<<36)-page;
+}
 struct ProbePage {
     IOBufferMemoryDescriptor *mem=nullptr;
     volatile uint32_t *p=nullptr;
-    uint64_t bus=0;
+    uint64_t physical=0;
     bool pinned=false;
+    ProbePage()=default;
+    ProbePage(const ProbePage&)=delete;
+    ProbePage &operator=(const ProbePage&)=delete;
     ~ProbePage(){if(mem && !pinned)mem->release();}
     void put(unsigned off,uint64_t value) {
         p[off/4]=uint32_t(value);
         p[off/4+1]=uint32_t(value>>32);
     }
-    bool allocate(bool ring=true) {
-        if(PAGE_SIZE!=page)return false;
+    uint64_t get(unsigned off)const {
+        const auto lo=p[off/4];
+        return lo|(uint64_t(p[off/4+1])<<32);
+    }
+    bool owned()const {
+        if(!mem || !p || !validPage(physical) || physical<vm_first_phys ||
+           (uintptr_t(p)&(page-1)) || mem->getLength()!=page || mem->getBytesNoCopy()!=p)return false;
+        IOByteCount length=0;
+        return mem->getPhysicalSegment(0,&length,kIOMemoryMapperNone)==physical && length==page &&
+            (pmap_cache_attributes(ppnum_t(atop(physical)))&VM_WIMG_MASK)==VM_WIMG_WCOMB;
+    }
+    bool allocate() {
+        if(mem || PAGE_SIZE!=page)return false;
         const IOOptionBits options=IOOptionBits(kIODirectionInOut)|kIOMemoryMapperNone|
             kIOMemoryHostPhysicallyContiguous|kIOMapWriteCombineCache;
         // Wired non-pageable IOBMDs are auto-prepared. No map of reserved RAM.
         mem=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,options,page,0xfffffc000ULL);
         if(!mem || mem->getLength()!=page)return false;
         IOByteCount length=0;
-        bus=mem->getPhysicalSegment(0,&length,kIOMemoryMapperNone);
+        physical=mem->getPhysicalSegment(0,&length,kIOMemoryMapperNone);
         p=static_cast<volatile uint32_t *>(mem->getBytesNoCopy());
-        if(!p || length<page || bus<vm_first_phys || bus>((1ull<<36)-page) ||
-           ((bus|uintptr_t(p))&(page-1)) ||
-           (pmap_cache_attributes(ppnum_t(atop(bus)))&VM_WIMG_MASK)!=VM_WIMG_WCOMB)return false;
+        if(length!=page || !owned())return false;
         for(unsigned i=0;i<page/4;++i)p[i]=0;
-        if(!ring)return true;
-        put(dcbaaOff,bus+arrayOff);
-        put(arrayOff,bus+pad0);
-        put(arrayOff+8,bus+pad1);
-        put(tableOff,bus+events);
+        return true;
+    }
+    // All embedded pointers, including the Link TRB, are device addresses.
+    // As in Linux xhci-mem.c, none are derived from the descriptor's PA.
+    bool rings(uint64_t iova) {
+        if(pinned || !owned() || !validPage(iova))return false;
+        put(dcbaaOff,iova+arrayOff);
+        put(arrayOff,iova+pad0);
+        put(arrayOff+8,iova+pad1);
+        put(tableOff,iova+events);
         p[tableOff/4+2]=eventCount;
-        put(link,bus+cmdRing);
+        put(link,iova+cmdRing);
         p[link/4+3]=(6u<<10)|3; // Link, Toggle Cycle and Cycle
         __asm__ volatile("dsb sy":::"memory");
+        return layout(iova);
+    }
+    bool immutable(uint64_t iova)const {
+        return validPage(iova) && get(dcbaaOff)==iova+arrayOff &&
+            get(arrayOff)==iova+pad0 && get(arrayOff+8)==iova+pad1 &&
+            get(tableOff)==iova+events && get(tableOff+8)==eventCount &&
+            get(link)==iova+cmdRing && get(link+8)==(uint64_t((6u<<10)|3)<<32);
+    }
+    // No device slot can be enabled during a No-Op. Only the event
+    // segment and two scratchpads are allowed to change.
+    bool intact(uint64_t iova,bool submitted)const {
+        if(!owned() || !immutable(iova) || get(cmdRing) ||
+           get(cmdRing+8)!=(submitted?uint64_t(noop)<<32:0))return false;
+        for(unsigned off=16;off<link;off+=8)if(get(off))return false;
+        for(unsigned off=dcbaaOff+8;off<pad0;off+=8) {
+            if(off==arrayOff || off==arrayOff+8 || off==tableOff || off==tableOff+8)continue;
+            if(get(off))return false;
+        }
+        return true;
+    }
+    bool layout(uint64_t iova)const {
+        if(!intact(iova,false))return false;
+        for(unsigned off=events;off<dcbaaOff;off+=8)if(get(off))return false;
         return true;
     }
 };
@@ -474,36 +519,40 @@ static_assert(!DomainView::poolClass(16,0,1,0) && !DomainView::poolClass(16,1,0,
 // firmware route. The SMMU, xHCI and IRQ state are not programmed here.
 int auditPage() {
     ProbePage arena,backing;
-    if(!arena.allocate() || !backing.allocate(false) ||
-       arena.bus==backing.bus || arena.p==backing.p)return -247;
+    // This private, inactive IOVA space starts at the first aligned
+    // nonzero CPU page. Never use this address on a firmware domain.
+    constexpr uint64_t iova=page;
+    if(!arena.allocate() || !backing.allocate() || arena.physical==backing.physical ||
+       arena.p==backing.p || arena.physical==iova || !arena.rings(iova))return -247;
     constexpr unsigned granule=4096,capacity=page/granule;
     static_assert(capacity==4 && cmdRing==0 && events==granule);
     // Restrict the device address range to one 16K allocation. Command
     // TRBs are read-only. The event page and scratchpads permit writeback.
     // All four leaves are non-executable and Normal-NC.
     const ArmSmmu4KRange ranges[]={
-        {arena.bus,arena.bus,granule,ArmSmmu4KRead,0,3},
-        {arena.bus+granule,arena.bus+granule,page-granule,ArmSmmu4KRead|ArmSmmu4KWrite,0,3}
+        {iova,arena.physical,granule,ArmSmmu4KRead,0,3},
+        {iova+granule,arena.physical+granule,page-granule,ArmSmmu4KRead|ArmSmmu4KWrite,0,3}
     };
     auto *words=static_cast<uint64_t *>(backing.mem->getBytesNoCopy());
-    const ArmSmmu4KConfig config={36,36,backing.bus,capacity};
+    const ArmSmmu4KConfig config={36,36,backing.physical,capacity};
     ArmSmmu4KResult built{};
     const auto build=ArmSmmu4KBuild(&config,ranges,2,words,capacity,&built);
     __asm__ volatile("dsb sy":::"memory");
     if(build || built.table_pages!=3 || built.leaf_pages!=capacity ||
-       built.start_level!=1 || built.root_physical!=backing.bus)return -248;
+       built.start_level!=1 || built.root_physical!=backing.physical)return -248;
     ArmSmmu4KTableMemory tables{};
     tables.count=1;
-    tables.pools[0]={words,backing.bus,capacity};
+    tables.pools[0]={words,backing.physical,capacity};
     ArmSmmu4KTableIo io{};
     if(ArmSmmu4KBindTableMemory(&tables,&io))return -249;
     uint8_t seen[capacity]={};
     const ArmSmmu4KAuditRegion expected={ranges,2,capacity,capacity*512,seen,sizeof seen};
     ArmSmmu4KTableAuditResult result{};
-    const auto audit=ArmSmmu4KAuditTables(&io,&config,&built,&expected,backing.bus,&result);
-    gaokun_usb_log("MPPT rc=%u complete=%u tables=%u leaves=%u reads=%u high=%u active=0",
+    const auto audit=ArmSmmu4KAuditTables(&io,&config,&built,&expected,backing.physical,&result);
+    if(!arena.owned() || !backing.owned() || !arena.layout(iova))return -250;
+    gaokun_usb_log("MPPT rc=%u complete=%u tables=%u leaves=%u reads=%u high=%u active=0 distinct=1",
         unsigned(audit),result.complete,unsigned(result.table_pages),unsigned(result.leaf_pages),
-        unsigned(result.descriptor_reads),unsigned(arena.bus>>32!=0));
+        unsigned(result.descriptor_reads),unsigned(arena.physical>>32!=0));
     if(audit || !result.complete || result.table_pages!=3 || result.leaf_pages!=capacity ||
        result.descriptor_reads!=3*512)return -250;
     // Verify the unused part of the table allocation is still empty.
@@ -552,8 +601,8 @@ struct Trial {
         }
         return true;
     }
-    int run() {
-        const uint64_t base=arena.bus;
+    int run(uint64_t base) {
+        if(!arena.layout(base) || !idle())return -255;
         arena.pinned=true;
         write(config,1);
         pair(dcbaa,base+dcbaaOff);
@@ -566,7 +615,7 @@ struct Trial {
             (core.read(config)&255)!=1 || (core.read(iman)&2))return -222;
         write(cmd,1);
         if(!wait(sts,1|fatal,0))return -223;
-        arena.p[cmdRing/4+3]=(23u<<10)|1; // No Op Command, cycle 1
+        arena.p[cmdRing/4+3]=noop;
         __asm__ volatile("dsb sy":::"memory");
         sent=true;
         const auto until=usec()+25000;
@@ -581,6 +630,9 @@ struct Trial {
             type=(ctrl>>10)&63;
             code=e[2]>>24;
             ++consumed;
+            // Linux xhci_update_erst_dequeue: advance the event pointer
+            // in device space, acknowledging EHB only after consuming it.
+            pair(erdp,(base+events+16*(consumed%eventCount))|8ull);
             if(type==34)continue; // port status change, never a completion
             matched=type==33 && code==1 && ptr==base+cmdRing;
             return matched?0:-225;
@@ -592,7 +644,6 @@ struct Trial {
         if(!wait(sts,1,1))return false;
         write(cmd,2);
         if(!wait(cmd,2,0) || !wait(sts,1|fatal,1) || !idle())return false;
-        arena.pinned=false;
         return true;
     }
 };
@@ -630,31 +681,40 @@ int qualifyMP(bool runCommand,Window &context,Window &stage2) {
     if(width<36 || width>64 || (initial&busErrors) ||
        test.core.read(8)!=0x140000f1 || test.core.read(0x28)!=1)return -219;
     if(!test.arena.allocate())return -220;
-    gaokun_usb_log("MPPROBE page=1 wc=1 high=%u",unsigned(test.arena.bus>>32!=0));
+    // Only the already qualified direct path permits physical addressing.
+    const uint64_t deviceBase=test.arena.physical;
+    if(!test.arena.rings(deviceBase))return -255;
+    gaokun_usb_log("MPPROBE page=1 wc=1 high=%u",unsigned(deviceBase>>32!=0));
     gaokun_usb_checkpoint();
     if(!clocks.clocked(mp,mask) || !test.idle() || !route.stable() ||
        (test.core.read((mp.hcc>>16)*4)&0x010100ff)!=0x01000001)return -221;
     const auto start=usec();
     const unsigned first=test.core.read(mfindex)&0x3fff;
-    int rc=test.run();
+    int rc=test.run(deviceBase);
     const unsigned status=test.core.read(sts),gs=test.core.read(gsts);
     const unsigned ticks=((test.core.read(mfindex)&0x3fff)-first)&0x3fff;
     const unsigned ring=test.core.read(crcr)&15;
     const auto elapsed=usec()-start;
-    const bool stopped=test.stop();
+    const bool stopped=test.arena.pinned && test.stop();
     const unsigned fsr=route.global.read(0x48);
-    const bool stableAfter=route.stable();
-    if(!stopped)rc=-227; // Keep the page wired on an uncertain halt.
-    else if((status&(fatal|1)) || (gs&busErrors) || fsr || !stableAfter) {
-        if(!rc)rc=-228;
-    }
+    const bool stableAtStop=route.stable();
+    const bool intact=stopped && test.arena.intact(deviceBase,test.sent);
+    // Hold the page through both the memory check and the final route
+    // observation. A change here must also be visible in MPSTOP.pinned.
+    const bool stableAfter=stableAtStop && route.stable();
+    const bool clean=stopped && intact && stableAfter && !fsr &&
+        !(gs&busErrors) && !(status&fatal);
+    if(clean)test.arena.pinned=false;
+    if(!stopped && test.arena.pinned)rc=-227; // Keep the page wired on an uncertain halt.
+    else if(stopped && !intact)rc=-256;
+    else if(!rc && stableAtStop && !stableAfter)rc=-233;
+    else if(!rc && (!clean || (status&1)))rc=-228;
     gaokun_usb_log("MPTEST db=%u events=%u type=%u code=%u match=%u us=%llu mf=%u",
         unsigned(test.sent),test.consumed,test.type,test.code,unsigned(test.matched),
         (unsigned long long)elapsed,ticks);
-    gaokun_usb_log("MPSTOP stopped=%u pinned=%u sts=%x crcr=%x gsts=%x gfsr=%x",
-        unsigned(stopped),unsigned(test.arena.pinned),status,ring,gs,fsr);
+    gaokun_usb_log("MPSTOP stopped=%u pinned=%u sts=%x crcr=%x gsts=%x gfsr=%x intact=%u",
+        unsigned(stopped),unsigned(test.arena.pinned),status,ring,gs,fsr,unsigned(intact));
     route.reportContext(stableAfter);
-    if(!rc && !route.stable())return -233;
     return rc;
 }
 }

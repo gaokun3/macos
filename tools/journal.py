@@ -664,6 +664,12 @@ def mp_qualification(events):
                 "MPPT.active": 0,
             }.items()
         )
+        if "MPPT.distinct" in fields:
+            # The IOVA used for the private graph must never be treated
+            # as a working address on the inherited firmware domain.
+            fields["inactive_distinct_iova_verified"] = (
+                fields["inactive_tables_verified"] and fields["MPPT.distinct"] == 1
+            )
         # #7393 had just one exact MP slot but three streams used the same
         # old CB. No MPBANK was recorded. Distinguish those three facts.
         exact = (
@@ -881,19 +887,34 @@ def mp_qualification(events):
                     and not (fields.get("MPS2POST.fsr", -1) & 0xC00001FE)
                 )
     if "MPTEST.match" in fields:
-        fields["command_completed"] = all(
-            fields.get("MPTEST." + k) == v
-            for k, v in (("db", 1), ("type", 33), ("code", 1), ("match", 1))
+        fields["command_completed"] = (
+            all(
+                fields.get("MPTEST." + k) == v
+                for k, v in (("db", 1), ("type", 33), ("code", 1), ("match", 1))
+            )
+            and 1 <= fields.get("MPTEST.events", 0) <= 64
+        )
+    if "MPSTOP.intact" in fields:
+        fields["probe_retired"] = (
+            fields.get("MPSTOP.intact") == 1
+            and fields.get("MPSTOP.stopped") == 1
+            and fields.get("MPSTOP.pinned") == 0
+            and fields.get("MPSTOP.gfsr") == 0
+            and not (fields.get("MPSTOP.sts", -1) & 0x1C05)
+            and not (fields.get("MPSTOP.gsts", -1) & 0x30)
         )
     fields["gate_passed"] = (
         not fields.get("audit_only")
+        and fields.get("MPAUDIT.active") == 1
+        and fields.get("MPPATH.sid") == 0x800
+        and fields.get("MPPATH.hits") == 1
+        and fields.get("MPPATH.slot") == 8
+        and fields.get("MPPATH.ext") == 0
         and fields.get("MPGATE.host") == 1
         and fields.get("MPGATE.rc") == 0
         and (fields.get("route") == "bypass" or context_ok)
         and fields.get("command_completed") is True
-        and fields.get("MPSTOP.stopped") == 1
-        and fields.get("MPSTOP.pinned") == 0
-        and fields.get("MPSTOP.gfsr") == 0
+        and fields.get("probe_retired") is True
     )
     # -237 is shared by an enabled second-stage MMU and context faults.
     # Report these independently. An enabled MMU does not tell us where

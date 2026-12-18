@@ -3201,5 +3201,49 @@
         7607
       ]
     }
+  },
+  "mp_address_handoff": {
+    "kernel": "2b329b430a48a06b163e974e01b22ac4e6582844dc9ce559444e722ae9762748",
+    "deployed": false,
+    "boot_tested": false,
+    "previous_boot": 7607,
+    "qualification": "Local build only. Split physical and device addresses for the private one-page graph and xHCI. The installed nested route still stops before DMA. No firmware table access or SMMU writes.",
+    "static_inputs": {
+      "installed_adt_sha256": "457d627f4baa07d65a429beb73fc7ae0374a1b777dab1d3bfc9436ddb2d7b032",
+      "adt_nodes": 19,
+      "usb_or_smmu_nodes": 0,
+      "iommu_parent_properties": 0,
+      "darwinboot_el_dispatch_rva": "0x1509c",
+      "dispatched_el_observed": false
+    },
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "single_entry_packages": 9,
+      "native_imports": 303,
+      "host_bindings": 176,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "rollback_boot": 5331,
+      "rollback_verified_both_slots": true,
+      "physical_replays": [
+        6313,
+        6393,
+        6474,
+        6555,
+        6646,
+        6738,
+        6822,
+        6929,
+        7010,
+        7094,
+        7194,
+        7290,
+        7393,
+        7499,
+        7607
+      ],
+      "usb_event_prefixes": 452
+    }
   }
 }
