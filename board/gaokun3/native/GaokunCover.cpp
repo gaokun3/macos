@@ -13,6 +13,7 @@
 #include <libkern/c++/OSSymbol.h>
 #include <mach/kmod.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <pexpert/pexpert.h>
 #include "OriginalUsbXhciABI.h"
 #include "GaokunUsb.h"
@@ -30,18 +31,13 @@ void gaokun_usb_checkpoint(void);
 namespace {
 constexpr unsigned irq=165;
 constexpr unsigned mpBase=0xa400000;
-// The only registered source may be the shared primary. A real SPI
-// then justifies a call even if IMAN.IP cleared before the read.
-constexpr unsigned irqTargets(unsigned registered,unsigned enabled,unsigned pending,bool poll) {
-    const unsigned observed=pending&(poll?6u:7u);
-    if(registered==1u && (!poll || observed))return enabled&1u;
-    return registered&enabled&observed;
-}
-static_assert(irqTargets(1,1,0,false)==1 && irqTargets(1,1,0,true)==0);
-static_assert(irqTargets(1,1,2,true)==1 && irqTargets(1,1,1,true)==0);
-static_assert(irqTargets(1,0,0,false)==0 && irqTargets(7,7,0,false)==0);
-static_assert(irqTargets(7,5,7,false)==5 && irqTargets(7,7,7,true)==6);
-static_assert(irqTargets(2,2,0,false)==0 && irqTargets(2,2,2,false)==2);
+// MP routes IM0 alone to SPI 165. The Apple action owns IP acknowledge.
+// A secondary is never an alias for the primary, even with one registration.
+constexpr unsigned secondaryMask(unsigned reg,unsigned en) { return reg & en & 6u; }
+constexpr bool pending(uint32_t iman) { return iman!=UINT32_MAX && (iman&3u)==3u; }
+static_assert(secondaryMask(1,7)==0 && secondaryMask(7,1)==0);
+static_assert(secondaryMask(7,7)==6 && secondaryMask(6,3)==2 && secondaryMask(5,7)==4);
+static_assert(pending(3) && !pending(1) && !pending(2) && !pending(UINT32_MAX));
 int phase,reason;
 void stage(int p,int rc=0) {
     __atomic_store_n(&reason,rc,__ATOMIC_RELEASE);
@@ -79,98 +75,119 @@ class GaokunCoverNub final:public IOService {
         OSObject *target;
         void *ref;
         unsigned inside;
-        bool enabled;
     };
     Slot slots[vectors]{};
     IOSimpleLock *lock=nullptr;
     gkusb::Controller view;
-    unsigned enabled=0,registered=0,unhandled=0,dispatched=0,secondary=0;
-    unsigned spurious=0,fallback=0;
-    uint8_t running=0,dispatching=0;
+    // Only the slot table and these two masks require the lock. Publish
+    // one coherent value for the watcher and lockless journal snapshots.
+    unsigned registered=0,enabled=0,route=0;
+    unsigned arrivals=0,unhandled=0,dispatched=0,secondary=0;
+    unsigned spurious=0,fallback=0,inAction=0,startPort=UINT32_MAX;
+    uint8_t running=0;
     static bool valid(int src){return src>=0 && unsigned(src)<vectors;}
-    void fire(bool poll) {
-        if(!__atomic_load_n(&running,__ATOMIC_ACQUIRE))return;
-        // Do not lose a hardware interrupt that preempts an IM1/2 poll.
-        // The poller hands off to one coalesced real pass, without spinning.
-        constexpr uint8_t idle=0,hardware=1,polling=2;
-        if(poll) {
-            uint8_t expected=idle;
-            if(!__atomic_compare_exchange_n(&dispatching,&expected,polling,false,
-                                            __ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return;
-            dispatchPass(true);
-            expected=polling;
-            if(__atomic_compare_exchange_n(&dispatching,&expected,idle,false,
-                                            __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
-        } else if(__atomic_exchange_n(&dispatching,hardware,__ATOMIC_ACQ_REL)!=idle)return;
-        if(__atomic_load_n(&running,__ATOMIC_ACQUIRE))dispatchPass(false);
-        __atomic_store_n(&dispatching,idle,__ATOMIC_RELEASE);
+    static unsigned get(const unsigned &v){return __atomic_load_n(&v,__ATOMIC_ACQUIRE);}
+    static void bump(unsigned &v){__atomic_fetch_add(&v,1u,__ATOMIC_RELAXED);}
+    bool live() const {return __atomic_load_n(&running,__ATOMIC_ACQUIRE);}
+    void publishLocked(){__atomic_store_n(&route,registered|(enabled<<8),__ATOMIC_RELEASE);}
+    unsigned active() const {
+        const unsigned r=get(route);
+        return r & (r>>8) & 7u;
     }
-    void dispatchPass(bool poll) {
-        unsigned pending=0;
-        for(unsigned i=poll?1:0;i<vectors;++i) {
-            const auto v=view.core.read(gkusb::iman+32*i);
-            if(v!=UINT32_MAX && (v&3)==3)pending|=1u<<i;
+    // GICD write + DSB is outside the metadata lock. If an enable races
+    // a disable on another CPU, apply the latest published state last.
+    IOReturn syncPrimary() {
+        bool on=live() && (active()&1u);
+        for(;;) {
+            const auto rc=armcpu_spi_mask(irq,!on);
+            const bool wanted=live() && (active()&1u);
+            if(rc!=kIOReturnSuccess || on==wanted)return rc;
+            on=wanted;
         }
-        if(poll && !pending)return;
+    }
+    // One producer per source: GIC for 0 and the watcher for 1/2.
+    // Protect the action's lifetime against unregister, never the callback.
+    bool deliver(unsigned src,bool empty=false) {
         auto prev=IOSimpleLockLockDisableInterrupt(lock);
-        const unsigned targets=irqTargets(registered,enabled,pending,poll);
-        if(!poll && !pending)++spurious;
-        if(!poll && !targets) {
-            ++unhandled;
-            // An empty IMAN sample is not grounds to disable a live SPI.
-            if(!(registered&enabled))(void)armcpu_spi_mask(irq,true);
-        }
-        for(unsigned i=0;i<vectors;i++) {
-            if(!(targets&(1u<<i)))continue;
-            Slot &slot=slots[i];
-            if(!slot.enabled || !slot.action)continue;
-            if(!poll && !pending)++fallback;
-            ++slot.inside;
-            const Slot cb=slot;
+        Slot &slot=slots[src];
+        if(!live() || !(enabled&(1u<<src)) || !slot.action) {
             IOSimpleLockUnlockEnableInterrupt(lock,prev);
-            cb.action(cb.target,cb.ref,this,int(i));
-            prev=IOSimpleLockLockDisableInterrupt(lock);
-            --slot.inside;
-            if(poll)++secondary;
-            ++dispatched;
+            return false;
         }
+        ++slot.inside;
+        const Slot cb=slot;
         IOSimpleLockUnlockEnableInterrupt(lock,prev);
+        if(empty)bump(fallback);
+        __atomic_fetch_or(&inAction,1u<<src,__ATOMIC_RELEASE);
+        cb.action(cb.target,cb.ref,this,int(src));
+        __atomic_fetch_and(&inAction,~(1u<<src),__ATOMIC_RELEASE);
+        if(src)bump(secondary);
+        bump(dispatched);
+        prev=IOSimpleLockLockDisableInterrupt(lock);
+        --slot.inside;
+        IOSimpleLockUnlockEnableInterrupt(lock,prev);
+        return true;
     }
-    static void handle(void *p){static_cast<GaokunCoverNub *>(p)->fire(false);}
+    static void handle(void *p) {
+        auto *self=static_cast<GaokunCoverNub *>(p);
+        bump(self->arrivals);
+        if(self->live() && (self->active()&1u)) {
+            // IP can clear before sampling. Never gate the real action on
+            // this diagnostic read, or on activity of a different source.
+            const bool empty=!pending(self->view.core.read(gkusb::iman));
+            if(empty)bump(self->spurious);
+            if(self->deliver(0,empty))return;
+        }
+        // A late level interrupt with no owner must be masked before EOI.
+        bump(self->unhandled);
+        (void)self->syncPrimary();
+    }
     static void scanSecondaries(void *p,wait_result_t) {
-        // R35 imWatcherThread: only IM0 is routed to the SPI on this MP.
-        // IM1/2 are checked for enabled pending events, never cleared here.
         auto *self=static_cast<GaokunCoverNub *>(p);
         thread_set_thread_name(current_thread(),"gaokun-mp-events");
-        while(__atomic_load_n(&self->running,__ATOMIC_ACQUIRE)) {
-            IOSleep(2);
-            if(!__atomic_load_n(&self->running,__ATOMIC_ACQUIRE))break;
+        while(self->live()) {
+            if(!(self->active()&6u)) {
+                // IOWorkLoop::threadMain wait protocol. Enabling the first
+                // secondary and quiescing both wake the parked watcher.
+                const auto prev=IOSimpleLockLockDisableInterrupt(self->lock);
+                const bool park=self->live() && !secondaryMask(self->registered,self->enabled);
+                if(park)assert_wait(&self->route,THREAD_UNINT);
+                IOSimpleLockUnlockEnableInterrupt(self->lock,prev);
+                if(park)thread_block(THREAD_CONTINUE_NULL);
+                continue;
+            }
+            // No polling MMIO or action with interrupts disabled. Never
+            // read IM0 here or deliver a second pass on behalf of the SPI.
+            if(!ml_get_interrupts_enabled())break;
             unsigned clocks=0;
             if(!self->view.clocked(gkusb::mp,clocks))break;
-            auto intr=ml_set_interrupts_enabled(false);
-            self->fire(true);
-            ml_set_interrupts_enabled(intr);
+            for(unsigned src=1;src<vectors;++src) {
+                if(!self->live() || !(self->active()&(1u<<src)))continue;
+                if(pending(self->view.core.read(gkusb::iman+32*src)))self->deliver(src);
+            }
+            IOSleep(2);
         }
         thread_terminate(current_thread());
     }
     IOReturn update(int src,bool on,bool remove) {
         if(!valid(src)||!lock)return kIOReturnNoInterrupt;
+        const unsigned bit=1u<<src;
         auto prev=IOSimpleLockLockDisableInterrupt(lock);
         Slot &s=slots[src];
-        IOReturn rc=kIOReturnSuccess;
-        if(!s.action)rc=kIOReturnNoInterrupt;
-        else {
-            s.enabled=on;
-            if(on)enabled|=1u<<src;
-            else enabled&=~(1u<<src);
-            if(src==0)rc=armcpu_spi_mask(irq,!on);
-            if(remove) {
-                if(s.inside)rc=kIOReturnBusy;
-                else {s={};registered&=~(1u<<src);}
-            }
+        if(!s.action || (on && !live())) {
+            IOSimpleLockUnlockEnableInterrupt(lock,prev);
+            return kIOReturnNoInterrupt;
         }
+        const bool wake=src!=0 && on && !secondaryMask(registered,enabled);
+        if(on)enabled|=bit;
+        else enabled&=~bit;
+        const bool busy=remove && s.inside;
+        if(remove && !busy){s={};registered&=~bit;}
+        publishLocked();
         IOSimpleLockUnlockEnableInterrupt(lock,prev);
-        return rc;
+        if(wake)thread_wakeup_one(&route);
+        const auto rc=src==0?syncPrimary():kIOReturnSuccess;
+        return busy?kIOReturnBusy:rc;
     }
 public:
     bool prepare() {
@@ -178,8 +195,8 @@ public:
         if(!lock || !view.gcc.open(0x100000,0xac000) || !view.core.open(mpBase,0xd000))return false;
         // ArmCpu stores the context for the platform lifetime.
         retain();
-        uint32_t bits=0;uint64_t route=0;
-        if(armcpu_spi_attach(irq,false,handle,this,&bits,&route) || (bits&6))return false;
+        uint32_t bits=0;uint64_t router=0;
+        if(armcpu_spi_attach(irq,false,handle,this,&bits,&router) || (bits&6))return false;
         __atomic_store_n(&running,1u,__ATOMIC_RELEASE);
         thread_t thread=nullptr;
         if(kernel_thread_start(scanSecondaries,this,&thread)!=KERN_SUCCESS){quiesce();return false;}
@@ -187,8 +204,13 @@ public:
         return true;
     }
     void quiesce() {
+        auto prev=IOSimpleLockLockDisableInterrupt(lock);
         __atomic_store_n(&running,0u,__ATOMIC_RELEASE);
-        (void)armcpu_spi_mask(irq,true);
+        enabled=0;
+        publishLocked();
+        IOSimpleLockUnlockEnableInterrupt(lock,prev);
+        (void)syncPrimary();
+        thread_wakeup_one(&route);
     }
     IOReturn getInterruptType(int src,int *type) override {
         if(!valid(src)||!type)return kIOReturnNoInterrupt;
@@ -199,28 +221,39 @@ public:
         if(!lock || !valid(src) || !owner || !action)return kIOReturnNoInterrupt;
         auto prev=IOSimpleLockLockDisableInterrupt(lock);
         const bool used=slots[src].action!=nullptr;
-        if(!used){slots[src]={action,owner,ref,0,false};registered|=1u<<src;}
+        if(!used){slots[src]={action,owner,ref,0};registered|=1u<<src;publishLocked();}
         IOSimpleLockUnlockEnableInterrupt(lock,prev);
         return used?kIOReturnExclusiveAccess:kIOReturnSuccess;
     }
     IOReturn enableInterrupt(int src) override {return update(src,true,false);}
     IOReturn disableInterrupt(int src) override {return update(src,false,false);}
     IOReturn unregisterInterrupt(int src) override {return update(src,false,true);}
-    void sample(char (*rows)[96],int step) {
+    void captureStartPort() {
         unsigned clocks=0;
-        const bool live=__atomic_load_n(&running,__ATOMIC_ACQUIRE) && view.clocked(gkusb::mp,clocks);
-        unsigned ps=live?view.core.read(gkusb::portsc(3)):UINT32_MAX;
-        auto prev=IOSimpleLockLockDisableInterrupt(lock);
-        unsigned mask=registered,active=enabled,hits=dispatched,extra=secondary;
-        unsigned empty=spurious,forced=fallback,miss=unhandled;
-        IOSimpleLockUnlockEnableInterrupt(lock,prev);
-        snprintf(rows[0],96,"COVER stage=%d rc=0 irq=%llu reg=%u en=%u hits=%u port=%x",step,
-                 (unsigned long long)armcpu_spi_count(irq),mask,active,hits,ps);
-        snprintf(rows[1],96,"COVER sec=%u spurious=%u fallback=%u unhandled=%u",extra,empty,forced,miss);
+        if(live() && ml_get_interrupts_enabled() && view.clocked(gkusb::mp,clocks))
+            __atomic_store_n(&startPort,view.core.read(gkusb::portsc(3)),__ATOMIC_RELEASE);
+    }
+    void sample(char (*rows)[96],int step) const {
+        const unsigned r=get(route);
+        snprintf(rows[0],96,"COVER stage=%d rc=0 irq=%u reg=%u en=%u hits=%u startPort=%x",step,
+                 get(arrivals),r&7u,(r>>8)&7u,get(dispatched),get(startPort));
+        snprintf(rows[1],96,"COVER sec=%u spurious=%u fallback=%u unhandled=%u",
+                 get(secondary),get(spurious),get(fallback),get(unhandled));
+    }
+    void panicStats(char *s,size_t size) const {
+        const unsigned r=get(route);
+        snprintf(s,size,"GK3CoverIRQ irq=%u reg=%u en=%u inside=%u hits=%u sec=%u unhandled=%u\n",
+                 get(arrivals),r&7u,(r>>8)&7u,get(inAction),get(dispatched),get(secondary),get(unhandled));
     }
 };
 OSDefineMetaClassAndStructors(GaokunCoverNub,IOService)
 static GaokunCoverNub *liveNub;
+
+// The nub stays pinned after attachment. No lock or MMIO during panic.
+extern "C" void gaokun_cover_panic(char *s,size_t size) {
+    if(auto *n=__atomic_load_n(&liveNub,__ATOMIC_ACQUIRE))n->panicStats(s,size);
+    else if(size)s[0]=0;
+}
 
 class GaokunCoverHost final : public AppleUSBXHCI {
     OSDeclareDefaultStructors(GaokunCoverHost)
@@ -294,6 +327,7 @@ bool publish() {
     if(!nub->prepare()) {stage(-4,-205);return false;}
     __atomic_store_n(&liveNub,nub,__ATOMIC_RELEASE);
     if(!hc->start(nub)) {nub->quiesce();stage(-4,-206);return false;}
+    nub->captureStartPort();
     return true;
 }
 void worker(void *,wait_result_t) {

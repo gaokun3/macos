@@ -70,6 +70,13 @@ def check():
         for ext in [".vroot", ".gpuaddon", ".trustcache"]:
             require(hashes[D31 + ext] == baseline[D31 + ext], "payload drift " + name)
         contents = (root / D31).read_bytes()
+        if name == "stable":
+            require(
+                b"GK3BT n=" in contents
+                and b"GK3CoverIRQ irq=" in contents
+                and b"startPort=%x" in contents,
+                "missing D39 panic and cover diagnostics",
+            )
         for marker, present in [
             (b"GK3Touch: bus=", name in ("spi", "digitizer", "stable")),
             (b"GK3Touch: SPI probe=", name == "spi"),

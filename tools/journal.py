@@ -1,12 +1,14 @@
 """Recover Gaokun3 GK3LOG01 records with CRC, boot and console-offset checks."""
 
 import argparse
+import bisect
 import collections
 import itertools
 import json
 import os
 import re
 import struct
+import subprocess
 import uuid
 import zlib
 from pathlib import Path
@@ -105,6 +107,7 @@ def performance(hud):
                     "mark",
                     "pipe",
                     "port",
+                    "startPort",
                     "fourcc",
                 }:
                     data = int(value, 16)
@@ -484,6 +487,80 @@ def usb_evidence(console, hud, *, batched=False):
     }
 
 
+def panic_reports(critical):
+    """Preserve the original caller even when the FP chain is absent or short."""
+    reports = []
+    for seq, ms, kind, text in critical:
+        if kind != 3:
+            continue
+        caller = re.match(r"PANIC caller (0x[0-9a-fA-F]{1,16})\b", text)
+        trace = re.search(
+            r"^GK3BT n=([0-8])((?: 0x[0-9a-fA-F]{1,16}){0,8})$", text, re.MULTILINE
+        )
+        irq = re.search(r"^GK3CoverIRQ (.+)$", text, re.MULTILINE)
+        frames = trace[2].split() if trace else None
+        reports.append(
+            {
+                "seq": seq,
+                "ms": ms,
+                "caller": caller[1] if caller else None,
+                "return_addresses": frames
+                if trace and len(frames) == int(trace[1])
+                else None,
+                "cover_irq": {
+                    k: int(v) for k, v in re.findall(r"(\w+)=([0-9]{1,10})\b", irq[1])
+                }
+                if irq
+                else None,
+            }
+        )
+    return reports
+
+
+def resolve_frames(reports, sha):
+    """Map arm64 LR-4 to the nearest symbol in this exact local fileset."""
+    from device_abi import LLVM, macho
+
+    require(re.fullmatch(r"[0-9a-f]{64}", sha), "invalid panic kernel digest")
+    kernel = R / ".build/native" / sha / "kernel.macho"
+    require(digest(kernel) == sha, "panic kernel digest mismatch")
+    image = kernel.read_bytes()
+    segments = []
+    for command, pos, _ in macho(image)["commands"]:
+        if command == 0x19:  # LC_SEGMENT_64
+            base, _, _, size, _, prot = struct.unpack_from("<QQQQII", image, pos + 24)
+            if prot & 4:
+                segments.append((base, base + size))
+    del image
+    nm = subprocess.check_output(
+        [LLVM / "llvm-nm", "-C", "--defined-only", kernel], text=True
+    )
+    symbols = {
+        int(addr, 16): name
+        for addr, name in re.findall(
+            r"^([a-f0-9]{16}) [aAsStT] (.+)$", nm, re.MULTILINE
+        )
+    }
+    keys = sorted(symbols)
+    for report in reports:
+        report["kernel_sha256"] = sha
+        report["call_sites"] = sites = []
+        for lr in [report["caller"], *(report["return_addresses"] or [])]:
+            if not lr:
+                continue
+            pc = int(lr, 16) - 4
+            if pc < 0 or pc & 3:
+                continue
+            frame = {"pc": hex(pc)}
+            sites.append(frame)
+            index = bisect.bisect_right(keys, pc)
+            if index:
+                addr = keys[index - 1]
+                if any(start <= addr <= pc < end for start, end in segments):
+                    frame["nearest_symbol"] = symbols[addr]
+                    frame["offset"] = hex(pc - addr)
+
+
 def decode(path, after=0, d31=False, selected=None):
     boots, bad = records(path.read_bytes())
     require(boots, "no intact records")
@@ -795,6 +872,8 @@ def decode(path, after=0, d31=False, selected=None):
             e for e in summary["usb"]["events"] if e.startswith("GK3USB cover ")
         ]
     if release == "D39":
+        summary["panic_reports"] = panic_reports(critical)
+
         # Stage 5 records only that the controller accepted start().
         # Keep actual input and successful authentication separate.
         def first_value(key, test):
@@ -803,7 +882,8 @@ def decode(path, after=0, d31=False, selected=None):
             )
 
         summary["cover_input"] = {
-            "host_started_ms": first_value("COVER.stage", lambda v: v == 5),
+            "host_started_ms": first(r"(?m)^GK3USB cover stage=5 rc=0$")
+            or first_value("COVER.stage", lambda v: v == 5),
             "interface2_ms": first_value("HID.ifs", lambda v: v & 4),
             "keyboard_reports_ms": first_value("HID.kb", bool),
             "touchpad_frames_ms": first_value("PAD.raw", bool),
@@ -862,6 +942,9 @@ def main():
     p.add_argument("file", nargs="?", type=Path)
     p.add_argument("--after", type=int, default=0)
     p.add_argument(
+        "--kernel-sha256", help="Exact deployed kernel for arm64 panic symbol lookup"
+    )
+    p.add_argument(
         "--boot", type=int, help="Select a recorded boot ID in a multi-boot log"
     )
     p.add_argument(
@@ -875,6 +958,11 @@ def main():
         summary, console, hud, critical = decode(file, a.after, a.d31, a.boot)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
+    if a.kernel_sha256 and summary.get("panic_reports"):
+        try:
+            resolve_frames(summary["panic_reports"], a.kernel_sha256)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            print("Symbol lookup unavailable", exc)
     out = R / ".local/journal" / f"{summary['boot']}-{summary['sha256'][:12]}"
     out.mkdir(parents=True, exist_ok=True)
     (out / "performance.json").write_text(json.dumps(performance(hud), indent=2) + "\n")
@@ -970,6 +1058,9 @@ def main():
         print("Touch digitizer", summary["touch_digitizer"])
     if critical:
         print("First panic or reset", critical[0][3][:320])
+    for panic in summary.get("panic_reports", []):
+        for site in panic.get("call_sites", []):
+            print("Panic call site", site)
 
 
 if __name__ == "__main__":

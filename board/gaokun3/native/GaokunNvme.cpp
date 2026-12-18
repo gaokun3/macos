@@ -19,6 +19,8 @@
 #include <kern/thread.h>
 #include <libkern/c++/OSKext.h>
 #include <mach/kmod.h>
+#include <mach/vm_param.h>
+#include <ptrauth.h>
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
 
@@ -291,6 +293,52 @@ extern "C" void gaokun_log_tick(char (*rows)[96], unsigned count) {
     endLog(ok);
 }
 
+#if GK3_USB_HOST
+extern "C" void gaokun_cover_panic(char *,size_t);
+#endif
+
+namespace {
+// Same thread stack and PAC keys as osfmk/kern/backtrace.c. Stay on the
+// current kernel stack, including both words of every arm64 frame record.
+// An IRQ/exception stack or a damaged chain yields a short or empty trace.
+constexpr unsigned maxPanicFrames=8;
+size_t panicFrames(char *out,size_t size,void *frame,uintptr_t caller) {
+    const uintptr_t base=thread_get_kernel_stack(current_thread());
+    const uintptr_t bytes=kernel_stack_size;
+    uintptr_t pc[maxPanicFrames]={};
+    unsigned n=0;
+    if(base && bytes>=2*sizeof(uintptr_t) && base<=UINTPTR_MAX-bytes) {
+        const uintptr_t last=base+bytes-2*sizeof(uintptr_t);
+        uintptr_t fp=reinterpret_cast<uintptr_t>(ptrauth_strip(frame,ptrauth_key_frame_pointer));
+        // Skip the panic wrappers only when the recorded LR identifies
+        // them. Always bound the walk, even if a link is self-referential.
+        for(unsigned i=0;i<maxPanicFrames+3 && n<maxPanicFrames;++i) {
+            if((fp&15u) || fp<base || fp>last)break;
+            const auto *words=reinterpret_cast<const volatile uintptr_t *>(fp);
+            const uintptr_t next=reinterpret_cast<uintptr_t>(
+                ptrauth_strip(reinterpret_cast<void *>(words[0]),ptrauth_key_frame_pointer));
+            const uintptr_t lr=reinterpret_cast<uintptr_t>(
+                ptrauth_strip(reinterpret_cast<void *>(words[1]),ptrauth_key_return_address));
+            if((lr&3u) || lr<VM_MIN_KERNEL_ADDRESS)break;
+            if(i<3 && lr==caller)n=0;
+            else pc[n++]=lr;
+            if(next<=fp)break;
+            fp=next;
+        }
+    }
+    // No heap, symbol lookup, MMIO or stack addresses in the trace.
+    // Keep raw return PCs. The host looks up LR-4 in the matching image.
+    size_t used=0;
+    if(size<16+maxPanicFrames*19)return 0;
+    used=snprintf(out,size,"GK3BT n=%u",n);
+    for(unsigned i=0;i<n;++i)
+        used+=snprintf(out+used,size-used," 0x%llx",(unsigned long long)pc[i]);
+    out[used++]='\n';
+    out[used]=0;
+    return used;
+}
+}
+
 extern "C" void gaokun_log_panic(const char *format, va_list *args, unsigned long caller) {
     if (__atomic_exchange_n(&firstPanic, 1, __ATOMIC_ACQ_REL) || !beginLog()) return;
     LogIO io{LogIO::ms() + 300};
@@ -300,16 +348,20 @@ extern "C" void gaokun_log_panic(const char *format, va_list *args, unsigned lon
     if (format && args) {
         va_list copy;
         va_copy(copy, *args);
-        vsnprintf(text + n, sizeof text - n, format, copy);
+        // Reserve space for the trace and snapshots even for a long reason.
+        vsnprintf(text + n, sizeof text - n - 1024, format, copy);
         va_end(copy);
     }
-    const size_t used=strnlen(text, sizeof(text));
-    if (used+1 < sizeof(text)) {
-        text[used]='\n';
-        gaokun_mount_summary(text+used+1,sizeof(text)-used-1);
-        const size_t pos=strnlen(text, sizeof(text));
-        if (pos<sizeof(text)) gaokun_preempt_summary(text+pos,sizeof(text)-pos);
-    }
+    size_t used=strlen(text);
+    text[used++]='\n';
+    used+=panicFrames(text+used,sizeof(text)-used,__builtin_frame_address(0),caller);
+#if GK3_USB_HOST
+    gaokun_cover_panic(text+used,sizeof(text)-used);
+    used+=strnlen(text+used,sizeof(text)-used);
+#endif
+    gaokun_mount_summary(text+used,sizeof(text)-used);
+    used+=strnlen(text+used,sizeof(text)-used);
+    if (used<sizeof(text)) gaokun_preempt_summary(text+used,sizeof(text)-used);
     // Commit the first reason before draining the console. A later exception
     // cannot overwrite it or submit another command on a busy queue.
     endLog(journal.commit(io, Log::Panic, static_cast<unsigned>(strlen(text))) &&

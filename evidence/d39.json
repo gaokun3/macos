@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "D39 installed as the sole macOS test entry on p5. Readback passed. Physical boot and input test pending.",
+  "qualification": "The first D39 reached MP host start then panicked at boot #6313. The replacement D39 with separate IM0 and IM1/2 dispatch is installed and verified on p5. It has not been boot-tested.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "21fc65fedf28bccb0ad8ae0b697a90895eb3f6f061901c62423476c49b00d9e2",
+    "sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
     "bytes": 143065088,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,8 +12,8 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "21fc65fedf28bccb0ad8ae0b697a90895eb3f6f061901c62423476c49b00d9e2",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "dc7ca455ae3abcd8e1fba3d78ac7df33d0635a8252e1e2091e2dbac06546c126",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "9092f8349762a8b66be37a1315d9943160d9d418da350337b93770fb7411ceba",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
@@ -23,7 +23,7 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "b24fe8e0aff3c0d965326d8e14d6efd920a017a8d077e1b58d1be4ead6647f80",
+  "previous": "21fc65fedf28bccb0ad8ae0b697a90895eb3f6f061901c62423476c49b00d9e2",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
@@ -37,7 +37,8 @@
     },
     "keyboard_power_collection": false,
     "single_entry_packages": 9,
-    "rollback_menu_sha256": "400434f84e4eb38ceda4b4b4e577d18bd4605b10248e03789d18e85f66fec736"
+    "rollback_menu_sha256": "400434f84e4eb38ceda4b4b4e577d18bd4605b10248e03789d18e85f66fec736",
+    "usb_host_manifest_bindings": 180
   },
   "requested_options": [
     "gaokun-digitizer=1",
@@ -47,9 +48,9 @@
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
-    "slot": "EFI/UniXNU/Payloads/kernel-d32.macho",
-    "cover_sha256": "145f5cf09987a182ace7a77a6e9aeee4c20510b8dbf559b86d56e447d7267280",
-    "cover_plus_backlight_sha256": "fd4072707a8a86b200258569b3b1ea85832b14395a58e878e721940a84246374",
+    "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
+    "cover_sha256": "e02aaa913e2bb17ca552705968384f0b627a2babdee92e4e66dfa98d357d2952",
+    "cover_plus_backlight_sha256": "d09cdc9d8597672ff0cb34045d6e327f2dc77b56b1e2ac149f9b8bfd979fc2a0",
     "backlight_delta": [
       "EFI/UniXNU/unixnu.toml"
     ]
@@ -57,6 +58,12 @@
   "diagnostics": {
     "live_gop_writers": 1,
     "irq": [
+      "irq",
+      "reg",
+      "en",
+      "hits",
+      "startPort",
+      "sec",
       "spurious",
       "fallback",
       "unhandled"
@@ -82,18 +89,25 @@
       "nonzero",
       "denied"
     ],
-    "limits": "Global submissions do not identify a writer. Revalidation observes IOSurface identity only. The exit hook sees explicit exit calls only."
+    "limits": "Global submissions do not identify a writer. Revalidation observes IOSurface identity only. The exit hook sees explicit exit calls only.",
+    "panic": {
+      "max_return_addresses": 8,
+      "thread_stack_only": true,
+      "cover_snapshot": "GK3CoverIRQ",
+      "call_site": "LR - 4",
+      "threshold_changed": false
+    }
   },
   "installed_readback": {
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d32.macho": "21fc65fedf28bccb0ad8ae0b697a90895eb3f6f061901c62423476c49b00d9e2",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "dc7ca455ae3abcd8e1fba3d78ac7df33d0635a8252e1e2091e2dbac06546c126",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "145f5cf09987a182ace7a77a6e9aeee4c20510b8dbf559b86d56e447d7267280"
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "9092f8349762a8b66be37a1315d9943160d9d418da350337b93770fb7411ceba",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "e02aaa913e2bb17ca552705968384f0b627a2babdee92e4e66dfa98d357d2952"
   },
   "selected_options": [
     "gaokun-digitizer=1",
@@ -101,9 +115,110 @@
     "gaokun-buttons=1",
     "gaokun-cover=1"
   ],
-  "journal_after": 6218,
-  "journal_sha256_before": "e6a5b659bcfbc46229eaf41067e522fa9d53e143aa7110389f91a80f0249409a",
+  "journal_after": 6313,
+  "journal_sha256_before": "7f0d71856f17b63dda499fb57d3d228fb777d1ec445a36e6b891d99bf92b7c4c",
   "journal_unchanged": true,
   "verified_files": 9,
-  "free_bytes_after": 186060800
+  "free_bytes_after": 186060800,
+  "physical": [
+    {
+      "boot": 6313,
+      "sha256": "7f0d71856f17b63dda499fb57d3d228fb777d1ec445a36e6b891d99bf92b7c4c",
+      "records": 80,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 34467,
+      "panics": 1,
+      "resets": 0,
+      "first_windowserver_ms": 30040,
+      "first_login_ms": 30040,
+      "first_finder_ms": null,
+      "pm4_observed": true,
+      "a690_verified": false,
+      "last_completed_cpu_copies": 29,
+      "scanout": {
+        "blank": 0,
+        "bgra": 0,
+        "bga": 0,
+        "half": 29,
+        "rejected": 0,
+        "reason": 0,
+        "badFmt": 0,
+        "fourcc": 0,
+        "gated": 29,
+        "ahead": 2,
+        "afterGate": 3,
+        "duringCopy": 1,
+        "reuse": 0
+      },
+      "kernel_sha256": "21fc65fedf28bccb0ad8ae0b697a90895eb3f6f061901c62423476c49b00d9e2",
+      "menu_sha256": "145f5cf09987a182ace7a77a6e9aeee4c20510b8dbf559b86d56e447d7267280",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1"
+      ],
+      "desktop_gpu_verified": false,
+      "cover_checkpoints_ms": [
+        [
+          33674,
+          "stage=1 rc=0"
+        ],
+        [
+          33675,
+          "stage=2 rc=0"
+        ],
+        [
+          33677,
+          "stage=3 rc=0"
+        ],
+        [
+          33678,
+          "rails=7 ack=21"
+        ],
+        [
+          33693,
+          "phys=4 siddq=0"
+        ],
+        [
+          33745,
+          "host halted, issuing HCRST"
+        ],
+        [
+          33747,
+          "stage=4 rc=0"
+        ],
+        [
+          33749,
+          "stage=5 rc=0"
+        ]
+      ],
+      "last_periodic_sample_ms": 33671,
+      "panic": {
+        "ms": 34460,
+        "seq": 6391,
+        "after_stage5_ms": 711,
+        "class": "Interrupts held disabled timed out",
+        "duration_us": 550,
+        "limit_us": 500,
+        "ticks": 13211,
+        "return_address": "0xfffffff00c2959e0",
+        "call_site": "0xfffffff00c2959dc",
+        "symbol": "_kern_timeout_try_panic",
+        "symbol_offset": "0x294",
+        "instruction_target": "_panic"
+      },
+      "note": "MP host start returned success. Last periodic counters predate cover startup. No evidence of HID delivery or specific masking caller. No backtrace in this build.",
+      "cover_input": {
+        "host_started_ms": 33749,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      }
+    }
+  ]
 }

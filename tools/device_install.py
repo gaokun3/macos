@@ -350,6 +350,14 @@ def main():
         password = (getpass.getpass("Ubuntu sudo: ") + "\n").encode()
         journal = pull(ip, password)
         boundary = OUT / "journal-before"
+        # Only new boots after this deployment can use the installed symbol
+        # table. A locally rebuilt candidate may have the same release name.
+        installed = OUT / "installed"
+        symbols = (
+            ["--kernel-sha256", installed.read_text().strip()]
+            if boundary.is_file() and installed.is_file()
+            else []
+        )
         raise SystemExit(
             sp.call(
                 [
@@ -360,6 +368,7 @@ def main():
                     "--d31",
                     "--after",
                     boundary.read_text().strip() if boundary.is_file() else "2280",
+                    *symbols,
                 ]
             )
         )

@@ -4,16 +4,19 @@
 
 ## 磁吸键盘盖短测
 
-接好磁吸盖再手动冷启动。登录界面先移动触控板、试实体按下，再点密码框按一个普通字母，确认只出现一个圆点，按退格删除。只在本机正常输入密码。登录后测试打字、拖动、双指滚动。若重启、黑屏、明显发热或无输入，直接回 Ubuntu p12，无需重跑或拍照。回读 `make logs HOST=192.168.26.128`，检查启动号大于 6218，版本 D39。回退用 `make restore-d37 HOST=192.168.26.128`。
+接好磁吸盖再手动冷启动。登录界面先移动触控板、试实体按下，再点密码框按一个普通字母，确认只出现一个圆点，按退格删除。只在本机正常输入密码。登录后测试打字、拖动、双指滚动。若重启、黑屏、明显发热或无输入，直接回 Ubuntu p12，无需重跑或拍照。回读 `make logs HOST=192.168.26.128`，检查启动号大于 6313，版本 D39。回退用 `make restore-d37 HOST=192.168.26.128`。
 
 - [启动顺序](native/GaokunSession.cpp) 从 Data、WindowServer、loginwindow 和首帧就绪开始，在 Finder 和 Dock 启动前即可发起磁吸盖匹配。主动模式仅读取 MP 状态并启动内部主控。关闭磁吸盖时保持原三路被动采集。只读记录保留 `released` 含义，不能用它判定最终是否枚举。
 - [HID 桥](native/GaokunBoardHid.cpp) 采用 [sheng macOS 描述符](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/KeyboardCover.cpp#L16-L30) 和 [Wn8030 的指针算法](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/Wn8030.c#L265-L318)。保留华为接口 2 的 USB 端点 0x81。键盘转报告 5，触控板转相对鼠标报告 26。支持机械按下和双指滚动路径，尚未验收原生手势。去除 iPadOS 的 Keyboard Power 持续按下。配置失败会记录非零 `PAD.fail` 位图，仍尝试读取基本键盘。
-- [主控](native/GaokunCover.cpp) 根据 HCS1 的三个事件通道分发 IRQ 165，参考 [R35 的 IMAN 处理](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L828-L911)。`COVER.stage=5` 表示主控 start 成功。进一步看 `port`、`hits`、`sec`，`PAD.seen` 与 `HID.ifs` 位 2 表示接口 2 进入匹配或绑定，`kb` 是已送出的键盘报告数，`PAD.raw` 是触控板包数，`HID.pad` 是指针输出数，`wheel` 和 `click` 是滚动与按键变化次数。无按键内容、密码、触点坐标或原始包日志。进程存在和报告计数都不能证明用户已解锁。
+- [主控](native/GaokunCover.cpp) 将 IRQ 165 固定交给 IM0，单独轮询 IM1/2，参考 [R35 的 IMAN 处理](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L828-L911)。`COVER.stage=5` 表示主控 start 成功。进一步看启动时的 `startPort` 快照、`hits`、`sec`，`PAD.seen` 与 `HID.ifs` 位 2 表示接口 2 进入匹配或绑定，`kb` 是已送出的键盘报告数，`PAD.raw` 是触控板包数，`HID.pad` 是指针输出数，`wheel` 和 `click` 是滚动与按键变化次数。无按键内容、密码、触点坐标或原始包日志。进程存在和报告计数都不能证明用户已解锁。
 - 若磁吸盖不可用，后续可独立采用 macOS 辅助功能键盘。[一加的登录代理](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/eb01b55f4b/userland/osk/org.erhai.osk.plist) 覆盖 LoginWindow 和 Aqua 会话。此轮未安装代理或更改 Data 偏好。
 
 ## D39 中断和显示判读
 
-- SPI 165 只有源 0 注册且启用时，真实中断即使读到空 IMAN 也交给源 0。IM1/2 轮询仍要求有待处理位。真实中断撞上轮询时由轮询结束处补一次硬件检查。`COVER.spurious` 记录真实中断读不到待处理位的次数，`fallback` 记录其中实际派给源 0 的次数，`unhandled` 记录没有可派发目标的真实中断。若只有源 0，观察 `reg=en=1`、`hits` 和输入报告能否持续增加。
+[D39 #6313](../../evidence/d39.json) 使用旧内核 `21fc65fedf28bccb`。33.678 秒取得 21 个电源应答，33.693 秒完成四路 PHY 唤醒，33.745 秒发出 HCRST，33.749 秒记录主控启动成功。34.460 秒因连续关中断 550 µs 超过 500 µs 触发 panic。返回地址减 4 定位到 `_kern_timeout_try_panic+0x294` 调用 `_panic`。XNU 的报文对应 `INT_MASK_BASE`。旧日志未包含更上层调用栈，无法确认超时发生于轮询、Apple 主控或其他线程。最后一次周期采样是 33.671 秒，早于主控启动。
+
+- 修复版内核 `cd3b64e22684b19f` 保留超时保护。SPI 165 直接派发给已启用的源 0，IMAN0 只作诊断。没有可用次级向量时线程休眠。IM1/2 仅在开中断状态下检查已注册且启用的相应向量，IP 和 IE 均为 1 才派发。GIC 屏蔽写入与回调均在槽位锁外执行。观察 `COVER.spurious`、`fallback`、`unhandled`、`hits` 和 HID 报告增长。
+- 若再次 panic，`make logs` 用当次安装内核的 SHA-256 校验本地符号表。`panic_reports` 中 `GK3BT` 对应至多八个返回地址，按 LR 减 4 解析最近符号。缺失符号、尾调用、栈损坏或切到中断栈均可影响结果。`GK3CoverIRQ` 是无锁计数快照，`inside` 的第 0、1、2 位分别表示采样时相应中断回调正在执行，不能单独据此归因。
 - D39 关闭两项并行实验。即使沿用 D38 的 `gaokun-parallel-present=1`，也只能并行刷新源缓存。正在扫描的 GOP 始终按顺序写入。此次预期 `PAR.mask=0`、`rot=0/0`。单缓冲仍有撕裂风险。
 - `summary.json` 的 `scanout` 复用帧缓冲计数。`blank` 是完成整屏填黑的次数，`bgra`、`half`、`bga` 分别是通过校验的 BGRA、RGhA 和压缩 &BGA。`rejected` 包括所有校验拒绝，`reason` 是最近拒绝原因。`badFmt` 和十六进制字段 `fourcc` 对应走到格式校验的非法格式或平面组合，解码后 fourcc 存为整数。全黑的有效像素帧不会增加 `blank`。
 - [拷屏观测](display/GaokunScanout.h) 只读单环提交序号。`gated` 为经过生产者检查的成功拷屏数。`ahead` 为放行时已出现更新提交的帧数，`afterGate` 为放行到拷贝结束间有新提交的帧数，`duringCopy` 仅覆盖像素拷贝窗口。`reuse` 单独计数拷贝期间同一 IOSurface 再次通过呈现校验的次数。全局提交可能写向另一表面，重验也不能证明物理页被改写。未添加 GPU 锁、额外刷缓存或像素采集。
