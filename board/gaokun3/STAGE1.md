@@ -18,6 +18,32 @@ D39 `6bf34178` 是 p5 唯一启动项。#7607 后只读回查 9/9，日志与双
 
 下一步要在平台交接时取得可验证的 MP 独占域或有效设备地址，确认映射范围、权限和撤销顺序。首个运行验证只允许一页归 XNU 所有的 WC 缓冲，限制命令页只读，其余三页可回写，完成一次 No-Op 后停机并核对故障。确认映射来源前不进行新一轮主控试启动。
 
+### D39 单页核验 · `00cb3a4e` 仅本地核验
+
+设备保持 #7607 的版本。新候选仅获本地开发授权。完整菜单保留原生触摸、EC 和按键，去掉旧的 `gaokun-usb-audit` 与 `gaokun-usb-pool`。
+
+```text
+gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-proof=1
+```
+
+普通模式 2 仍停在 HCRST。仅显式加上 `gaokun-usb-proof=1` 后，才可能启动 MP 做一次轮询式 No-Op。只读限制适用于 SMMU 与翻译项。命令测试会操作 MP 主控的寄存器和自有缓冲。不开中断、不启用设备槽、不枚举、不转交 AppleUSBXHCI，不自动重启。
+
+[单页核验](native/GaokunMpProof.inc) 按 [Arm SMMUv2 表 2-9](https://documentation-service.arm.com/static/5f900d34f86e16515cdc08fb#page=81)、[表 2-11](https://documentation-service.arm.com/static/5f900d34f86e16515cdc08fb#page=83) 和 [§17.3.8–9](https://documentation-service.arm.com/static/5f900d34f86e16515cdc08fb#page=359) 解码 AArch64 第二级。寄存器对照[本板 arm-smmu.h](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/arm/arm-smmu/arm-smmu.h#L145-L193)，访问权限对照[本板 io-pgtable-arm.c](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/io-pgtable-arm.c#L74-L117)。
+
+- 仅接受内部 MP 的 SID 0x800、槽 8、无额外属性的 CB6 路由，以及 #7607 的 CB6 → CB126 组合。检查 36 位输出、32–36 位输入、4 KiB 或 64 KiB 粒度、SL0=1、小端、无硬件访问位及脏位更新。布局不支持则拒绝。
+- 只核对自有 WC 页的同址映射。不会逆向查找其他设备地址。只用 XNU 已有普通内存映射，核对物理边界、排除页、内核映像、缓存属性、当前虚实对应关系与可读性。若根表或下级表在固件保留区、低端非托管 RAM 或其他不可确认区域，宁可停止。不会建立额外物理映射。无故障拷贝不能防止 XPU 复位。
+- 每轮只读所需的 1–6 个 64 位翻译项。检查四个 4 KiB 子页都回到原物理页内的正确偏移，均可读，事件区与暂存区可写，内存属性为普通 NC 或 WB，访问标志已设置。原映射可能是大块，不能据此推断独占或限定设备本身只能访问 16 KiB。程序只向主控提供页内地址，不改现有权限。
+- 首次核验、写入环寄存器前、RUN 前、门铃前、停机复位后和释放前共核对六次。根、路径和各项必须保持一致。日志仅含状态和计数。无法排除两次检查间发生的瞬时变化，也无法验证未涉及的页。
+
+| 日志 | 判读 |
+|---|---|
+| `MPONE`、`MPFMT` | 独立核验已开始、控制寄存器布局可识别。仅出现起始标记不能证明复位原因。 |
+| `MPPAGE rc` | -259 至 -261 为原路由或稳定性检查未通过，-262 或 -263 为格式或输入地址范围不满足，-264 至 -267 为路径变化、内存边界或读取保护。-268 或 -269 为表结构不支持，-270 至 -272 为属性、权限或物理目标不符。 |
+| `MPPAGE passes=1` 和 `passes=6` | 两条都要求 rc=0、sub=4、路径长度和级别一致。 |
+| `MPTEST`、`MPSTOP`、`MPGATE` | 一次门铃，完成类型 33、成功码 1、命令指针匹配，停机、完整性检查、两级无故障、pinned=0、host=0。全部具备才能记录 `single_page_verified=true`。完整主控仍为 `gate_passed=false`。 |
+
+实机仅需接好磁吸盖，手动冷启动，登录界面或桌面出现后约 10 秒回 p12。若灰屏、复位或明显发热立即结束，不反复重跑。只判读大于 #7607 的新记录。一次成功也不能给 Apple 驱动的其他缓冲授权。
+
 ### 设备地址交接 · `2b329b43` 仅本地核验
 
 核对了与 p5 回读摘要一致的 ADT 和 EFI 文件。19 个 ADT 节点中没有 USB 或 SMMU 节点，也没有 `iommu-parent`。内部 MP 的 IOService 由 `GaokunCover.cpp` 动态创建，未设置此属性。XNU 12377 的 `iokit/Kernel/IOMapper.cpp` 中，`copyMapperForDeviceWithIndex` 在属性缺失时直接返回空值。现有 nub 不能通过这个接口获取设备专用映射。固件的 ConIn 也没有提供运行期 DMA 映射。
@@ -124,7 +150,7 @@ refs=-240 至 -243 表示路径不符、寄存器不可读、状态变化或链�
 |---|---|
 | `MPS2LINK`、`MPS2ATTR` | 检查目标、布局、TYPE 和标签是否匹配。-234 为链接或平台检查不通过，-235 为属性或匹配异常。 |
 | `MPS2` | -236 为无法可靠读回，-237 为转换开启或有故障，-238 为不满足本次保守的双 VA64 限制。任何一项不通过都不会申请测试环。不会读页表或重写流表。 |
-| `MPTEST`、`MPSTOP`、`MPS2POST` | 两级转换均关闭且状态稳定时，模式 1 才能发一次 No-Op。要求类型 33、成功码 1、命令指针匹配、停机复位及两级无故障，之后才尝试 Apple 接管。模式 2 不发命令。 |
+| `MPTEST`、`MPSTOP`、`MPS2POST` | 两级转换均关闭且状态稳定时，模式 1 才能发一次 No-Op。要求类型 33、成功码 1、命令指针匹配、停机复位及两级无故障，之后才尝试 Apple 接管。此历史版本的模式 2 不发命令。 |
 | `MPS2LIVE` | 若 Apple 接管后 panic，使用已有线程的缓存快照核对第二级故障，异常路径不访问寄存器。 |
 
 ## 共享白板 §3b 复核
@@ -161,7 +187,7 @@ refs=-240 至 -243 表示路径不符、寄存器不可读、状态变化或链�
 [GaokunMpCheck.cpp](native/GaokunMpCheck.cpp) 和 [日志解码器](../../tools/journal.py) 用 `gaokun-usb-check=1` 独立控制，不改关中断或抢占阈值。需要 `gaokun-usb-gfsr=1`。两个模式都只读 APPS SMMU，访问本身仍有 EL2 复位风险。不得改流表、清故障或解引用固件 DMA 地址。
 
 1. 检查复位前 `MPFW` 与复位后 `MPAUDIT`。只记录固件指针非零及高位掩码、DWC3 总线地址宽度和状态。CRCR 读零不说明地址低。
-2. `MPID` 和 `MPPATH` 只读 GR0 标识、匹配及 SID 0x800 路由。位宽、寄存器页数和掩码按照 [Linux arm-smmu.c](https://github.com/torvalds/linux/blob/master/drivers/iommu/arm/arm-smmu/arm-smmu.c#L1681-L1735) 和 [Gaokun Linux arm-smmu.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/iommu/arm/arm-smmu/arm-smmu.h)。默认对单一转换路由只读该上下文 SCTLR 和 FSR 并停止。仅显式开启 CB6 检查才核实第二级属性。未匹配流按 USFCFG 判读。模式 2 到此结束，不分配 DMA 或启动主控。
+2. `MPID` 和 `MPPATH` 只读 GR0 标识、匹配及 SID 0x800 路由。位宽、寄存器页数和掩码按照 [Linux arm-smmu.c](https://github.com/torvalds/linux/blob/master/drivers/iommu/arm/arm-smmu/arm-smmu.c#L1681-L1735) 和 [Gaokun Linux arm-smmu.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/iommu/arm/arm-smmu/arm-smmu.h)。默认对单一转换路由只读该上下文 SCTLR 和 FSR 并停止。仅显式开启 CB6 检查才核实第二级属性。未匹配流按 USFCFG 判读。本节记录的旧版本和未开启单页核验的模式 2 到此结束。
 3. 模式 1 要求 WC、可判定的直通路由、无故障、总线地址宽度至少 36 位，并核实 MP 时钟、所有权和寄存器状态。只使用一页 16 KiB 专用 WC 内存、两个 4 KiB scratchpad、单段事件环。关闭中断，提交一次 No-Op，限时 25 ms 检查命令完成事件的类型 33、成功码 1 和原命令指针。端口变化事件不算成功。参照 [DWC3 host.c](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/usb/dwc3/host.c)、[core.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/usb/dwc3/core.h)、[xhci.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/usb/host/xhci.h) 和 [Linux xhci-mem.c](https://github.com/torvalds/linux/blob/master/drivers/usb/host/xhci-mem.c#L2191-L2209)。
 4. `MPTEST` 记录完成码和微帧计数变化，`MPSTOP` 的 sts、crcr、gsts 取自停机前。停止、HCRST 及所有环清空通过后才释放专用页。停机无法确认时保留页，禁止 Apple 接管。只有 `mp_qualification.gate_passed=true` 且交接前复查通过才会尝试 Apple 驱动。键盘与指针仍须实测。
 
@@ -346,7 +372,7 @@ base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
 # make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1" && make verify
 ```
 
-以下步骤仅适用于后续已核验的新方案。新日志须大于 #7499。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
+以下步骤仅适用于后续已核验的新方案。新日志须大于 #7607。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
 

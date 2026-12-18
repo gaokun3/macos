@@ -78,6 +78,7 @@ bool contextCheckRequested();
 bool nestedCheckRequested();
 bool domainAuditRequested();
 bool poolAuditRequested();
+bool pageProofRequested();
 constexpr uint32_t cbFaultBits=0xc00001feu;
 int qualifyMP(bool runCommand,Window &context,Window &stage2);
 }

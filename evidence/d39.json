@@ -3245,5 +3245,55 @@
       ],
       "usb_event_prefixes": 452
     }
+  },
+  "mp_one_page": {
+    "kernel": "00cb3a4ec8bf129090f8ca0e435db796983b4c3ab1ddbadcb68ecfa8ce2d4387",
+    "slot": "EFI/UniXNU/Payloads/kernel-d32.macho",
+    "options": [
+      "gaokun-digitizer=1",
+      "gaokun-ec=1",
+      "gaokun-buttons=1",
+      "gaokun-cover=2",
+      "gaokun-usb-gfsr=1",
+      "gaokun-usb-check=1",
+      "gaokun-usb-cb=1",
+      "gaokun-usb-s2=1",
+      "gaokun-usb-proof=1"
+    ],
+    "menu_sha256": "2fc3c147332b0694989bb5511325cc3f151d65a3360537da672a7603b2dc6d4b",
+    "previous_boot": 7607,
+    "verified_local_files": 9,
+    "deployed": false,
+    "boot_tested": false,
+    "qualification": "Host verified only. Isolated MP translation check for one XNU-owned WC allocation. No SMMU writes, no Apple host or HID. At most one No-Op if the same-address route for every subpage is validated. No physical result for this image.",
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "single_entry_packages": 9,
+      "native_imports": 303,
+      "host_bindings": 176,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "rollback_boot": 5331,
+      "rollback_verified_both_slots": true,
+      "physical_replays": [
+        6313,
+        6393,
+        6474,
+        6555,
+        6646,
+        6738,
+        6822,
+        6929,
+        7010,
+        7094,
+        7194,
+        7290,
+        7393,
+        7499,
+        7607
+      ],
+      "usb_event_prefixes": 452
+    }
   }
 }

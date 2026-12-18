@@ -2,7 +2,7 @@
 // SC8280XP internal MP only. Based on GaokunUsbXhci.cpp probeSmmuInfo,
 // gaokun3-dev/linux arm-smmu.h, dwc3/{host.c,core.h}, xhci{,-mem}.c,
 // and the local Piano-derived one-command diagnostic. Never program an
-// SMMU register or use a firmware pointer. No USB requests or input data.
+// SMMU register or use a firmware DMA buffer. No USB requests or input data.
 #include "GaokunUsb.h"
 #include "ArmSmmu4KTableMemory.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -17,6 +17,12 @@ extern "C" {
 void gaokun_usb_checkpoint(void);
 unsigned int pmap_cache_attributes(ppnum_t);
 extern uint64_t vm_first_phys;
+extern uint64_t vm_last_phys;
+extern unsigned long gPhysBase, real_phys_size;
+extern vm_offset_t arm_vm_kernelcache_phys_start, arm_vm_kernelcache_phys_end;
+boolean_t pmap_valid_page(ppnum_t);
+vm_map_address_t phystokv_range(uint64_t,vm_size_t *);
+uint64_t kvtophys(vm_offset_t);
 }
 
 namespace gkusb {
@@ -39,6 +45,10 @@ bool domainAuditRequested() {
 bool poolAuditRequested() {
     unsigned requested=0;
     return PE_parse_boot_argn("gaokun-usb-pool",&requested,sizeof(requested)) && requested==1;
+}
+bool pageProofRequested() {
+    unsigned requested=0;
+    return PE_parse_boot_argn("gaokun-usb-proof",&requested,sizeof(requested)) && requested==1;
 }
 
 namespace {
@@ -82,7 +92,7 @@ struct Route {
     unsigned control=0,id0=0,id1=0,id2=0;
     unsigned matches=0,kind=3,cb=0,slot=0,smr=0,s2cr=0;
     unsigned cbarOff=0,cbar=0,sctlr=0;
-    unsigned secondOff=0,secondAttr=0,secondCtl=0;
+    unsigned secondOff=0,secondAttr=0,secondCtl=0,secondFsr=0;
     unsigned firstFormat=0,secondFormat=0;
 
     int inspectNested(unsigned stride,unsigned banks) {
@@ -108,7 +118,7 @@ struct Route {
         if(!pair || global.read(cbarOff)!=cbar || global.read(secondOff)!=secondAttr)return -235;
         if(!second.open(apps+aperture/2+index*stride,0x5c,true))return -236;
         secondCtl=second.read(0);
-        const unsigned fsr=second.read(0x58);
+        const unsigned fsr=secondFsr=second.read(0x58);
         // Do not accept an all-zero read-as-zero window as proof of
         // passthrough. Only the 36-bit, VA64 path is qualified for MP.
         const bool observable=secondCtl!=UINT32_MAX && fsr!=UINT32_MAX && (secondCtl||fsr);
@@ -176,8 +186,8 @@ struct Route {
         if(matches>1 || kind>fault)return -213;
         if(kind==translate) {
             // A translation rule can also be Qualcomm's emulated bypass.
-            // Only inspect the matched bank. Never read TTBR, FAR, page
-            // tables or unrelated banks, never acknowledge a fault.
+            // Discovery never reads roots or clears faults. The explicitly
+            // isolated one-page check is separate from discovery.
             if(cb>=banks || !bank.open(apps+aperture/2+cb*stride,0x5c,true))return -214;
             sctlr=bank.read(0);
             const unsigned fsr=bank.read(0x58);
@@ -560,6 +570,8 @@ int auditPage() {
     return 0;
 }
 
+#include "GaokunMpProof.inc"
+
 uint64_t usec() {
     uint64_t ns=0;
     absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
@@ -601,8 +613,11 @@ struct Trial {
         }
         return true;
     }
-    int run(uint64_t base) {
+    int run(uint64_t base,const Route &r,MpPageProof *proof) {
         if(!arena.layout(base) || !idle())return -255;
+        if(proof) {
+            if(int err=proof->verify(r,arena))return err;
+        } else if(!r.stable())return -221;
         arena.pinned=true;
         write(config,1);
         pair(dcbaa,base+dcbaaOff);
@@ -613,8 +628,14 @@ struct Trial {
         if(core.readPair(dcbaa)!=base+dcbaaOff || core.readPair(erstba)!=base+tableOff ||
             (core.readPair(erdp)&~15ull)!=base+events || (core.read(erstsz)&65535)!=1 ||
             (core.read(config)&255)!=1 || (core.read(iman)&2))return -222;
+        if(proof) {
+            if(int err=proof->verify(r,arena))return err;
+        }
         write(cmd,1);
         if(!wait(sts,1|fatal,0))return -223;
+        if(proof) {
+            if(int err=proof->verify(r,arena))return err;
+        }
         arena.p[cmdRing/4+3]=noop;
         __asm__ volatile("dsb sy":::"memory");
         sent=true;
@@ -652,16 +673,20 @@ struct Trial {
 int qualifyMP(bool runCommand,Window &context,Window &stage2) {
     if(!ml_get_interrupts_enabled())return -218;
     const bool audit=domainAuditRequested();
-    if((audit && runCommand) || (poolAuditRequested() && !audit))return -209;
+    const bool prove=pageProofRequested();
+    if((audit && runCommand) || (poolAuditRequested() && !audit) ||
+       (prove && (runCommand || audit || !nestedCheckRequested() || !contextCheckRequested() ||
+         !checkRequested() || gaokun_cover_mode()!=2)))return -209;
     Controller clocks;
     Trial test;
     Route route(context,stage2);
     unsigned mask=0;
     if(!clocks.gcc.open(0x100000,0xac000) || !clocks.clocked(mp,mask) ||
-       !test.core.open(mp.base,0xd000,!runCommand) || !test.idle())return -218;
+       !test.core.open(mp.base,0xd000,!runCommand && !prove) || !test.idle())return -218;
     const unsigned width=test.core.read(hwparams0)>>24,initial=test.core.read(gsts);
     gaokun_usb_log("MPAUDIT active=%u lowBase=%u aw=%u gsts=%x sid=%x",
         unsigned(runCommand),unsigned(vm_first_phys<(1ull<<32)),width,initial,mp.sid);
+    if(prove)gaokun_usb_log("MPONE isolated=1 host=0 pages=1 limit=1");
     gaokun_usb_checkpoint();
     const int path=route.inspect();
     if(audit) {
@@ -674,34 +699,49 @@ int qualifyMP(bool runCommand,Window &context,Window &stage2) {
         // An audit result never authorizes a hardware handoff.
         return path?path:-240;
     }
-    if(path || !runCommand)return path;
+    if(prove) {
+        // Never fall back from an unproven nested address to a direct PA.
+        if(path!=-237 || !(route.secondCtl&1) || (route.secondFsr&cbFaultBits))return -259;
+    } else if(path || !runCommand)return path;
     // Do not treat an unmatched default or a wildcard rule as a grant to MP.
     if(route.matches!=1 || route.slot!=8 || !DomainView::exactSid(route.smr,mp.sid) ||
        (route.control&(1u<<3)))return -254;
     if(width<36 || width>64 || (initial&busErrors) ||
        test.core.read(8)!=0x140000f1 || test.core.read(0x28)!=1)return -219;
     if(!test.arena.allocate())return -220;
-    // Only the already qualified direct path permits physical addressing.
+    // The only candidate on CB126 is this descriptor's address. It is
+    // unusable until all four translations independently match its PA.
     const uint64_t deviceBase=test.arena.physical;
+    MpPageProof proof{};
+    if(prove) {
+        gaokun_usb_log("MPONE begin=1");
+        gaokun_usb_checkpoint();
+        const int rc=proof.verify(route,test.arena);
+        proof.report(rc);
+        gaokun_usb_checkpoint();
+        if(rc)return rc;
+    }
     if(!test.arena.rings(deviceBase))return -255;
     gaokun_usb_log("MPPROBE page=1 wc=1 high=%u",unsigned(deviceBase>>32!=0));
     gaokun_usb_checkpoint();
-    if(!clocks.clocked(mp,mask) || !test.idle() || !route.stable() ||
+    if(!clocks.clocked(mp,mask) || !test.idle() || (!prove && !route.stable()) ||
        (test.core.read((mp.hcc>>16)*4)&0x010100ff)!=0x01000001)return -221;
     const auto start=usec();
     const unsigned first=test.core.read(mfindex)&0x3fff;
-    int rc=test.run(deviceBase);
+    int rc=test.run(deviceBase,route,prove?&proof:nullptr);
     const unsigned status=test.core.read(sts),gs=test.core.read(gsts);
     const unsigned ticks=((test.core.read(mfindex)&0x3fff)-first)&0x3fff;
     const unsigned ring=test.core.read(crcr)&15;
     const auto elapsed=usec()-start;
     const bool stopped=test.arena.pinned && test.stop();
     const unsigned fsr=route.global.read(0x48);
-    const bool stableAtStop=route.stable();
+    const int post=prove && stopped?proof.verify(route,test.arena):0;
+    const bool stableAtStop=prove?(stopped && !post):route.stable();
     const bool intact=stopped && test.arena.intact(deviceBase,test.sent);
     // Hold the page through both the memory check and the final route
     // observation. A change here must also be visible in MPSTOP.pinned.
-    const bool stableAfter=stableAtStop && route.stable();
+    const int final=prove && stableAtStop?proof.verify(route,test.arena):0;
+    const bool stableAfter=stableAtStop && (prove?!final:route.stable());
     const bool clean=stopped && intact && stableAfter && !fsr &&
         !(gs&busErrors) && !(status&fatal);
     if(clean)test.arena.pinned=false;
@@ -709,6 +749,7 @@ int qualifyMP(bool runCommand,Window &context,Window &stage2) {
     else if(stopped && !intact)rc=-256;
     else if(!rc && stableAtStop && !stableAfter)rc=-233;
     else if(!rc && (!clean || (status&1)))rc=-228;
+    if(prove)proof.report(post?post:final?final:rc);
     gaokun_usb_log("MPTEST db=%u events=%u type=%u code=%u match=%u us=%llu mf=%u",
         unsigned(test.sent),test.consumed,test.type,test.code,unsigned(test.matched),
         (unsigned long long)elapsed,ticks);

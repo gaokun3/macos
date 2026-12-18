@@ -679,7 +679,10 @@ bool publish() {
     }
     // #7607: an omitted guard must never let the full host use physical
     // ring pointers on the shared CB6 -> CB126 translation path.
-    if((host && (!check || !gkusb::nestedCheckRequested())) ||
+    if((gkusb::pageProofRequested() &&
+        (host || !gkusb::nestedCheckRequested() || gkusb::domainAuditRequested() ||
+         gkusb::poolAuditRequested())) ||
+       (host && (!check || !gkusb::nestedCheckRequested())) ||
        (gkusb::poolAuditRequested() && !gkusb::domainAuditRequested()) ||
        (gkusb::domainAuditRequested() && (host || !gkusb::nestedCheckRequested())) ||
        (gkusb::nestedCheckRequested() && !gkusb::contextCheckRequested()) ||
@@ -757,7 +760,10 @@ bool publish() {
         const int rc=nub->qualify(host);
         gaokun_usb_log("MPGATE host=%u rc=%d",unsigned(host),rc);
         gaokun_usb_checkpoint();
-        if(host && (rc || !checkHost())) {stage(-5,rc?rc:-229);return false;}
+        if((host || gkusb::pageProofRequested()) && (rc || !checkHost())) {
+            stage(-5,rc?rc:-229);
+            return false;
+        }
     }
     if(!host) {
         // HCRST completed and no inherited DMA ring is active. Do not

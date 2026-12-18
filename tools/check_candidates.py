@@ -14,6 +14,7 @@ from device_package import (
     MP_CB,
     MP_CHECK,
     MP_POOL,
+    MP_PROOF,
     MP_S2,
     MP_SWITCHES,
     PMAP_SLICE,
@@ -147,6 +148,15 @@ def check_mp_menus():
             "MP stage-2 option changed other arguments",
         )
         if mode == 2:
+            probe = f"{flags} {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1 {MP_PROOF}=1"
+            trial = tomllib.loads(menu("D39", single=True, flags=probe).decode())
+            validate_mp_update(options(probe))
+            require(
+                trial["entry"][0]["args"]
+                == nested["entry"][0]["args"] + f" {MP_PROOF}=1"
+                and len(trial["entry"][0]["args"]) < 1000,
+                "single-page trial changed other settings",
+            )
             audit = tomllib.loads(
                 menu(
                     "D39",
@@ -173,6 +183,17 @@ def check_mp_menus():
                 "MP pool inspection changed other arguments",
             )
     for release, flags in (
+        ("D39", f"gaokun-cover=2 {MP_PROOF}=1"),
+        (
+            "D39",
+            f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1 {MP_PROOF}=1",
+        ),
+        ("D39", f"{host}{' '.join(full)} {MP_PROOF}=1"),
+        ("D39", f"{probe} {MP_AUDIT}=1"),
+        ("D39", f"{probe} {MP_POOL}=1"),
+        ("D39", f"{probe} {MP_PROOF}=1"),
+        ("D39", f"{probe} {PMAP_SLICE}=1"),
+        ("D39", f"{probe} {D30_MASKED_BSD}"),
         (
             "D39",
             f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1 {MP_POOL}=1",
@@ -313,6 +334,10 @@ def check():
                         b"MPGATE host=",
                         b"MPTEST db=",
                         b"MPSTOP stopped=",
+                        MP_PROOF.encode() + b"\0",
+                        b"MPONE isolated=1 host=0 pages=1 limit=1",
+                        b"MPFMT bits=",
+                        b"MPPAGE rc=",
                         b"gfsr=%x intact=%u",
                         MP_CHECK.encode() + b"\0",
                         MP_CB.encode() + b"\0",

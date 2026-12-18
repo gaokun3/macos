@@ -24,6 +24,7 @@ from device_package import (
     MP_CB,
     MP_CHECK,
     MP_POOL,
+    MP_PROOF,
     MP_S2,
     MP_SWITCHES,
     PMAP_SLICE,
@@ -284,6 +285,20 @@ def deployment(slot, *, installed, reference=None, flags=""):
                     )
                 ),
                 "selected image lacks isolated MP domain audit",
+            )
+        if MP_PROOF in options(flags):
+            require(
+                MP_PROOF.encode() + b"\0" in image
+                and all(
+                    m in image
+                    for m in (
+                        b"MPONE isolated=1 host=0 pages=1 limit=1",
+                        b"MPFMT bits=",
+                        b"MPPAGE rc=",
+                        b"gfsr=%x intact=%u",
+                    )
+                ),
+                "selected image lacks isolated one-page MP verification",
             )
         if MP_POOL in options(flags):
             require(

@@ -600,6 +600,9 @@ def mp_qualification(events):
         "MPBANK",
         "MPPT",
         "MPPLAN",
+        "MPONE",
+        "MPFMT",
+        "MPPAGE",
         "MPPROBE",
         "MPTEST",
         "MPSTOP",
@@ -607,6 +610,7 @@ def mp_qualification(events):
     }
     fields = {}
     bank_checks = []
+    page_checks = []
     for line in events:
         name, _, data = line.removeprefix("GK3USB ").partition(" ")
         if name not in groups:
@@ -635,6 +639,8 @@ def mp_qualification(events):
                 continue
             fields[f"{name}.{key}"] = value
             row[key] = value
+        if name == "MPPAGE":
+            page_checks.append(row)
         if name == "MPLOOK":
             bank_checks.append({"look": row})
         elif (
@@ -919,7 +925,10 @@ def mp_qualification(events):
     # -237 is shared by an enabled second-stage MMU and context faults.
     # Report these independently. An enabled MMU does not tell us where
     # it maps the host page, and a clean pre-DMA FSR is not a DMA test.
-    if fields.get("MPGATE.rc") == -237 and fields.get("route") == "nested":
+    single_page = "MPONE.isolated" in fields or bool(page_checks)
+    if (fields.get("MPGATE.rc") == -237 or single_page) and fields.get(
+        "route"
+    ) == "nested":
         if fields.get("MPS2.valid") == 1:
             if fields.get("MPS2.enabled") in (0, 1):
                 fields["s2_translation_enabled"] = bool(fields["MPS2.enabled"])
@@ -930,8 +939,91 @@ def mp_qualification(events):
         if id0 is not None and 0 < id0 < 0xFFFFFFFF and id0 & (1 << 30):
             # IHI 0062D.c 4.1.1: ATOSNS is a negative capability.
             fields["atos_supported"] = not bool(id0 & (1 << 26))
-        if not any(k.startswith(("MPTEST.", "MPPROBE.", "MPSTOP.")) for k in fields):
+        if "MPGATE.rc" in fields and not any(
+            k.startswith(("MPTEST.", "MPPROBE.", "MPSTOP.")) for k in fields
+        ):
             fields["stopped_before_dma"] = True
+    if single_page:
+        # One page can only qualify the bounded command. A partial
+        # checkpoint must never be promoted to a general host handoff.
+        fields["gate_passed"] = False
+        fields["page_checks"] = page_checks
+        shift = fields.get("MPFMT.shift")
+        level = fields.get("MPPAGE.level")
+        geometry = {
+            (12, 1): 1,
+            (12, 2): 2,
+            (12, 3): 6,
+            (16, 2): 1,
+            (16, 3): 2,
+        }
+        n = geometry.get((shift, level))
+        checks = (
+            n is not None
+            and 32 <= fields.get("MPFMT.bits", 0) <= 36
+            and fields.get("MPFMT.first") == (1 if shift == 12 else 2)
+            and [e.get("passes") for e in page_checks] == [1, 6]
+            and all(
+                e.get("rc") == 0
+                and e.get("sub") == 4
+                and e.get("entries") == n
+                and e.get("level") == level
+                and e.get("shift") == shift
+                for e in page_checks
+            )
+        )
+        fields["single_page_verified"] = (
+            checks
+            and not fields.get("audit_only")
+            and fields.get("route") == "nested"
+            and fields.get("s2_translation_enabled") is True
+            and fields.get("s2_fault_seen") is False
+            and fields.get("probe_retired") is True
+            and fields.get("command_completed") is True
+            and all(
+                fields.get(k) == v
+                for k, v in {
+                    "MPONE.isolated": 1,
+                    "MPONE.begin": 1,
+                    "MPONE.host": 0,
+                    "MPONE.pages": 1,
+                    "MPONE.limit": 1,
+                    "MPAUDIT.active": 0,
+                    "MPPATH.sid": 0x800,
+                    "MPPATH.slot": 8,
+                    "MPPATH.cb": 6,
+                    "MPPATH.ext": 0,
+                    "MPPATH.hits": 1,
+                    "MPID.gfsr": 0,
+                    "MPCB.valid": 1,
+                    "MPCB.enabled": 0,
+                    "MPCB.fault": 0,
+                    "MPS2LINK.index": 126,
+                    "MPS2LINK.valid": 1,
+                    "MPS2ATTR.sameTag": 1,
+                    "MPS2ATTR.type": 0,
+                    "MPS2ATTR.va64": 1,
+                    "MPS2ATTR.s2va64": 1,
+                    "MPPROBE.page": 1,
+                    "MPPROBE.wc": 1,
+                    "MPCBPOST.cb": 6,
+                    "MPCBPOST.valid": 1,
+                    "MPCBPOST.stable": 1,
+                    "MPCBPOST.fault": 0,
+                    "MPS2POST.valid": 1,
+                    "MPS2POST.stable": 1,
+                    "MPS2POST.fault": 0,
+                    "MPGATE.host": 0,
+                    "MPGATE.rc": 0,
+                }.items()
+            )
+            and all(
+                not (fields.get(k + ".fsr", -1) & 0xC00001FE)
+                for k in ("MPCB", "MPS2", "MPCBPOST", "MPS2POST")
+            )
+            and "GK3USB cover isolated=1 stage=4 host=0" in events
+            and not any("cover stage=5" in e or "report truncated" in e for e in events)
+        )
     return fields
 
 
@@ -1547,6 +1639,12 @@ def main():
     if "mp_qualification" in summary:
         mp = summary["mp_qualification"]
         print("MP route and first command", mp)
+        if "single_page_verified" in mp:
+            print(
+                "MP isolated one-page command verified",
+                mp["single_page_verified"],
+                "host not qualified",
+            )
         if mp.get("audit_only"):
             print(
                 "MP isolated audit, inactive tables verified",

@@ -55,6 +55,7 @@ MP_CB = "gaokun-usb-cb"
 MP_S2 = "gaokun-usb-s2"
 MP_AUDIT = "gaokun-usb-audit"
 MP_POOL = "gaokun-usb-pool"
+MP_PROOF = "gaokun-usb-proof"
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -78,6 +79,7 @@ def options(raw):
                         MP_S2,
                         MP_AUDIT,
                         MP_POOL,
+                        MP_PROOF,
                     )
                     and v in ("0", "1")
                 )
@@ -88,6 +90,14 @@ def options(raw):
         )
         values[key] = v
     mode = values.get("gaokun-cover")
+    if MP_PROOF in values:
+        require(
+            mode == "2"
+            and values.get(MP_S2) == "1"
+            and MP_AUDIT not in values
+            and MP_POOL not in values,
+            "single-page MP check needs isolated mode, nested checks and no pool audit",
+        )
     if MP_POOL in values:
         require(
             values.get(MP_AUDIT) == "1",
@@ -116,7 +126,7 @@ def options(raw):
         require(mode in ("1", "2"), "MP options require the internal cover")
         require(
             mode == "1" or not set(values).intersection(MP_SWITCHES[:2]),
-            "isolated mode has no DMA",
+            "isolated mode disallows Apple host allocation options",
         )
     return {
         key: values[key]
@@ -129,6 +139,7 @@ def options(raw):
             MP_S2,
             MP_AUDIT,
             MP_POOL,
+            MP_PROOF,
         )
         if key in values
     }
