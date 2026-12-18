@@ -10,6 +10,7 @@ from device_package import (
     D30_MASKED_BSD,
     D31,
     MASKED_BSD,
+    MP_CB,
     MP_CHECK,
     MP_SWITCHES,
     PMAP_SLICE,
@@ -105,7 +106,22 @@ def check_mp_menus():
             before == after and len(after["entry"][0]["args"]) < 1000,
             "MP gate changed other arguments",
         )
+        context = tomllib.loads(
+            menu("D39", single=True, flags=flags + f" {MP_CHECK}=1 {MP_CB}=1").decode()
+        )
+        after["entry"][0]["args"] += f" {MP_CB}=1"
+        require(
+            context == after and len(context["entry"][0]["args"]) < 1000,
+            "MP context option changed other arguments",
+        )
     for release, flags in (
+        ("D39", f"gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 {MP_CB}=1"),
+        ("D39", f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=0 {MP_CB}=1"),
+        ("D39", f"gaokun-cover=1 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1"),
+        (
+            "D39",
+            f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1 {PMAP_SLICE}=1",
+        ),
         ("D39", f"gaokun-cover=1 {MP_CHECK}=1"),
         ("D39", f"gaokun-cover=1 gaokun-usb-gfsr=1 {MP_CHECK}=1"),
         (
@@ -210,6 +226,10 @@ def check():
                         b"MPTEST db=",
                         b"MPSTOP stopped=",
                         MP_CHECK.encode() + b"\0",
+                        MP_CB.encode() + b"\0",
+                        b"MPCBA cb=",
+                        b"MPCBPOST cb=",
+                        b"MPCBLIVE enabled=",
                         b"cover ring policy=",
                         b"attr=%u rx=%u",
                     )

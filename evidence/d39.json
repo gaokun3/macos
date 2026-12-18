@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "Guarded MP host mode 1 deployed and independently verified on p5 after #7010. No physical results for 36af41bd yet. The route, No-Op, Apple host and cover HID are separate stages.",
+  "qualification": "D39 CB6 attribute guard deployed and independently verified on p5 after #7094. The CBAR type, polled command, controller handoff and cover input have no physical evidence on bf9b5055 at installation.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "36af41bd556f051ea7c5e19fc855ff08919852cab34a4520dc22adc930f9c95f",
+    "sha256": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
     "bytes": 143065088,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,8 +12,8 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "36af41bd556f051ea7c5e19fc855ff08919852cab34a4520dc22adc930f9c95f",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "302112a624fccc43236703d8a80e32ad1420175c83e39527e408d32706fb7ca9",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "e3cc4b13302cba0e47bb14147f18afedda4a5a95c3ca11e4d6b088b609885884",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
@@ -41,7 +41,7 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
+  "previous": "36af41bd556f051ea7c5e19fc855ff08919852cab34a4520dc22adc930f9c95f",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
@@ -70,7 +70,8 @@
     "gaokun-cover=1",
     "gaokun-usb-wc=1",
     "gaokun-usb-gfsr=1",
-    "gaokun-usb-check=1"
+    "gaokun-usb-check=1",
+    "gaokun-usb-cb=1"
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
@@ -129,12 +130,12 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d32.macho": "36af41bd556f051ea7c5e19fc855ff08919852cab34a4520dc22adc930f9c95f",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "302112a624fccc43236703d8a80e32ad1420175c83e39527e408d32706fb7ca9",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "068728a96f1a3d08cafa93a238b69ddb2d482bccc5c1760da922e024b2776037"
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "e3cc4b13302cba0e47bb14147f18afedda4a5a95c3ca11e4d6b088b609885884",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "a74bcd5e8497a30395e716e34405b100f241ff4186474bd6a40e282feb83702f"
   },
   "selected_options": [
     "gaokun-digitizer=1",
@@ -143,10 +144,11 @@
     "gaokun-cover=1",
     "gaokun-usb-wc=1",
     "gaokun-usb-gfsr=1",
-    "gaokun-usb-check=1"
+    "gaokun-usb-check=1",
+    "gaokun-usb-cb=1"
   ],
-  "journal_after": 7010,
-  "journal_sha256_before": "7115e94fff472d5d228d935095a6739fa495bd5e0499ae5d06e682d9bac488f0",
+  "journal_after": 7094,
+  "journal_sha256_before": "8f9d6b6fed2f82dcd6d0b7bd359e12752c171d4548641c928e20f3b19d777e8f",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186060800,
@@ -1600,6 +1602,92 @@
         "vm_first_phys_lower_bound": "0xff000000"
       },
       "note": "All eight observed DMA register targets had WC pages and high addresses. One command doorbell. Zero observed interrupts, port 3 reset writes or device doorbells. Last MPBOOT readback precedes the panic by 1198 ms. No frame sample after host start. No proof of a 32-bit limit or an SMMU bypass route. Do not force low physical memory without an allocator that can supply it."
+    },
+    {
+      "boot": 7094,
+      "sha256": "8f9d6b6fed2f82dcd6d0b7bd359e12752c171d4548641c928e20f3b19d777e8f",
+      "records": 100,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 79670,
+      "panics": 0,
+      "resets": 0,
+      "first_windowserver_ms": 26455,
+      "first_login_ms": 26455,
+      "first_finder_ms": 40493,
+      "first_dock_ms": 40493,
+      "pm4_observed": true,
+      "a690_verified": true,
+      "last_completed_cpu_copies": 466,
+      "cover_input": {
+        "host_started_ms": null,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "power_transitions": [],
+      "mp_qualification": {
+        "MPFW.used": 14,
+        "MPFW.high": 8,
+        "MPFW.aw": 64,
+        "MPFW.ac64": 1,
+        "MPFW.gsts": 2122317825,
+        "MPAUDIT.active": 1,
+        "MPAUDIT.lowBase": 0,
+        "MPAUDIT.aw": 64,
+        "MPAUDIT.gsts": 2122317825,
+        "MPAUDIT.sid": 2048,
+        "MPID.cr0": 2163718,
+        "MPID.id0": 2080472788,
+        "MPID.id1": 1610612863,
+        "MPID.id2": 20753,
+        "MPID.gfsr": 0,
+        "MPPATH.sid": 2048,
+        "MPPATH.groups": 212,
+        "MPPATH.hits": 1,
+        "MPPATH.slot": 8,
+        "MPPATH.type": 0,
+        "MPPATH.cb": 6,
+        "MPPATH.ext": 0,
+        "MPCB.cb": 6,
+        "MPCB.valid": 1,
+        "MPCB.enabled": 0,
+        "MPCB.stall": 1,
+        "MPCB.fsr": 1024,
+        "MPCB.fault": 0,
+        "MPGATE.host": 1,
+        "MPGATE.rc": -215,
+        "route": "translation",
+        "gate_passed": false
+      },
+      "kernel_sha256": "36af41bd556f051ea7c5e19fc855ff08919852cab34a4520dc22adc930f9c95f",
+      "menu_sha256": "068728a96f1a3d08cafa93a238b69ddb2d482bccc5c1760da922e024b2776037",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1",
+        "gaokun-usb-wc=1",
+        "gaokun-usb-gfsr=1",
+        "gaokun-usb-check=1"
+      ],
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "cover": {
+        "stage": -5,
+        "rc": -215,
+        "irq": 0
+      },
+      "gate_ms": 30239,
+      "last_gpu_submit": [
+        758,
+        0
+      ],
+      "note": "One match for MP SID 0x800 at slot 8, TRANS to CB6. SCTLR.M=0, CFCFG=1 is a policy bit, FSR=0x400 has no fault. No CBAR read. Guard -215 before trial allocation, DB0, Apple host start or input. First observed Finder/Dock 40493 ms, no conclusion on login."
     }
   ],
   "local_timeout_comparison": {
@@ -1847,7 +1935,8 @@
           "gaokun-usb-check=1"
         ],
         "menu_sha256": "068728a96f1a3d08cafa93a238b69ddb2d482bccc5c1760da922e024b2776037",
-        "boot_tested": false
+        "boot_tested": true,
+        "observed_boot": 7094
       },
       "2": {
         "options": [
@@ -1867,7 +1956,7 @@
     "rollback_boot": 5331,
     "rollback_verified_both_slots": true,
     "deployed": true,
-    "boot_tested": false,
+    "boot_tested": true,
     "checks": {
       "missing": 0,
       "prelink_stubs": 0,
@@ -1885,10 +1974,73 @@
         7010
       ]
     },
-    "qualification": "Guarded MP host mode 1 deployed and independently verified on p5 after #7010. No physical results for 36af41bd yet. The route, No-Op, Apple host and cover HID are separate stages.",
+    "qualification": "D39 #7094 stopped before DMA on the CB6 translation route. No panic and desktop GPU verified. CBAR type unresolved. No cover input.",
     "active_mode": 1,
     "verified_files": 9,
     "journal_unchanged": true,
-    "journal_after": 7010
+    "journal_after": 7010,
+    "observed_boot": 7094
+  },
+  "mp_context": {
+    "kernel": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
+    "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
+    "menus": {
+      "1": {
+        "options": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=1",
+          "gaokun-usb-wc=1",
+          "gaokun-usb-gfsr=1",
+          "gaokun-usb-check=1",
+          "gaokun-usb-cb=1"
+        ],
+        "menu_sha256": "a74bcd5e8497a30395e716e34405b100f241ff4186474bd6a40e282feb83702f",
+        "boot_tested": false
+      },
+      "2": {
+        "options": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=2",
+          "gaokun-usb-gfsr=1",
+          "gaokun-usb-check=1",
+          "gaokun-usb-cb=1"
+        ],
+        "menu_sha256": "253f6a459f83e5f11cd77c76a3039651b4c16a510cb9fc022793a7ff1c7051e6",
+        "boot_tested": false
+      }
+    },
+    "previous_boot": 7094,
+    "verified_local_files": 9,
+    "rollback_boot": 5331,
+    "rollback_verified_both_slots": true,
+    "deployed": true,
+    "boot_tested": false,
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "candidate_packages": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 177,
+      "native_imports": 304,
+      "usb_pipe_methods": 4,
+      "journal_replay": [
+        6646,
+        6738,
+        6822,
+        6929,
+        7010,
+        7094
+      ]
+    },
+    "qualification": "D39 CB6 attribute guard deployed and independently verified on p5 after #7094. The CBAR type, polled command, controller handoff and cover input have no physical evidence on bf9b5055 at installation.",
+    "active_mode": 1,
+    "verified_files": 9,
+    "journal_unchanged": true,
+    "journal_after": 7094
   }
 }

@@ -2,7 +2,20 @@
 
 [D39 实机记录](../../evidence/d39.json) 的 #6738、#6822 共用 `2f1af431`。保留原生触控、EC 和按键。菜单不带 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`。不改 XNU 超时、调度、页表、壁纸和登录策略。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
 
-当前启动项为 D39 `36af41bd`，带 `gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1`。本地校验和 p5 独立回读已通过，尚待冷启动验证。未强制 32 位，保留 #5331 本地回退包。
+当前唯一启动项 D39 `bf9b5055` 相比 #7094 新增 `gaokun-usb-cb=1`，保留 `gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1`。本地编译、ABI 和 p5 的 9 个文件回读已通过。尚待实机冷启动。
+
+## #7094 实机结果与 CB6 检查
+
+[D39 #7094](../../evidence/d39.json) 使用 `36af41bd`。日志至 79.670 秒，100 条记录，零丢失、零 CRC 错误、零 panic。40.493 秒采到 Finder 和 Dock。A690 离屏自检与持续桌面渲染均通过，记录 758 次用户提交、466 次完成拷屏。最后几次 GPU 环采样忙，不能据此声称最后所有命令都已退休。触屏有输入，磁吸盖未枚举。
+
+30.239 秒检查返回 `-215`，此时尚未给 USB 主控安装测试环、发空命令或启动 AppleUSBXHCI。SID 0x800 在 212 个槽中仅命中槽 8，S2CR.TYPE=0，CB=6，SCTLR.M=0，FSR=0x400，GFSR=0。原 `MPCB.stall=1` 为故障处理策略 CFCFG，实际是否暂停看 FSR.SS 位 30。FSR 的 0x400 属于格式位。固件 ERDP 高位非零，DWC3 AWIDTH=64，AC64=1，XNU 的 lowBase=0。均不能作为全地址空间可用的证明。
+
+[高通 Linux 的直通处理](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c#L831-L850) 可将流指向关闭第一级转换、第二级直通的上下文。仅凭 TYPE=0 与 M=0 无法判别第二级。#7094 没有读取 CBAR，不能认定直通已经成立。新内核不复制 Linux 对 SMMU 的探测写入。
+
+- 在 #7094 参数上只加 `gaokun-usb-cb=1`。核对 ID0/1/2、动态匹配、槽 8 与 CB6。只有与实机证据一致时才从 [GR1.CBAR](https://github.com/torvalds/linux/blob/master/drivers/iommu/arm/arm-smmu/arm-smmu.h#L122-L139) 读取该路由的属性。4 KiB 步长下偏移为 0x1018。保留原检查点；若仅记录到 MPCB 就复位，不继续测试未经核验的路由。
+- 需要 `MPCBA valid=1 type=1 stalled=0 eligible=1` 且 SCTLR.M=0、FSR 无故障。实际分配前、提交前、停止后复核寄存器。空命令只发一次，`MPCBPOST stable=1 fault=0`、完成指针、成功码和停机复位须同时通过。若 Apple 接管后 panic，`MPCBLIVE` 与 MPBOOT 是同一份缓存样本，异常路径无 MMIO。没有开启新开关时对 CB6 仍返回 -215。
+- 若 `MPGATE.rc=0`，还要核实 `cover stage=5`、端口 3 复位、命令和设备门铃、IRQ、接口 2 与键盘和指针的实际输入。若在 No-Op 阶段返回 -226，先检查微帧变化和上下文故障位，不能归咎于 Apple HID。
+- 比较版本均保留 #5331 回退。检查不写 SMMU、不读私有页表、不更改中断超时或分区策略。
 
 ## #7010 实机结果
 
@@ -17,7 +30,7 @@
 [GaokunMpCheck.cpp](native/GaokunMpCheck.cpp) 和 [日志解码器](../../tools/journal.py) 用 `gaokun-usb-check=1` 独立控制，不改关中断或抢占阈值。需要 `gaokun-usb-gfsr=1`。两个模式都只读 APPS SMMU，访问本身仍有 EL2 复位风险。不得改流表、清故障或解引用固件 DMA 地址。
 
 1. 检查复位前 `MPFW` 与复位后 `MPAUDIT`。只记录固件指针非零及高位掩码、DWC3 总线地址宽度和状态。CRCR 读零不说明地址低。
-2. `MPID` 和 `MPPATH` 只读 GR0 标识、匹配及 SID 0x800 路由。位宽、寄存器页数和掩码按照 [Linux arm-smmu.c](https://github.com/torvalds/linux/blob/master/drivers/iommu/arm/arm-smmu/arm-smmu.c#L1681-L1735) 和 [Gaokun Linux arm-smmu.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/iommu/arm/arm-smmu/arm-smmu.h)。单一转换路由只读该上下文 SCTLR 和 FSR 并停止。即使 SCTLR.M 为零也不假定直通。未匹配流按 USFCFG 判读。模式 2 到此结束，不分配 DMA 或启动主控。
+2. `MPID` 和 `MPPATH` 只读 GR0 标识、匹配及 SID 0x800 路由。位宽、寄存器页数和掩码按照 [Linux arm-smmu.c](https://github.com/torvalds/linux/blob/master/drivers/iommu/arm/arm-smmu/arm-smmu.c#L1681-L1735) 和 [Gaokun Linux arm-smmu.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/iommu/arm/arm-smmu/arm-smmu.h)。默认对单一转换路由只读该上下文 SCTLR 和 FSR 并停止。仅显式开启 CB6 检查才核实第二级属性。未匹配流按 USFCFG 判读。模式 2 到此结束，不分配 DMA 或启动主控。
 3. 模式 1 要求 WC、可判定的直通路由、无故障、总线地址宽度至少 36 位，并核实 MP 时钟、所有权和寄存器状态。只使用一页 16 KiB 专用 WC 内存、两个 4 KiB scratchpad、单段事件环。关闭中断，提交一次 No-Op，限时 25 ms 检查命令完成事件的类型 33、成功码 1 和原命令指针。端口变化事件不算成功。参照 [DWC3 host.c](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/usb/dwc3/host.c)、[core.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/usb/dwc3/core.h)、[xhci.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/usb/host/xhci.h) 和 [Linux xhci-mem.c](https://github.com/torvalds/linux/blob/master/drivers/usb/host/xhci-mem.c#L2191-L2209)。
 4. `MPTEST` 记录完成码和微帧计数变化，`MPSTOP` 的 sts、crcr、gsts 取自停机前。停止、HCRST 及所有环清空通过后才释放专用页。停机无法确认时保留页，禁止 Apple 接管。只有 `mp_qualification.gate_passed=true` 且交接前复查通过才会尝试 Apple 驱动。键盘与指针仍须实测。
 
@@ -30,6 +43,8 @@
 | -222、-223、-224 | 环寄存器回读失败、主控未运行、运行中异常 |
 | -225、-226 | 完成事件不匹配、超时或事件段耗尽 |
 | -227、-228、-229 | 未确认停机、状态异常、Apple 交接前复查失败 |
+| -230、-231 | 与 #7094 的路由或几何不符、上下文已开启转换或存在故障 |
+| -232、-233 | CBAR 无效或不是第二级直通、交接前路由变化 |
 
 若门铃后无完成且微帧计数不动，核对 UTMI/PIPE 及主控时钟。计数推进但完成缺失时，结合路由、总线错误与地址宽度排查。空命令成功而 Apple 启动仍失败，改查 Apple 与受控环的配置差异及 IRQ 投递。
 
@@ -195,12 +210,12 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 export HOST=192.168.26.128
 base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
 # 仅检查路由，在 HCRST 后停机
-# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1" && make verify
-# 在 #7010 的选项上增加一次有条件的命令检查
-# make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1" && make verify
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1" && make verify
+# 在 #7094 的选项上增加 CB6 属性核验
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1" && make verify
 ```
 
-新日志须大于 #7010。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
+新日志须大于 #7094。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
 

@@ -74,7 +74,9 @@ struct Controller {
 namespace gkusb {
 int prepareCoverHost();
 bool checkRequested();
-int qualifyMP(bool runCommand);
+bool contextCheckRequested();
+constexpr uint32_t cbFaultBits=0xc00001feu;
+int qualifyMP(bool runCommand,Window &context);
 }
 extern "C" unsigned gaokun_cover_mode(void);
 extern "C" void gaokun_cover_start(void);

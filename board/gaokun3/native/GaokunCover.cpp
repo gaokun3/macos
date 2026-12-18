@@ -188,7 +188,11 @@ class GaokunCoverNub final:public IOService {
     // R35 GaokunUsbXhci.cpp:505-511. Only the global fault pair. This
     // separate CPU mapping is read-only; never acknowledge or retarget faults.
     gkusb::Window faults;
+    // Retain only the matched, read-only context window. When the No-Op
+    // qualifies CB6, check for a later fault during Apple activation too.
+    gkusb::Window mpContext;
     bool faultMapped=false;
+    bool watchContext=false;
     // Only the slot table and these two masks require the lock. Publish
     // one coherent value for the watcher and lockless journal snapshots.
     unsigned registered=0,enabled=0,route=0;
@@ -198,8 +202,9 @@ class GaokunCoverNub final:public IOService {
     // previous complete sample without waiting, logging or accessing MMIO.
     struct Activation {
         uint32_t ms,command,status,crcr,iman,port,fsr,syndrome;
+        uint32_t contextFault,contextEnabled,microframe,busStatus;
     };
-    Activation initial[9]{};
+    Activation initial[11]{};
     unsigned published=0;
     void observeActivation() {
         const unsigned i=get(published);
@@ -215,6 +220,12 @@ class GaokunCoverNub final:public IOService {
         if(faultMapped) {
             a.fsr=faults.read(0x48);
             a.syndrome=faults.read(0x54);
+        }
+        if(watchContext) {
+            a.contextFault=mpContext.read(0x58);
+            a.contextEnabled=mpContext.read(0)&1;
+            a.microframe=c.read(0x1000)&0x3fff;
+            a.busStatus=c.read(0xc118);
         }
         uint64_t now,freq;
         __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
@@ -300,9 +311,9 @@ class GaokunCoverNub final:public IOService {
             if(!ml_get_interrupts_enabled())break;
             unsigned clocks=0;
             if(!self->view.clocked(gkusb::mp,clocks))break;
-            // Existing IM1/2 watcher, scans 1,2,4,...256. No new wakeups
-            // or journal writes in the asynchronous host start window.
-            if(scans<256) {
+            // The last #7010 sample was 1198 ms old. Extend the existing
+            // power-of-two samples to scans 512/1024 for CB6. No new wakeups.
+            if(scans<(self->watchContext?1024u:256u)) {
                 ++scans;
                 if(!(scans&(scans-1)))self->observeActivation();
             }
@@ -335,6 +346,11 @@ class GaokunCoverNub final:public IOService {
         return busy?kIOReturnBusy:rc;
     }
 public:
+    int qualify(bool host) {
+        const int rc=gkusb::qualifyMP(host,mpContext);
+        watchContext=host && !rc && mpContext.mapping;
+        return rc;
+    }
     bool openView() {
         if(!view.gcc.open(0x100000,0xac000,true) || !view.core.open(mpBase,0xd000,true))return false;
         if(faultRequested)faultMapped=faults.open(0x15000000,0x58,true);
@@ -434,10 +450,16 @@ public:
         const unsigned n=get(published);
         if(!n || used<=0 || size_t(used)>=size)return;
         const auto &a=initial[n-1];
-        snprintf(s+used,size-size_t(used),
+        const auto room=size-size_t(used);
+        const int off=snprintf(s+used,room,
             "MPBOOT n=%u ms=%u cmd=%x sts=%x crcr=%x iman=%x port=%x valid=%u gfsr=%x synr1=%x\n",
             n,a.ms,a.command,a.status,a.crcr,a.iman,a.port,
             unsigned(faultMapped && a.fsr!=UINT32_MAX && a.syndrome!=UINT32_MAX),a.fsr,a.syndrome);
+        if(watchContext && off>0 && size_t(off)<room)
+            snprintf(s+used+off,room-size_t(off),
+                "MPCBLIVE enabled=%u fsr=%x fault=%u stalled=%u mf=%u gsts=%x\n",
+                a.contextEnabled,a.contextFault,unsigned((a.contextFault&gkusb::cbFaultBits)!=0),
+                (a.contextFault>>30)&1,a.microframe,a.busStatus);
     }
 };
 OSDefineMetaClassAndStructors(GaokunCoverNub,IOService)
@@ -610,7 +632,8 @@ bool publish() {
         stage(-1,-208);
         return false;
     }
-    if(check && (!faultRequested || lowRequested || (host && !wcRequested))) {
+    if((gkusb::contextCheckRequested() && !check) ||
+       (check && (!faultRequested || lowRequested || (host && !wcRequested)))) {
         stage(-1,-209);
         return false;
     }
@@ -677,7 +700,7 @@ bool publish() {
     if(check) {
         // No attachment of interrupts, IM1/2 scanning or Apple start()
         // until the MP-only probe has stopped and relinquished every ring.
-        const int rc=gkusb::qualifyMP(host);
+        const int rc=nub->qualify(host);
         gaokun_usb_log("MPGATE host=%u rc=%d",unsigned(host),rc);
         gaokun_usb_checkpoint();
         if(host && (rc || !checkHost())) {stage(-5,rc?rc:-229);return false;}

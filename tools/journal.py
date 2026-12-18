@@ -58,7 +58,15 @@ def mp_registers(text):
     fields = {}
     for line in text.splitlines():
         group, _, body = line.removeprefix("GK3USB ").partition(" ")
-        if group not in ("MPREG", "MPFAULT", "MPDMA", "MPIO", "MPBOOT", "MPBUF"):
+        if group not in (
+            "MPREG",
+            "MPFAULT",
+            "MPDMA",
+            "MPIO",
+            "MPBOOT",
+            "MPBUF",
+            "MPCBLIVE",
+        ):
             continue
         for key, raw in re.findall(r"\b(\w+)=([0-9a-f]{1,16})(?= |$)", body):
             if key in {
@@ -69,6 +77,8 @@ def mp_registers(text):
                 "port",
                 "clocks",
                 "gfsr",
+                "fsr",
+                "gsts",
                 "synr1",
                 "rings",
                 "high",
@@ -570,6 +580,8 @@ def mp_qualification(events):
         "MPID",
         "MPPATH",
         "MPCB",
+        "MPCBA",
+        "MPCBPOST",
         "MPPROBE",
         "MPTEST",
         "MPSTOP",
@@ -608,6 +620,36 @@ def mp_qualification(events):
         fields["route"] = {0: "translation", 1: "bypass", 2: "fault"}.get(
             route, "unknown"
         )
+    # #7094 recorded only SCTLR and FSR. Keep the old raw route when
+    # there is no CBAR evidence. CFCFG is a mode, not FSR.SS.
+    context_ok = False
+    if route == 0 and "MPCBA.type" in fields:
+        expected = {
+            "MPPATH.sid": 0x800,
+            "MPPATH.hits": 1,
+            "MPPATH.slot": 8,
+            "MPPATH.cb": 6,
+            "MPCB.cb": 6,
+            "MPCB.valid": 1,
+            "MPCB.enabled": 0,
+            "MPCB.fault": 0,
+            "MPCBA.cb": 6,
+            "MPCBA.valid": 1,
+            "MPCBA.type": 1,
+            "MPCBA.stalled": 0,
+            "MPCBA.eligible": 1,
+        }
+        if all(fields.get(k) == v for k, v in expected.items()) and not (
+            fields.get("MPCB.fsr", -1) & 0xC00001FE
+        ):
+            fields["route"] = "bypass_via_cb"
+            context_ok = (
+                fields.get("MPCBPOST.cb") == 6
+                and fields.get("MPCBPOST.valid") == 1
+                and fields.get("MPCBPOST.stable") == 1
+                and fields.get("MPCBPOST.fault") == 0
+                and not (fields.get("MPCBPOST.fsr", -1) & 0xC00001FE)
+            )
     if "MPTEST.match" in fields:
         fields["command_completed"] = all(
             fields.get("MPTEST." + k) == v
@@ -616,7 +658,7 @@ def mp_qualification(events):
     fields["gate_passed"] = (
         fields.get("MPGATE.host") == 1
         and fields.get("MPGATE.rc") == 0
-        and fields.get("route") == "bypass"
+        and (fields.get("route") == "bypass" or context_ok)
         and fields.get("command_completed") is True
         and fields.get("MPSTOP.stopped") == 1
         and fields.get("MPSTOP.pinned") == 0

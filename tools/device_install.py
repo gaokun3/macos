@@ -20,6 +20,7 @@ from device import OUT
 from device_package import (
     BACKUP,
     D31,
+    MP_CB,
     MP_CHECK,
     MP_SWITCHES,
     PMAP_SLICE,
@@ -237,6 +238,15 @@ def deployment(slot, *, installed, reference=None, flags=""):
                     for marker in (b"MPAUDIT active=", b"MPTEST db=", b"MPGATE host=")
                 ),
                 "selected image lacks the MP route and No-Op guard",
+            )
+        if MP_CB in options(flags):
+            require(
+                MP_CB.encode() + b"\0" in image
+                and all(
+                    marker in image
+                    for marker in (b"MPCBA cb=", b"MPCBPOST cb=", b"MPCBLIVE enabled=")
+                ),
+                "selected image lacks the MP context guard",
             )
     if PMAP_SLICE in options(flags):
         image = (root / D31).read_bytes()

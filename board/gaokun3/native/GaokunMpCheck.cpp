@@ -23,25 +23,46 @@ bool checkRequested() {
     unsigned requested=0;
     return PE_parse_boot_argn("gaokun-usb-check",&requested,sizeof(requested)) && requested==1;
 }
+bool contextCheckRequested() {
+    unsigned requested=0;
+    return PE_parse_boot_argn("gaokun-usb-cb",&requested,sizeof(requested)) && requested==1;
+}
 
 namespace {
 constexpr unsigned apps=0x15000000,aperture=0x100000;
 constexpr unsigned gsts=0xc118,hwparams0=0xc140,mfindex=0x1000;
 constexpr unsigned busErrors=(1u<<4)|(1u<<5); // address valid, CSR timeout
 constexpr unsigned bypass=1,translate=0,fault=2;
+// arm-smmu.h: CBAR.TYPE == S1_TRANS_S2_BYPASS and SCTLR.M == 0.
+// qcom_smmu_cfg_probe uses this combination to emulate bypass. Do not
+// reproduce the Linux probe writes. Only a successful DMA test can
+// qualify this path for the Apple host.
+constexpr bool cbBypass(unsigned cbar,unsigned sctlr,unsigned fsr) {
+    return ((cbar>>16)&3)==1 && !(sctlr&1) && !(fsr&cbFaultBits);
+}
+static_assert(cbBypass(1u<<16,1u<<7,0x400) && !cbBypass(0,0,0));
+static_assert(!cbBypass(1u<<16,1,0) && !cbBypass(1u<<16,0,1u<<30));
+static_assert(!cbBypass(2u<<16,0,0) && !cbBypass(3u<<16,0,0));
 
 // No write method. Every mapping of the APPS SMMU is read-only.
 struct Route {
-    Window global,bank;
+    Window global;
+    Window &bank;
+    explicit Route(Window &context):bank(context){}
     unsigned control=0,id0=0,id1=0,id2=0;
     unsigned matches=0,kind=3,cb=0,slot=0,smr=0,s2cr=0;
+    unsigned cbarOff=0,cbar=0,sctlr=0;
 
     bool stable() const {
-        return global.read(0)==control && !global.read(0x48) &&
-            (!matches || (global.read(0x800+4*slot)==smr && global.read(0xc00+4*slot)==s2cr));
+        if(global.read(0)!=control || global.read(0x48))return false;
+        if(matches && (global.read(0x800+4*slot)!=smr || global.read(0xc00+4*slot)!=s2cr))return false;
+        if(kind==bypass)return true;
+        return kind==translate && cbarOff && global.read(cbarOff)==cbar &&
+            bank.read(0)==sctlr && cbBypass(cbar,sctlr,bank.read(0x58));
     }
     int inspect() {
-        if(!global.open(apps,0x1000,true))return -210;
+        const bool inspectCB=contextCheckRequested();
+        if(!global.open(apps,inspectCB?0x2000:0x1000,true))return -210;
         control=global.read(0);
         id0=global.read(0x20);
         id1=global.read(0x24);
@@ -85,16 +106,35 @@ struct Route {
             // Only inspect the matched bank. Never read TTBR, FAR, page
             // tables or unrelated banks, never acknowledge a fault.
             if(cb>=banks || !bank.open(apps+aperture/2+cb*stride,0x5c,true))return -214;
-            const unsigned sctlr=bank.read(0),fsr=bank.read(0x58);
+            sctlr=bank.read(0);
+            const unsigned fsr=bank.read(0x58);
             gaokun_usb_log("MPCB cb=%u valid=%u enabled=%u stall=%u fsr=%x fault=%u",
                 cb,unsigned(sctlr!=UINT32_MAX && fsr!=UINT32_MAX),sctlr&1,(sctlr>>7)&1,
-                fsr,unsigned((fsr&0xc00001feu)!=0));
-            // Even M=0 doesn't prove that the firmware maps this bus address.
-            return -215;
-        }
-        if(kind!=bypass)return -216;
+                fsr,unsigned((fsr&cbFaultBits)!=0));
+            if(!inspectCB)return -215;
+            gaokun_usb_checkpoint(); // preserve the known checkpoint before a new EL2 read
+            // Only extend the probe for the MP stream and bank observed
+            // on #7094. Derive the address from ID1 and the live match.
+            if(matches!=1 || slot!=8 || cb!=6 || id0!=0x7c017ed4u ||
+               id1!=0x6000007fu || id2!=0x5111 || extended || stride!=4096)return -230;
+            if((sctlr&1) || (fsr&cbFaultBits))return -231;
+            cbarOff=stride+4*cb;
+            cbar=global.read(cbarOff);
+            const bool eligible=cbBypass(cbar,sctlr,fsr);
+            gaokun_usb_log("MPCBA cb=%u valid=%u type=%u stallMode=%u stalled=%u eligible=%u",
+                cb,unsigned(cbar!=UINT32_MAX),(cbar>>16)&3,(sctlr>>7)&1,(fsr>>30)&1,unsigned(eligible));
+            gaokun_usb_checkpoint();
+            if(!eligible)return -232;
+        } else if(kind!=bypass)return -216;
         if(gfsr || !stable() || ((id2>>4)&15)<1 || ((id2>>4)&15)>6)return -217;
         return 0;
+    }
+    void reportContext(bool stableAfter) const {
+        if(!cbarOff)return;
+        const auto fsr=bank.read(0x58);
+        gaokun_usb_log("MPCBPOST cb=%u stable=%u valid=%u fsr=%x fault=%u stalled=%u",cb,
+            unsigned(stableAfter),unsigned(fsr!=UINT32_MAX),fsr,unsigned((fsr&cbFaultBits)!=0),
+            (fsr>>30)&1);
     }
 };
 
@@ -229,11 +269,11 @@ struct Trial {
 };
 }
 
-int qualifyMP(bool runCommand) {
+int qualifyMP(bool runCommand,Window &context) {
     if(!ml_get_interrupts_enabled())return -218;
     Controller clocks;
     Trial test;
-    Route route;
+    Route route(context);
     unsigned mask=0;
     if(!clocks.gcc.open(0x100000,0xac000) || !clocks.clocked(mp,mask) ||
        !test.core.open(mp.base,0xd000,!runCommand) || !test.idle())return -218;
@@ -259,8 +299,9 @@ int qualifyMP(bool runCommand) {
     const auto elapsed=usec()-start;
     const bool stopped=test.stop();
     const unsigned fsr=route.global.read(0x48);
+    const bool stableAfter=route.stable();
     if(!stopped)rc=-227; // Keep the page wired on an uncertain halt.
-    else if((status&(fatal|1)) || (gs&busErrors) || fsr || !route.stable()) {
+    else if((status&(fatal|1)) || (gs&busErrors) || fsr || !stableAfter) {
         if(!rc)rc=-228;
     }
     gaokun_usb_log("MPTEST db=%u events=%u type=%u code=%u match=%u us=%llu mf=%u",
@@ -268,6 +309,8 @@ int qualifyMP(bool runCommand) {
         (unsigned long long)elapsed,ticks);
     gaokun_usb_log("MPSTOP stopped=%u pinned=%u sts=%x crcr=%x gsts=%x gfsr=%x",
         unsigned(stopped),unsigned(test.arena.pinned),status,ring,gs,fsr);
+    route.reportContext(stableAfter);
+    if(!rc && !route.stable())return -233;
     return rc;
 }
 }

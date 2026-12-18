@@ -51,6 +51,7 @@ PMAP_SLICE = "gaokun-pmap-slice"
 SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer", *PARALLEL_SWITCHES, PMAP_SLICE)
 MP_SWITCHES = ("gaokun-usb-wc", "gaokun-usb-32bit", "gaokun-usb-gfsr")
 MP_CHECK = "gaokun-usb-check"
+MP_CB = "gaokun-usb-cb"
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -64,7 +65,7 @@ def options(raw):
         require(
             key not in values
             and (
-                (key in (*SWITCHES, *MP_SWITCHES, MP_CHECK) and v in ("0", "1"))
+                (key in (*SWITCHES, *MP_SWITCHES, MP_CHECK, MP_CB) and v in ("0", "1"))
                 or token == "gaokun-cover=2"
                 or token == D30_MASKED_BSD
             ),
@@ -72,6 +73,10 @@ def options(raw):
         )
         values[key] = v
     mode = values.get("gaokun-cover")
+    if MP_CB in values:
+        require(
+            values.get(MP_CHECK) == "1", "CBAR inspection requires the MP command guard"
+        )
     if MP_CHECK in values:
         require(
             mode in ("1", "2")
@@ -88,7 +93,7 @@ def options(raw):
         )
     return {
         key: values[key]
-        for key in (*SWITCHES, MASKED_BSD, *MP_SWITCHES, MP_CHECK)
+        for key in (*SWITCHES, MASKED_BSD, *MP_SWITCHES, MP_CHECK, MP_CB)
         if key in values
     }
 
