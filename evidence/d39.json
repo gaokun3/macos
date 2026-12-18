@@ -1,6 +1,6 @@
 {
   "release": "D39",
-  "qualification": "The first D39 reached MP host start then panicked at boot #6313. The replacement D39 with separate IM0 and IM1/2 dispatch is installed and verified on p5. It has not been boot-tested.",
+  "qualification": "D39 cd3b64e2 is installed and verified on p5. One reported early reset left no new journal header. Execution of the revised cover path and panic trace remains unverified. Boot #6313 belongs to the previous image.",
   "kernel": {
     "build": "26C5035r",
     "sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
@@ -19,7 +19,25 @@
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": false,
+  "boot_tested": true,
+  "boot_verified": false,
+  "unlogged_attempts": [
+    {
+      "date": "2026-12-18",
+      "commit": "377f966",
+      "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
+      "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
+      "source": "Owner reported an automatic reset and read-only logs/verify results. Local journal and installed manifest match.",
+      "verified_files": 9,
+      "result": "early_reset_no_new_header",
+      "boot": null,
+      "last_recorded_boot": 6313,
+      "journal_sha256_after": "7f0d71856f17b63dda499fb57d3d228fb777d1ec445a36e6b891d99bf92b7c4c",
+      "new_header": false,
+      "cause": null,
+      "note": "No persistent start record. The exact reset point is unknown. No new cover or GK3BT observations. Do not reuse the previous panic."
+    }
+  ],
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
