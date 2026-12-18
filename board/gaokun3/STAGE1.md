@@ -2,7 +2,28 @@
 
 [D39 实机记录](../../evidence/d39.json) 的 #6738、#6822 共用 `2f1af431`。保留原生触控、EC 和按键。菜单不带 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`。不改 XNU 超时、调度、页表、壁纸和登录策略。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
 
-当前唯一启动项 D39 `bf9b5055` 相比 #7094 新增 `gaokun-usb-cb=1`，保留 `gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1`。本地编译、ABI 和 p5 的 9 个文件回读已通过。尚待实机冷启动。
+## #7194 实机与下一轮
+
+[实机 D39 #7194](../../evidence/d39.json) 使用 `bf9b5055`。至 67.578 秒共 96 条，零丢失、零 CRC 错误、零 panic。44.253 秒采到 Finder 和 Dock。A690 桌面渲染通过，505 次用户提交、390 次完成拷屏。30.367 秒 `MPGATE.rc=-232`，驱动按设计停止。此次没有 MPTEST、主控接管或 HID 枚举，无法据此判定空命令失败。
+
+[Arm IHI 0062D.c 第 247 页](https://documentation-service.arm.com/static/5f900d34f86e16515cdc08fb#page=247) 说明 TYPE=3 用 CBAR[15:8] 指向第二级。目标必须为 TYPE=0，VMID 必须匹配。[第 49 页](https://documentation-service.arm.com/static/5f900d34f86e16515cdc08fb#page=49) 将两级转换的启用状态分开定义。#7194 只确认第一级 M=0。ID1.NUMS2CB=0 代表没有专用的第二级上下文，通用上下文仍能承担第二级。
+
+[新检查](native/GaokunMpCheck.cpp) 以 `gaokun-usb-s2=1` 独立启用。仅对已核对的 SID 0x800、槽 8 和 CB6 的 TYPE=3 路径，沿实机链接只读检查第二级。禁止访问 CB15、越界、回指、不匹配的上下文，拒绝不支持的 VMID 模式，不记录标签值或地址。保留第一级检查点。只读仍有触发 EL2 复位的风险。
+
+| 记录 | 判据与后续 |
+|---|---|
+| `MPS2LINK`、`MPS2ATTR` | 检查目标、布局、TYPE 和标签是否匹配。-234 为链接或平台检查不通过，-235 为属性或匹配异常。 |
+| `MPS2` | -236 为无法可靠读回，-237 为转换开启或有故障，-238 为不满足本次保守的双 VA64 限制。任何一项不通过都不会申请测试环。不会读页表或重写流表。 |
+| `MPTEST`、`MPSTOP`、`MPS2POST` | 两级转换均关闭且状态稳定时，模式 1 才能发一次 No-Op。要求类型 33、成功码 1、命令指针匹配、停机复位及两级无故障，之后才尝试 Apple 接管。模式 2 不发命令。 |
+| `MPS2LIVE` | 若 Apple 接管后 panic，使用已有线程的缓存快照核对第二级故障，异常路径不访问寄存器。 |
+
+## 共享白板 §3b 复核
+
+- [Pipa 的当前源码](https://github.com/DevEslam1/UniXNU-pipa-macos27/blob/e0a4a456327e6bd4473e31fad5fede8803637b80/package/PipaUsbHost.cpp#L380-L405) 接受已有的第一级关闭、第二级直通配置时要求 TYPE=1，不能证明本机 TYPE=3 已直通。高位上下文重绑需要独立审计。Linux 在 p12 的权限不能直接推定为 XNU 的权限。
+- [Pipa 的传输目标脚本](https://github.com/DevEslam1/UniXNU-pipa-macos27/blob/e0a4a456327e6bd4473e31fad5fede8803637b80/scripts/patch-xhci-single-ir.py) 的 11 处原指令在 `bf9b5055` 和 `83fbf0ef` 中按符号边界逐项匹配。普通请求 prepare 6 处、addTD 1 处、稀疏请求 1 处、等时请求 3 处。本轮未改指令。它们作用于传输阶段，不会解除 -232。
+- [一加 #378](https://github.com/yzddmr6/onepluspad-2pro-macos/issues/378) 的中断上下文问题在本机也有静态依据。槽 361 的 `filterOccurred` 于 0xfffffff00b45fa60 调用 `ml_at_interrupt_context`，非中断线程会跳过虚函数 `signalInterrupt`。该方法在 IOFilterInterruptEventSource 虚表 +600 字节，目标 0xfffffff00c10ba40。若空命令通过而 IMAN1 挂起、ERDP1 不前进，优先对照 [TB710FU #3](https://github.com/limingerf/UniXNU-tb710fu/pull/3) 的硬中断转发，保留来源 0 的清源顺序。不能直接移植外板 GIC 地址。
+- 本机镜像没有 `dma-noncoherent` 字符串。槽 336 已核对为 `getDMACommand`。若控制传输开始后出现陈旧数据，再按实际调用检查 IODMACommand 对调用者缓冲的缓存管理。#6646、#6738、#7094、#7194 均记录 `HIDRM_PolicyEnabled = No(0)`，未证明锁屏策略拦截输入，不放宽系统策略。
+- [X13s 的 PureDarwin #187](https://github.com/PureDarwin/PureDarwin/pull/187) 采用 RavynXHCIPort。可参考电平中断确认顺序与热插拔。该项目未提供本机 CB6 的配置证明。
 
 ## #7094 实机结果与 CB6 检查
 
@@ -187,7 +208,7 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 
 ### D38 短测与判读
 
-手动冷启动，进入 Finder 并等 5 秒，在同一列表滚动、拖窗各约 10 秒，查看停手延迟、画面完整性和撕裂。明显发热、花屏或卡住时停止。回 p12 后运行 `make logs HOST=192.168.26.128`，只判读大于 5799 的 D38 新记录。回退使用 `make restore-d37 HOST=192.168.26.128`，目标是 #5331，保留 D36.3 的独立回退入口。
+手动冷启动，进入 Finder 并等 5 秒，在同一列表滚动、拖窗各约 10 秒，查看停手延迟、画面完整性和撕裂。明显发热、花屏或卡住时停止。回 p12 后运行 `make logs HOST=192.168.6.188`，只判读大于 5799 的 D38 新记录。回退使用 `make restore-d37 HOST=192.168.6.188`，目标是 #5331，保留 D36.3 的独立回退入口。
 
 - [工作线程](native/GaokunParallel.cpp) 在桌面和首帧确认后才启动，最多三个辅助线程和一个调用者共享任务。映射引用保留到所有参与者完成。任务池忙、上下文不允许睡眠或开关关闭时走串行路径。
 - `gaokun-parallel-present=1` 将缓存刷新切成 512 KiB 段，全部完成后再按源图 16 行一组旋转。写入仍为单缓冲 GOP，未实现 DPU 翻页或 GPU 零拷贝。`gaokun-parallel-cache=1` 仅拆分 4 到 256 MiB 的导入区缓存维护，沿用 A650 每页原始操作及屏障，不跳过缓存同步，不改变 SMMU。
@@ -207,15 +228,15 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 以下是新内核的两种互斥菜单。只有获得对应授权后才能选择其中一种。沿用 D37 #5331 的独立回退包。
 
 ```sh
-export HOST=192.168.26.128
+export HOST=192.168.6.188
 base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
 # 仅检查路由，在 HCRST 后停机
-# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1" && make verify
-# 在 #7094 的选项上增加 CB6 属性核验
-# make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1" && make verify
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1" && make verify
+# 在 #7194 的选项上增加嵌套上下文检查
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1" && make verify
 ```
 
-新日志须大于 #7094。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
+新日志须大于 #7194。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
 
@@ -227,10 +248,10 @@ base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
 | `gaokun-bl=1` | 先在中等亮度附近小幅调节，确认两侧一致、无闪屏，`BL.stage=4`、`req` 和 `ok` 增长、`failed=0`。若只有 stage=3，未获得 AppleARMBacklight 类匹配。若 req=0，查 macOS CoreBrightness 路由和权限。 |
 | `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1` | 主控运行模式默认请求 WC。接好磁吸盖，进桌面后试打字、移动、点按、双指滚动。检查 `cover_steps`、`COVER.stage=5`、`irq` 增长、`HID.reg=1`，`ifs` 的 0x4 位表示接口 2 读线程，0x1 位表示辅助接口。需要 `kb` 和 `pad` 都有增长、`err=0` 和真实交互。没有记录按键内容或触点坐标。 |
 
-**首选回退至 D37 #5331**，保留原生触摸、电池和实体键。仅从原 Ubuntu p12 执行部署。若需更早的 D36.3 #4679，另用 `make restore-d363 HOST=192.168.26.128`。
+**首选回退至 D37 #5331**，保留原生触摸、电池和实体键。仅从原 Ubuntu p12 执行部署。若需更早的 D36.3 #4679，另用 `make restore-d363 HOST=192.168.6.188`。
 
 ```sh
-make restore-d37 HOST=192.168.26.128
+make restore-d37 HOST=192.168.6.188
 ```
 
 ## 驱动边界

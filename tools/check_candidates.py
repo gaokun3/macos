@@ -12,6 +12,7 @@ from device_package import (
     MASKED_BSD,
     MP_CB,
     MP_CHECK,
+    MP_S2,
     MP_SWITCHES,
     PMAP_SLICE,
     SWITCHES,
@@ -114,7 +115,23 @@ def check_mp_menus():
             context == after and len(context["entry"][0]["args"]) < 1000,
             "MP context option changed other arguments",
         )
+        nested = tomllib.loads(
+            menu(
+                "D39", single=True, flags=flags + f" {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1"
+            ).decode()
+        )
+        context["entry"][0]["args"] += f" {MP_S2}=1"
+        require(
+            nested == context and len(nested["entry"][0]["args"]) < 1000,
+            "MP stage-2 option changed other arguments",
+        )
     for release, flags in (
+        ("D39", f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_S2}=1"),
+        ("D39", f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=0 {MP_S2}=1"),
+        (
+            "D39",
+            f"gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-32bit=1 {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1",
+        ),
         ("D39", f"gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 {MP_CB}=1"),
         ("D39", f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=0 {MP_CB}=1"),
         ("D39", f"gaokun-cover=1 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1"),
@@ -230,6 +247,12 @@ def check():
                         b"MPCBA cb=",
                         b"MPCBPOST cb=",
                         b"MPCBLIVE enabled=",
+                        MP_S2.encode() + b"\0",
+                        b"MPS2LINK index=",
+                        b"MPS2ATTR valid=",
+                        b"MPS2 valid=",
+                        b"MPS2POST stable=",
+                        b"MPS2LIVE enabled=",
                         b"cover ring policy=",
                         b"attr=%u rx=%u",
                     )

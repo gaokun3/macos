@@ -1,6 +1,6 @@
 {
   "release": "D39",
-  "qualification": "D39 CB6 attribute guard deployed and independently verified on p5 after #7094. The CBAR type, polled command, controller handoff and cover input have no physical evidence on bf9b5055 at installation.",
+  "qualification": "D39 #7194 stopped before testing DMA on a nested CB6 route. No panic and sustained desktop GPU verified. No cover enumeration.",
   "kernel": {
     "build": "26C5035r",
     "sha256": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
@@ -19,7 +19,7 @@
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": false,
+  "boot_tested": true,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -1688,6 +1688,99 @@
         0
       ],
       "note": "One match for MP SID 0x800 at slot 8, TRANS to CB6. SCTLR.M=0, CFCFG=1 is a policy bit, FSR=0x400 has no fault. No CBAR read. Guard -215 before trial allocation, DB0, Apple host start or input. First observed Finder/Dock 40493 ms, no conclusion on login."
+    },
+    {
+      "boot": 7194,
+      "sha256": "51532e1285b812c8dc39bedf3b737ab318720ce62da4f8804d1f15334bddd445",
+      "records": 96,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 67578,
+      "panics": 0,
+      "resets": 0,
+      "first_windowserver_ms": 26742,
+      "first_login_ms": 26742,
+      "first_finder_ms": 44253,
+      "first_dock_ms": 44253,
+      "pm4_observed": true,
+      "a690_verified": true,
+      "last_completed_cpu_copies": 390,
+      "cover_input": {
+        "host_started_ms": null,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "power_transitions": [],
+      "mp_qualification": {
+        "MPFW.used": 14,
+        "MPFW.high": 8,
+        "MPFW.aw": 64,
+        "MPFW.ac64": 1,
+        "MPFW.gsts": 2122317825,
+        "MPAUDIT.active": 1,
+        "MPAUDIT.lowBase": 0,
+        "MPAUDIT.aw": 64,
+        "MPAUDIT.gsts": 2122317825,
+        "MPAUDIT.sid": 2048,
+        "MPID.cr0": 2163718,
+        "MPID.id0": 2080472788,
+        "MPID.id1": 1610612863,
+        "MPID.id2": 20753,
+        "MPID.gfsr": 0,
+        "MPPATH.sid": 2048,
+        "MPPATH.groups": 212,
+        "MPPATH.hits": 1,
+        "MPPATH.slot": 8,
+        "MPPATH.type": 0,
+        "MPPATH.cb": 6,
+        "MPPATH.ext": 0,
+        "MPCB.cb": 6,
+        "MPCB.valid": 1,
+        "MPCB.enabled": 0,
+        "MPCB.stall": 1,
+        "MPCB.fsr": 1024,
+        "MPCB.fault": 0,
+        "MPCBA.cb": 6,
+        "MPCBA.valid": 1,
+        "MPCBA.type": 3,
+        "MPCBA.stallMode": 1,
+        "MPCBA.stalled": 0,
+        "MPCBA.eligible": 0,
+        "MPGATE.host": 1,
+        "MPGATE.rc": -232,
+        "route": "translation",
+        "gate_passed": false
+      },
+      "kernel_sha256": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
+      "menu_sha256": "a74bcd5e8497a30395e716e34405b100f241ff4186474bd6a40e282feb83702f",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1",
+        "gaokun-usb-wc=1",
+        "gaokun-usb-gfsr=1",
+        "gaokun-usb-check=1",
+        "gaokun-usb-cb=1"
+      ],
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "cover": {
+        "stage": -5,
+        "rc": -232,
+        "irq": 0
+      },
+      "gate_ms": 30367,
+      "last_gpu_submit": [
+        505,
+        0
+      ],
+      "note": "SID 0x800 matched slot 8 to CB6, M=0, FSR=0x400, CBAR.TYPE=3. Stage 2 link not sampled. Guard -232 before No-Op, USB IRQ or AppleUSBXHCI start. HIDRM policy logged disabled. No evidence of DMA trial failure or HID rejection on this boot."
     }
   ],
   "local_timeout_comparison": {
@@ -1713,7 +1806,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": false,
+  "current_options_boot_tested": true,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -1997,7 +2090,8 @@
           "gaokun-usb-cb=1"
         ],
         "menu_sha256": "a74bcd5e8497a30395e716e34405b100f241ff4186474bd6a40e282feb83702f",
-        "boot_tested": false
+        "boot_tested": true,
+        "observed_boot": 7194
       },
       "2": {
         "options": [
@@ -2018,7 +2112,7 @@
     "rollback_boot": 5331,
     "rollback_verified_both_slots": true,
     "deployed": true,
-    "boot_tested": false,
+    "boot_tested": true,
     "checks": {
       "missing": 0,
       "prelink_stubs": 0,
@@ -2037,10 +2131,93 @@
         7094
       ]
     },
-    "qualification": "D39 CB6 attribute guard deployed and independently verified on p5 after #7094. The CBAR type, polled command, controller handoff and cover input have no physical evidence on bf9b5055 at installation.",
+    "qualification": "D39 #7194 stopped before testing DMA on a nested CB6 route. No panic and sustained desktop GPU verified. No cover enumeration.",
     "active_mode": 1,
     "verified_files": 9,
     "journal_unchanged": true,
-    "journal_after": 7094
+    "journal_after": 7094,
+    "observed_boot": 7194
+  },
+  "mp_nested": {
+    "kernel": "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676",
+    "slot": "EFI/UniXNU/Payloads/kernel-d32.macho",
+    "menus": {
+      "1": {
+        "options": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=1",
+          "gaokun-usb-wc=1",
+          "gaokun-usb-gfsr=1",
+          "gaokun-usb-check=1",
+          "gaokun-usb-cb=1",
+          "gaokun-usb-s2=1"
+        ],
+        "menu_sha256": "3f9d71a854c99e746085d9c559c84470f58f5b111e4d5eb46a61ffb25a19e8ac",
+        "boot_tested": false
+      },
+      "2": {
+        "options": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=2",
+          "gaokun-usb-gfsr=1",
+          "gaokun-usb-check=1",
+          "gaokun-usb-cb=1",
+          "gaokun-usb-s2=1"
+        ],
+        "menu_sha256": "2317fa9025ce0a9b144ae7430d55605a1c52a78b2b6219069f00b02430c0527f",
+        "boot_tested": false
+      }
+    },
+    "previous_boot": 7194,
+    "verified_local_files": 9,
+    "rollback_boot": 5331,
+    "rollback_verified_both_slots": true,
+    "deployed": false,
+    "boot_tested": false,
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "candidate_packages": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 177,
+      "native_imports": 304,
+      "usb_pipe_methods": 4,
+      "journal_replay": [
+        6646,
+        6738,
+        6822,
+        6929,
+        7010,
+        7094,
+        7194
+      ],
+      "reference_audit": {
+        "source": "DevEslam1/UniXNU-pipa-macos27@e0a4a456327e6bd4473e31fad5fede8803637b80",
+        "script_blob": "9094ff9c2bc9377ac39d2a366855de2aa0fc84ed",
+        "host_blob": "e1b5f3783669b88fa3122a3e9906254408c00fee",
+        "images": [
+          "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
+          "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676"
+        ],
+        "transfer_sites_read_only": {
+          "request_prepare": 6,
+          "request_addTD": 1,
+          "sparse_prepare": 1,
+          "isochronous_prepare": 3
+        },
+        "get_dma_command_slot": 336,
+        "filter_slot": 361,
+        "filter_context_call": "0xfffffff00b45fa60",
+        "signal_interrupt_target": "0xfffffff00c10ba40",
+        "dma_noncoherent_string_count": 0,
+        "scope": "Local static comparison only. No instruction rewrites, policy changes or HID acceptance. No effect on #7194, which never started AppleUSBXHCI."
+      }
+    },
+    "qualification": "Build and host checks only. Check the linked S2 bank without reprogramming any route or reading page tables. Host mode requires both translations disabled and a qualified No-Op. No timeout overrides or forced low addresses."
   }
 }

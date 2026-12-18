@@ -66,6 +66,7 @@ def mp_registers(text):
             "MPBOOT",
             "MPBUF",
             "MPCBLIVE",
+            "MPS2LIVE",
         ):
             continue
         for key, raw in re.findall(r"\b(\w+)=([0-9a-f]{1,16})(?= |$)", body):
@@ -582,6 +583,10 @@ def mp_qualification(events):
         "MPCB",
         "MPCBA",
         "MPCBPOST",
+        "MPS2LINK",
+        "MPS2ATTR",
+        "MPS2",
+        "MPS2POST",
         "MPPROBE",
         "MPTEST",
         "MPSTOP",
@@ -639,10 +644,30 @@ def mp_qualification(events):
             "MPCBA.stalled": 0,
             "MPCBA.eligible": 1,
         }
+        nested = fields.get("MPCBA.type") == 3 and "MPS2LINK.index" in fields
+        if nested:
+            fields["route"] = "nested"
+            expected.update(
+                {
+                    "MPCBA.type": 3,
+                    "MPCBA.eligible": 0,  # Original single-bank test
+                    "MPS2LINK.valid": 1,
+                    "MPS2LINK.vmid16": 0,
+                    "MPS2ATTR.valid": 1,
+                    "MPS2ATTR.type": 0,
+                    "MPS2ATTR.sameTag": 1,
+                    "MPS2ATTR.va64": 1,
+                    "MPS2ATTR.s2va64": 1,
+                    "MPS2.valid": 1,
+                    "MPS2.enabled": 0,
+                    "MPS2.stalled": 0,
+                    "MPS2.fault": 0,
+                }
+            )
         if all(fields.get(k) == v for k, v in expected.items()) and not (
             fields.get("MPCB.fsr", -1) & 0xC00001FE
         ):
-            fields["route"] = "bypass_via_cb"
+            fields["route"] = "nested" if nested else "bypass_via_cb"
             context_ok = (
                 fields.get("MPCBPOST.cb") == 6
                 and fields.get("MPCBPOST.valid") == 1
@@ -650,6 +675,22 @@ def mp_qualification(events):
                 and fields.get("MPCBPOST.fault") == 0
                 and not (fields.get("MPCBPOST.fsr", -1) & 0xC00001FE)
             )
+            if nested:
+                index = fields["MPS2LINK.index"]
+                fields["both_disabled"] = (
+                    0 <= index < 127
+                    and index not in (6, 15)
+                    and not (fields.get("MPS2.fsr", -1) & 0xC00001FE)
+                )
+                context_ok = (
+                    context_ok
+                    and fields["both_disabled"]
+                    and fields.get("MPS2POST.valid") == 1
+                    and fields.get("MPS2POST.stable") == 1
+                    and fields.get("MPS2POST.fault") == 0
+                    and fields.get("MPS2POST.stalled") == 0
+                    and not (fields.get("MPS2POST.fsr", -1) & 0xC00001FE)
+                )
     if "MPTEST.match" in fields:
         fields["command_completed"] = all(
             fields.get("MPTEST." + k) == v

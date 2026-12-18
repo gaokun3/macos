@@ -2,9 +2,9 @@
 
 2026-12-18 · 华为 MateBook E Go（SC8280XP / Adreno 690）· 系统版本固定为 `26C5035r`。
 
-**p5 保留 [D39](evidence/d39.json) `2f1af431`，只切换菜单，9 个文件回读通过。** #6738 在定时器发送 Mach 消息唤醒线程时触发 527 µs 关中断超时。最后一次寄存器快照早于 panic 395 ms，未观察到主控运行、WC 分配或键盘输入。
+**最近实机记录是 [D39 #7194](evidence/d39.json)。** `bf9b5055` 跑到桌面，未记录 panic。MP 命中槽 8、CB6，CBAR.TYPE=3，检查返回 -232。未执行 No-Op，不能把这一轮算作命令失败，尚无磁吸键盘或触控板输入。
 
-**下一步看[阶段 1 对照与判读](board/gaokun3/STAGE1.md)。** 只读取大于 #6738 的新启动。当前使用 `gaokun-cover=2 gaokun-usb-gfsr=1`，复位后保留只读采样，跳过主控启动与键盘枚举。核对 stage 4、RUN=0、HCH=1 和新增帧。恢复 D37 #5331 用 `make restore-d37 HOST=平板地址`。
+**下一步看[阶段 1 短测判据](board/gaokun3/STAGE1.md)。** 先核对 `.build/native/installed` 与 `installed-options.json`，只判读大于 #7194 的新日志。新增选项 `gaokun-usb-s2=1` 用于核对嵌套上下文，不能凭 CB6.M=0 或 GFSR=0 放行。保留 #5331 回退，在 p12 联网时可用 `make restore-d37 HOST=192.168.6.188`。只在明确授权后改 p5，禁止自动重启。
 
 **对照基准是 [D34 启动 #3378](evidence/d34.json)。** WindowServer 向 A690 提交 1,690 次任务，连同两次内核自检，1,692 次全部完成。桌面进程号连续约 152 秒没变，GOP 拷屏 1,014 次，零拒绝、零 panic。另一次早期重启没留下日志头，原因未明。
 
@@ -93,7 +93,7 @@ PY
 
 1. **先验证冷启动。** 关注动态 ASID 与两个上下文读回是否一致，以及是否再出现 WindowServer 反复退出。若开机几秒内复位且无新日志头，单独定位 NVMe 就绪前的阶段。不要把没有证据的复位归因于 ASID。
 2. **再查等待和旋转。** 对比 `polls_per_request`、`wakeups`、`deadline_wakes`。IRQ 只负责唤醒，完成以命令环时间戳为准。要把旋转移到 GPU，先离屏验证 `(x,y) → (1599-y,x)`、四角、行跨度和写完成信号。现有 `fb-gpu=1` 只支持同尺寸路径。
-3. **键盘盖单独推进。** [内部 USB 原型](board/gaokun3/native/GaokunCover.cpp) 在 D39 改为登录前接管，待实测。完整构建后用 `python3 -B tools/cover_abi.py` 检查 427 个槽和 179 个主控导入，再确认内部 xHCI 的固件交接、DMA 与中断归属。键盘和触摸板还没有实机验收。
+3. **键盘盖单独推进。** [内部 USB 原型](board/gaokun3/native/GaokunCover.cpp) 在 D39 改为登录前接管，待实测。完整构建后用 `python3 -B tools/cover_abi.py` 检查 427 个槽和 177 个主控导入，再确认内部 xHCI 的固件交接、DMA 与中断归属。键盘和触摸板还没有实机验收。
 
 ## 参考项目与修改入口
 

@@ -27,6 +27,10 @@ bool contextCheckRequested() {
     unsigned requested=0;
     return PE_parse_boot_argn("gaokun-usb-cb",&requested,sizeof(requested)) && requested==1;
 }
+bool nestedCheckRequested() {
+    unsigned requested=0;
+    return PE_parse_boot_argn("gaokun-usb-s2",&requested,sizeof(requested)) && requested==1;
+}
 
 namespace {
 constexpr unsigned apps=0x15000000,aperture=0x100000;
@@ -44,21 +48,81 @@ static_assert(cbBypass(1u<<16,1u<<7,0x400) && !cbBypass(0,0,0));
 static_assert(!cbBypass(1u<<16,1,0) && !cbBypass(1u<<16,0,1u<<30));
 static_assert(!cbBypass(2u<<16,0,0) && !cbBypass(3u<<16,0,0));
 
+// Arm IHI 0062D.c, pp. 2-49, 10-246..248. CBAR.TYPE=3 provides
+// a link, not an assurance that either stage is enabled or disabled.
+// #7194 has VMID16EN=0. Compare tags locally, never log their values.
+constexpr unsigned contextType(unsigned attr) {return (attr>>16)&3;}
+constexpr unsigned nextContext(unsigned attr) {return (attr>>8)&255;}
+constexpr bool disabled(unsigned ctl,unsigned fsr) {
+    return !(ctl&1) && !(fsr&cbFaultBits);
+}
+constexpr bool nestedPair(unsigned first,unsigned second) {
+    return first!=UINT32_MAX && contextType(first)==3 && contextType(second)==0 &&
+           !((first^second)&255);
+}
+static_assert(nextContext(0x30a04)==10 && nestedPair(0x30a04,4));
+static_assert(!nestedPair(0x30a04,5) && !nestedPair(0x30a04,0x10004));
+static_assert(!disabled(1,0) && !disabled(0,1u<<30) && !disabled(UINT32_MAX,UINT32_MAX));
+
 // No write method. Every mapping of the APPS SMMU is read-only.
 struct Route {
     Window global;
     Window &bank;
-    explicit Route(Window &context):bank(context){}
+    Window &second;
+    Route(Window &context,Window &stage2):bank(context),second(stage2){}
     unsigned control=0,id0=0,id1=0,id2=0;
     unsigned matches=0,kind=3,cb=0,slot=0,smr=0,s2cr=0;
     unsigned cbarOff=0,cbar=0,sctlr=0;
+    unsigned secondOff=0,secondAttr=0,secondCtl=0;
+    unsigned firstFormat=0,secondFormat=0;
+
+    int inspectNested(unsigned stride,unsigned banks) {
+        const unsigned index=nextContext(cbar);
+        // Reject invalid, self-referential and reserved (SC8280XP
+        // CP_NON_PIXEL) links before touching another bank. Only read
+        // GR1 descriptors for this pair and SCTLR/FSR in that one bank.
+        const bool valid=index<banks && index!=cb && index!=15 &&
+            !(control&(1u<<31)) && (id0&(1u<<28)) && !global.read(0x48);
+        gaokun_usb_log("MPS2LINK index=%u valid=%u vmid16=%u",index,unsigned(valid),control>>31);
+        gaokun_usb_checkpoint();
+        if(!valid)return -234;
+        secondOff=stride+4*index;
+        secondAttr=global.read(secondOff);
+        firstFormat=global.read(cbarOff+0x800);
+        secondFormat=global.read(secondOff+0x800);
+        const bool readable=secondAttr!=UINT32_MAX && firstFormat!=UINT32_MAX && secondFormat!=UINT32_MAX;
+        const bool pair=readable && nestedPair(cbar,secondAttr);
+        gaokun_usb_log("MPS2ATTR valid=%u type=%u sameTag=%u va64=%u s2va64=%u",
+            unsigned(readable),contextType(secondAttr),unsigned(readable && !((cbar^secondAttr)&255)),
+            firstFormat&1,secondFormat&1);
+        gaokun_usb_checkpoint();
+        if(!pair || global.read(cbarOff)!=cbar || global.read(secondOff)!=secondAttr)return -235;
+        if(!second.open(apps+aperture/2+index*stride,0x5c,true))return -236;
+        secondCtl=second.read(0);
+        const unsigned fsr=second.read(0x58);
+        // Do not accept an all-zero read-as-zero window as proof of
+        // passthrough. Only the 36-bit, VA64 path is qualified for MP.
+        const bool observable=secondCtl!=UINT32_MAX && fsr!=UINT32_MAX && (secondCtl||fsr);
+        gaokun_usb_log("MPS2 valid=%u enabled=%u stallMode=%u stalled=%u fsr=%x fault=%u",
+            unsigned(observable),secondCtl&1,(secondCtl>>7)&1,(fsr>>30)&1,fsr,unsigned((fsr&cbFaultBits)!=0));
+        gaokun_usb_checkpoint();
+        if(!observable)return -236;
+        if(!disabled(secondCtl,fsr))return -237;
+        if(!(firstFormat&1) || !(secondFormat&1))return -238;
+        return 0;
+    }
 
     bool stable() const {
         if(global.read(0)!=control || global.read(0x48))return false;
         if(matches && (global.read(0x800+4*slot)!=smr || global.read(0xc00+4*slot)!=s2cr))return false;
         if(kind==bypass)return true;
-        return kind==translate && cbarOff && global.read(cbarOff)==cbar &&
-            bank.read(0)==sctlr && cbBypass(cbar,sctlr,bank.read(0x58));
+        if(kind!=translate || !cbarOff || global.read(cbarOff)!=cbar || bank.read(0)!=sctlr)return false;
+        const unsigned fsr=bank.read(0x58);
+        if(!secondOff)return cbBypass(cbar,sctlr,fsr);
+        return disabled(sctlr,fsr) && second.mapping && nestedPair(cbar,secondAttr) &&
+            global.read(secondOff)==secondAttr && global.read(cbarOff+0x800)==firstFormat &&
+            global.read(secondOff+0x800)==secondFormat && second.read(0)==secondCtl &&
+            disabled(secondCtl,second.read(0x58));
     }
     int inspect() {
         const bool inspectCB=contextCheckRequested();
@@ -124,7 +188,10 @@ struct Route {
             gaokun_usb_log("MPCBA cb=%u valid=%u type=%u stallMode=%u stalled=%u eligible=%u",
                 cb,unsigned(cbar!=UINT32_MAX),(cbar>>16)&3,(sctlr>>7)&1,(fsr>>30)&1,unsigned(eligible));
             gaokun_usb_checkpoint();
-            if(!eligible)return -232;
+            if(!eligible) {
+                if(!nestedCheckRequested() || cbar==UINT32_MAX || contextType(cbar)!=3)return -232;
+                if(int error=inspectNested(stride,banks))return error;
+            }
         } else if(kind!=bypass)return -216;
         if(gfsr || !stable() || ((id2>>4)&15)<1 || ((id2>>4)&15)>6)return -217;
         return 0;
@@ -135,6 +202,12 @@ struct Route {
         gaokun_usb_log("MPCBPOST cb=%u stable=%u valid=%u fsr=%x fault=%u stalled=%u",cb,
             unsigned(stableAfter),unsigned(fsr!=UINT32_MAX),fsr,unsigned((fsr&cbFaultBits)!=0),
             (fsr>>30)&1);
+        if(secondOff) {
+            const unsigned s2fsr=second.read(0x58);
+            gaokun_usb_log("MPS2POST stable=%u valid=%u fsr=%x fault=%u stalled=%u",
+                unsigned(stableAfter),unsigned(s2fsr!=UINT32_MAX),s2fsr,
+                unsigned((s2fsr&cbFaultBits)!=0),(s2fsr>>30)&1);
+        }
     }
 };
 
@@ -269,11 +342,11 @@ struct Trial {
 };
 }
 
-int qualifyMP(bool runCommand,Window &context) {
+int qualifyMP(bool runCommand,Window &context,Window &stage2) {
     if(!ml_get_interrupts_enabled())return -218;
     Controller clocks;
     Trial test;
-    Route route(context);
+    Route route(context,stage2);
     unsigned mask=0;
     if(!clocks.gcc.open(0x100000,0xac000) || !clocks.clocked(mp,mask) ||
        !test.core.open(mp.base,0xd000,!runCommand) || !test.idle())return -218;

@@ -190,7 +190,7 @@ class GaokunCoverNub final:public IOService {
     gkusb::Window faults;
     // Retain only the matched, read-only context window. When the No-Op
     // qualifies CB6, check for a later fault during Apple activation too.
-    gkusb::Window mpContext;
+    gkusb::Window mpContext,mpStage2;
     bool faultMapped=false;
     bool watchContext=false;
     // Only the slot table and these two masks require the lock. Publish
@@ -203,6 +203,7 @@ class GaokunCoverNub final:public IOService {
     struct Activation {
         uint32_t ms,command,status,crcr,iman,port,fsr,syndrome;
         uint32_t contextFault,contextEnabled,microframe,busStatus;
+        uint32_t secondFault,secondEnabled;
     };
     Activation initial[11]{};
     unsigned published=0;
@@ -224,6 +225,10 @@ class GaokunCoverNub final:public IOService {
         if(watchContext) {
             a.contextFault=mpContext.read(0x58);
             a.contextEnabled=mpContext.read(0)&1;
+            if(mpStage2.mapping) {
+                a.secondFault=mpStage2.read(0x58);
+                a.secondEnabled=mpStage2.read(0)&1;
+            }
             a.microframe=c.read(0x1000)&0x3fff;
             a.busStatus=c.read(0xc118);
         }
@@ -347,7 +352,7 @@ class GaokunCoverNub final:public IOService {
     }
 public:
     int qualify(bool host) {
-        const int rc=gkusb::qualifyMP(host,mpContext);
+        const int rc=gkusb::qualifyMP(host,mpContext,mpStage2);
         watchContext=host && !rc && mpContext.mapping;
         return rc;
     }
@@ -455,11 +460,17 @@ public:
             "MPBOOT n=%u ms=%u cmd=%x sts=%x crcr=%x iman=%x port=%x valid=%u gfsr=%x synr1=%x\n",
             n,a.ms,a.command,a.status,a.crcr,a.iman,a.port,
             unsigned(faultMapped && a.fsr!=UINT32_MAX && a.syndrome!=UINT32_MAX),a.fsr,a.syndrome);
-        if(watchContext && off>0 && size_t(off)<room)
-            snprintf(s+used+off,room-size_t(off),
+        if(watchContext && off>0 && size_t(off)<room) {
+            const int cbLen=snprintf(s+used+off,room-size_t(off),
                 "MPCBLIVE enabled=%u fsr=%x fault=%u stalled=%u mf=%u gsts=%x\n",
                 a.contextEnabled,a.contextFault,unsigned((a.contextFault&gkusb::cbFaultBits)!=0),
                 (a.contextFault>>30)&1,a.microframe,a.busStatus);
+            if(mpStage2.mapping && cbLen>0 && size_t(cbLen)<room-size_t(off))
+                snprintf(s+used+off+cbLen,room-size_t(off)-size_t(cbLen),
+                    "MPS2LIVE enabled=%u fsr=%x fault=%u stalled=%u\n",
+                    a.secondEnabled,a.secondFault,unsigned((a.secondFault&gkusb::cbFaultBits)!=0),
+                    (a.secondFault>>30)&1);
+        }
     }
 };
 OSDefineMetaClassAndStructors(GaokunCoverNub,IOService)
@@ -632,7 +643,8 @@ bool publish() {
         stage(-1,-208);
         return false;
     }
-    if((gkusb::contextCheckRequested() && !check) ||
+    if((gkusb::nestedCheckRequested() && !gkusb::contextCheckRequested()) ||
+       (gkusb::contextCheckRequested() && !check) ||
        (check && (!faultRequested || lowRequested || (host && !wcRequested)))) {
         stage(-1,-209);
         return false;

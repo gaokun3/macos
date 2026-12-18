@@ -75,8 +75,9 @@ namespace gkusb {
 int prepareCoverHost();
 bool checkRequested();
 bool contextCheckRequested();
+bool nestedCheckRequested();
 constexpr uint32_t cbFaultBits=0xc00001feu;
-int qualifyMP(bool runCommand,Window &context);
+int qualifyMP(bool runCommand,Window &context,Window &stage2);
 }
 extern "C" unsigned gaokun_cover_mode(void);
 extern "C" void gaokun_cover_start(void);

@@ -22,6 +22,7 @@ from device_package import (
     D31,
     MP_CB,
     MP_CHECK,
+    MP_S2,
     MP_SWITCHES,
     PMAP_SLICE,
     menu,
@@ -247,6 +248,21 @@ def deployment(slot, *, installed, reference=None, flags=""):
                     for marker in (b"MPCBA cb=", b"MPCBPOST cb=", b"MPCBLIVE enabled=")
                 ),
                 "selected image lacks the MP context guard",
+            )
+        if MP_S2 in options(flags):
+            require(
+                MP_S2.encode() + b"\0" in image
+                and all(
+                    m in image
+                    for m in (
+                        b"MPS2LINK index=",
+                        b"MPS2ATTR valid=",
+                        b"MPS2 valid=",
+                        b"MPS2POST stable=",
+                        b"MPS2LIVE enabled=",
+                    )
+                ),
+                "selected image lacks nested MP qualification",
             )
     if PMAP_SLICE in options(flags):
         image = (root / D31).read_bytes()
