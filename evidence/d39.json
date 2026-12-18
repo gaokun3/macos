@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "D39 #7010 verified WC on all eight sampled DMA register targets. The host still stalled with no IRQ delivery. Panic in pmap_remove_options_internal during task exit. No keyboard or touchpad acceptance.",
+  "qualification": "Guarded MP host mode 1 deployed and independently verified on p5 after #7010. No physical results for 36af41bd yet. The route, No-Op, Apple host and cover HID are separate stages.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
+    "sha256": "36af41bd556f051ea7c5e19fc855ff08919852cab34a4520dc22adc930f9c95f",
     "bytes": 143065088,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,14 +12,14 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "648c633a13f0f2115af03c2755c45c6be343921b2a125a9f8ac2bb2aa4b86f80",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "36af41bd556f051ea7c5e19fc855ff08919852cab34a4520dc22adc930f9c95f",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "302112a624fccc43236703d8a80e32ad1420175c83e39527e408d32706fb7ca9",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": true,
+  "boot_tested": false,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -41,7 +41,7 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
+  "previous": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
@@ -69,7 +69,8 @@
     "gaokun-buttons=1",
     "gaokun-cover=1",
     "gaokun-usb-wc=1",
-    "gaokun-usb-gfsr=1"
+    "gaokun-usb-gfsr=1",
+    "gaokun-usb-check=1"
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
@@ -128,12 +129,12 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "648c633a13f0f2115af03c2755c45c6be343921b2a125a9f8ac2bb2aa4b86f80",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "a45e4fcb7192194fc079c044354b728747513af72b1c26f65a6b48f7b0b300ed"
+    "EFI/UniXNU/Payloads/kernel-d32.macho": "36af41bd556f051ea7c5e19fc855ff08919852cab34a4520dc22adc930f9c95f",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "302112a624fccc43236703d8a80e32ad1420175c83e39527e408d32706fb7ca9",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "068728a96f1a3d08cafa93a238b69ddb2d482bccc5c1760da922e024b2776037"
   },
   "selected_options": [
     "gaokun-digitizer=1",
@@ -141,10 +142,11 @@
     "gaokun-buttons=1",
     "gaokun-cover=1",
     "gaokun-usb-wc=1",
-    "gaokun-usb-gfsr=1"
+    "gaokun-usb-gfsr=1",
+    "gaokun-usb-check=1"
   ],
-  "journal_after": 6929,
-  "journal_sha256_before": "9bf949f1ef525d9bcdb84634f878c300692b9c1d48ef5b3b8d77e2bb5b96a19b",
+  "journal_after": 7010,
+  "journal_sha256_before": "7115e94fff472d5d228d935095a6739fa495bd5e0499ae5d06e682d9bac488f0",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186060800,
@@ -1623,7 +1625,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": true,
+  "current_options_boot_tested": false,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -1864,7 +1866,7 @@
     "verified_local_files": 9,
     "rollback_boot": 5331,
     "rollback_verified_both_slots": true,
-    "deployed": false,
+    "deployed": true,
     "boot_tested": false,
     "checks": {
       "missing": 0,
@@ -1883,6 +1885,10 @@
         7010
       ]
     },
-    "qualification": "Local build and host checks only. Read-only MP routing checks in both guarded modes. In guarded mode 1 only, one conditional polled No-Op before xHCI. No protected writes, low address forcing or timeout overrides."
+    "qualification": "Guarded MP host mode 1 deployed and independently verified on p5 after #7010. No physical results for 36af41bd yet. The route, No-Op, Apple host and cover HID are separate stages.",
+    "active_mode": 1,
+    "verified_files": 9,
+    "journal_unchanged": true,
+    "journal_after": 7010
   }
 }

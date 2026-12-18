@@ -2,6 +2,8 @@
 
 [D39 实机记录](../../evidence/d39.json) 的 #6738、#6822 共用 `2f1af431`。保留原生触控、EC 和按键。菜单不带 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`。不改 XNU 超时、调度、页表、壁纸和登录策略。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
 
+当前启动项为 D39 `36af41bd`，带 `gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1`。本地校验和 p5 独立回读已通过，尚待冷启动验证。未强制 32 位，保留 #5331 本地回退包。
+
 ## #7010 实机结果
 
 [实机记录](../../evidence/d39.json) 来自 D39 `317b234e`。完整记录 84 条，校验通过。34.968 秒 AppleUSBXHCI 返回启动成功，36.846 秒 CPU6 在进程退出清理映射时因禁止抢占净耗时 8.386 ms 超过 5 ms 触发 panic。八个返回地址已按本次内核的 LR−4 解析。最后一个周期帧采样在 34.892 秒，不能由它计算启动主控后的内存带宽。
