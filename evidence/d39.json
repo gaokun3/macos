@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "D39 #6738 panicked during timer IPC wakeup, 395 ms after AppleUSBXHCI start returned. Same 2f1af431 kernel now has the reset-only menu selected. Await a new physical test.",
+  "qualification": "D39 cbaea463 host mode deployed after #6822. Input unverified. The preceding kernel passed isolation only.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
+    "sha256": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
     "bytes": 143065088,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,14 +12,14 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "263bec95262c19ad4c7795ab6b658b0b89cec486ac8ee3c3e90b64b45ced50b7",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "7006748c456b061e9a05f104a58a2bdc9334f6f1b14260dc29e5336667d9ce87",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": true,
+  "boot_tested": false,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -41,12 +41,12 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
+  "previous": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
     "usb_pipe_methods": 4,
-    "linked_imports": 307,
+    "linked_imports": 304,
     "cover_descriptor_bytes": 179,
     "cover_descriptor_sha256": "a29de8720b37aeacefa20f5874c10dabbc916145607be222f85a538feb00fefe",
     "cover_report_ids": {
@@ -56,18 +56,19 @@
     "keyboard_power_collection": false,
     "single_entry_packages": 9,
     "rollback_menu_sha256": "400434f84e4eb38ceda4b4b4e577d18bd4605b10248e03789d18e85f66fec736",
-    "usb_host_manifest_bindings": 180,
+    "usb_host_manifest_bindings": 177,
     "allocator_slot": 335,
     "discriminator": "0xcbe1",
     "apple_create_io_buffer": "0xfffffff00b458d18",
-    "host_bindings": 179,
-    "native_imports": 306
+    "host_bindings": 177,
+    "native_imports": 304
   },
   "requested_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-cover=2",
+    "gaokun-cover=1",
+    "gaokun-usb-wc=1",
     "gaokun-usb-gfsr=1"
   ],
   "usb_c_host_enabled": false,
@@ -118,7 +119,7 @@
     "panic": {
       "max_return_addresses": 8,
       "thread_stack_only": true,
-      "cover_snapshot": "GK3CoverIRQ",
+      "cover_snapshot": "GK3CoverIRQ, MPDMA, MPIO and last complete MPBOOT if available",
       "call_site": "LR - 4",
       "threshold_changed": false
     }
@@ -127,22 +128,23 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "263bec95262c19ad4c7795ab6b658b0b89cec486ac8ee3c3e90b64b45ced50b7",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "593cc9b0707e268a76243f5d3309db1cf2e15df6ecd78095311910abe87a361d"
+    "EFI/UniXNU/Payloads/kernel-d32.macho": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "7006748c456b061e9a05f104a58a2bdc9334f6f1b14260dc29e5336667d9ce87",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "7aa14542fc5bb3f70ee578c7b580effc3cdb031dcee947ac7bb3ac0c692b1b08"
   },
   "selected_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-cover=2",
+    "gaokun-cover=1",
+    "gaokun-usb-wc=1",
     "gaokun-usb-gfsr=1"
   ],
-  "journal_after": 6738,
-  "journal_sha256_before": "500bd1acfa33676fbaa4154f0ead585c21be0f17ea947c1b9ab38b2dc1e57d43",
+  "journal_after": 6822,
+  "journal_sha256_before": "7d4417550fe2291dff91f22a2dba4450d3fa69626ff4e8110e771d8189236619",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186060800,
@@ -1172,6 +1174,109 @@
         "scope": "Mach timer IPC wakeup, restoring interrupts after thread_unlock. No per-step times within this window."
       },
       "note": "Both checkpoints saw HCH=1, RUN=0, zero allocator calls and valid GFSR=0. No sample between the second checkpoint and panic 395 ms later. Cannot assess WC, intervening DMA, bandwidth or enumeration."
+    },
+    {
+      "boot": 6822,
+      "sha256": "7d4417550fe2291dff91f22a2dba4450d3fa69626ff4e8110e771d8189236619",
+      "records": 107,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 93501,
+      "panics": 0,
+      "resets": 0,
+      "first_windowserver_ms": 29291,
+      "first_login_ms": 29291,
+      "first_finder_ms": 42356,
+      "pm4_observed": true,
+      "a690_verified": true,
+      "last_completed_cpu_copies": 658,
+      "cover_input": {
+        "host_started_ms": null,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "power_transitions": [],
+      "cover_isolated_ms": 32784,
+      "scanout": {
+        "blank": 0,
+        "bgra": 0,
+        "bga": 0,
+        "half": 659,
+        "rejected": 0,
+        "reason": 0,
+        "badFmt": 0,
+        "fourcc": 0,
+        "gated": 658,
+        "ahead": 276,
+        "afterGate": 18,
+        "duringCopy": 12,
+        "reuse": 0
+      },
+      "wallpaper": {
+        "console_last_ms": 32711,
+        "console_mentions": 0,
+        "gpu_opens_global": 2,
+        "gpu_closes_global": 1,
+        "live": 4,
+        "exits": 0,
+        "nonzero": 0,
+        "denied": 2
+      },
+      "kernel_sha256": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
+      "menu_sha256": "593cc9b0707e268a76243f5d3309db1cf2e15df6ecd78095311910abe87a361d",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=2",
+        "gaokun-usb-gfsr=1"
+      ],
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "cover_isolation": {
+        "samples": 28,
+        "first_ms": 32784,
+        "last_ms": 93501,
+        "periodic_samples": 27,
+        "stage": 4,
+        "host_started": false,
+        "cmd": 0,
+        "sts": 17,
+        "portsc3": "0x206e1",
+        "halted": true,
+        "ccs": true,
+        "crr": false,
+        "valid_global_fault_reads": 28,
+        "gfsr": 0,
+        "allocations": 0,
+        "irq": 0,
+        "interfaces": 0
+      },
+      "post_reset": {
+        "first_periodic_ms": 34713,
+        "additional_copies": 625,
+        "max_sampled_flush_us": 9919,
+        "max_sampled_copy_us": 18285,
+        "cache_accounted_GB_per_cpu_second": 26.769
+      },
+      "presentation": {
+        "active_copies_per_second": 7.15,
+        "mean_flush_us": 5175.2,
+        "mean_rotate_us": 8266.2,
+        "active_fence_us_per_copy": 25808.8
+      },
+      "last": {
+        "submitted": 1008,
+        "completed": 1008,
+        "userspace_submits": 1006
+      },
+      "owner_report": "Lock screen background flashes black and tears. Foreground remains visible. Keyboard works in firmware and boot menu.",
+      "note": "No collapse like #6646 while MP stayed halted. CCS alone does not identify the device. No host, ring, interrupt or HID validation in mode 2. The two wallpaper-family GPU denials do not establish causality."
     }
   ],
   "local_timeout_comparison": {
@@ -1258,13 +1363,14 @@
           "gaokun-usb-gfsr=1"
         ],
         "menu_sha256": "593cc9b0707e268a76243f5d3309db1cf2e15df6ecd78095311910abe87a361d",
-        "boot_tested": false,
+        "boot_tested": true,
         "after_boot": 6738,
         "verified_files": 9,
         "changed_files": [
           "EFI/UniXNU/unixnu.toml"
         ],
-        "journal_unchanged": true
+        "journal_unchanged": true,
+        "observed_boot": 6822
       },
       "host_wc": {
         "options": [
@@ -1304,7 +1410,7 @@
     "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
     "deployed": true,
     "boot_tested": false,
-    "active_menu": "isolated",
+    "active_menu": null,
     "verified_files": 9,
     "abi": {
       "allocator_slot": 335,
@@ -1316,6 +1422,47 @@
       "native_imports": 306,
       "usb_pipe_methods": 4
     },
-    "qualification": "WC host mode was tested on #6738. Reset-only isolation is installed and verified, awaiting first test."
+    "qualification": "Host WC #6738 failed. #6822 passed reset-only isolation with 28 halted snapshots on that kernel. Replaced after #6822."
+  },
+  "cover_activation": {
+    "kernel": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
+    "slot": "EFI/UniXNU/Payloads/kernel-d32.macho",
+    "menu_sha256": "7aa14542fc5bb3f70ee578c7b580effc3cdb031dcee947ac7bb3ac0c692b1b08",
+    "options": [
+      "gaokun-digitizer=1",
+      "gaokun-ec=1",
+      "gaokun-buttons=1",
+      "gaokun-cover=1",
+      "gaokun-usb-wc=1",
+      "gaokun-usb-gfsr=1"
+    ],
+    "verified_local_files": 9,
+    "rollback_boot": 5331,
+    "rollback_verified_both_slots": true,
+    "deployed": true,
+    "boot_tested": false,
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "candidate_packages": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 177,
+      "native_imports": 304,
+      "usb_pipe_methods": 4,
+      "reg_read32_slot": 418,
+      "reg_write32_slot": 420,
+      "reg_read32_pac": "0xf0a1",
+      "reg_write32_pac": "0xcf44",
+      "journal_replay": [
+        6646,
+        6738,
+        6822
+      ]
+    },
+    "qualification": "Build and host checks passed. Approved full-host menu and kernel installed and independently verified. No physical boot of this kernel recorded at installation.",
+    "verified_files": 9,
+    "journal_unchanged": true,
+    "journal_after": 6822
   }
 }

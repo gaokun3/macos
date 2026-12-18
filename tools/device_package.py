@@ -277,9 +277,17 @@ def abi(folder):
     unified = "_gaokun_cover_supply" in nm
     count = 118 if touch else 46
     if unified:
-        from cover_abi import BUFFER_OVERRIDE
+        from cover_abi import BUFFER_OVERRIDE, MMIO32
 
-        count = 306 if BUFFER_OVERRIDE in nm else 307
+        # A typed override replaces one opaque Apple import. Keep both
+        # previous layouts verifiable for installed and rollback images.
+        count = (
+            307
+            - int(BUFFER_OVERRIDE in nm)
+            - sum(
+                "__ZN15GaokunCoverHost" + method[0] in nm for method in MMIO32.values()
+            )
+        )
     require(
         len(defs) == len(dict(defs)) == count,
         "native ABI list",

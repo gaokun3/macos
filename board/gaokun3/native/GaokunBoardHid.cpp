@@ -30,6 +30,7 @@ void native_buttons_set_sink(void (*)(void *,uint32_t),void *);
 bool gaokun_button_hid();
 bool gaokun_input_init();
 bool gaokun_cover_bind();
+IOBufferMemoryDescriptor *gaokun_cover_rx_buffer(void);
 void gaokun_hid_stats(char *,size_t);
 void gaokun_cover_input_stats(char *,size_t);
 // Exact nonvirtual calls. No private layout, virtual slot, or PAC guess.
@@ -195,7 +196,7 @@ class GaokunCoverIf final:public IOService {
     static void reader(void *ctx,wait_result_t) {
         auto *self=static_cast<GaokunCoverIf *>(ctx);
         thread_set_thread_name(current_thread(),"gaokun-cover-in");
-        auto *buf=IOBufferMemoryDescriptor::withCapacity(64,kIODirectionIn);
+        auto *buf=gaokun_cover_rx_buffer();
         if(buf) {
             while(!get(self->stopping)) {
                 uint32_t n=0;
@@ -207,6 +208,7 @@ class GaokunCoverIf final:public IOService {
                     self->allUp();
                     break;
                 }
+                __asm__ volatile("dmb oshld" ::: "memory");
                 self->deliver(static_cast<const uint8_t *>(buf->getBytesNoCopy()),n);
                 bzero(buf->getBytesNoCopy(),64);
             }

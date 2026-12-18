@@ -30,7 +30,7 @@ void gaokun_ec_stats(char *,size_t);
 void gaokun_btn_stats(char *,size_t);
 void gaokun_hid_stats(char *,size_t);
 void gaokun_cover_input_stats(char *,size_t);
-void gaokun_cover_sample(char (*)[96]);
+unsigned gaokun_cover_sample(char (*)[96]);
 unsigned gaokun_cover_mode(void);
 uint32_t gk_display_submit;
 void gaokun_wallpaper_denied(const char *);
@@ -208,8 +208,8 @@ void run(void *,wait_result_t) {
         proc_iterate(1,visit,&now,nullptr,nullptr);
         // This worker owns the snapshot until the synchronous journal write.
         // Keep its growable telemetry off the kernel thread stack.
-        // 19 base, 20 mainline, and one each for digitizer, panel IRQ, USB.
-        static char rows[19+20+3][96];
+        // 19 base, up to 21 mainline, and one each for digitizer, panel IRQ, USB.
+        static char rows[19+21+3][96];
         bzero(rows,sizeof(rows));
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
@@ -237,8 +237,7 @@ void run(void *,wait_result_t) {
         gaokun_bl_stats(rows[count++],96);
         gaokun_ec_stats(rows[count++],96);
         gaokun_btn_stats(rows[count++],96);
-        gaokun_cover_sample(rows+count);
-        count+=5;
+        count+=gaokun_cover_sample(rows+count);
         gaokun_hid_stats(rows[count++],96);
         gaokun_cover_input_stats(rows[count++],96);
         displayStats(rows+count,now.wallpaper);

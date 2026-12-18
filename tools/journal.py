@@ -58,14 +58,42 @@ def mp_registers(text):
     fields = {}
     for line in text.splitlines():
         group, _, body = line.removeprefix("GK3USB ").partition(" ")
-        if group not in ("MPREG", "MPFAULT", "MPDMA"):
+        if group not in ("MPREG", "MPFAULT", "MPDMA", "MPIO", "MPBOOT"):
             continue
         for key, raw in re.findall(r"\b(\w+)=([0-9a-f]{1,16})(?= |$)", body):
-            if key in {"cmd", "sts", "crcr", "iman", "port", "clocks", "gfsr", "synr1"}:
+            if key in {
+                "cmd",
+                "sts",
+                "crcr",
+                "iman",
+                "port",
+                "clocks",
+                "gfsr",
+                "synr1",
+                "rings",
+                "high",
+            }:
                 fields[f"{group}.{key}"] = int(raw, 16)
             elif raw.isdecimal():
                 fields[f"{group}.{key}"] = int(raw)
     return fields
+
+
+def controller_bits(values, prefix):
+    decoded = {}
+    for field, mask, label in (
+        ("cmd", 1, "run"),
+        ("sts", 1, "halted"),
+        ("sts", 4, "hse"),
+        ("crcr", 8, "crr"),
+        ("iman", 1, "ip"),
+        ("iman", 2, "ie"),
+        ("port", 1, "ccs"),
+    ):
+        value = values.get(prefix + "." + field)
+        if value is not None and value != 0xFFFFFFFF:
+            decoded[label] = bool(value & mask)
+    return decoded
 
 
 def cover_runtime(hud, samples):
@@ -86,18 +114,7 @@ def cover_runtime(hud, samples):
                     )
                 }
             )
-        for field, mask, label in (
-            ("cmd", 1, "run"),
-            ("sts", 1, "halted"),
-            ("sts", 4, "hse"),
-            ("crcr", 8, "crr"),
-            ("iman", 1, "ip"),
-            ("iman", 2, "ie"),
-            ("port", 1, "ccs"),
-        ):
-            value = values.get("MPREG." + field)
-            if value is not None and value != 0xFFFFFFFF:
-                point[label] = bool(value & mask)
+        point.update(controller_bits(values, "MPREG"))
         timeline.append(point)
     return timeline
 
@@ -565,6 +582,16 @@ def panic_reports(critical):
                 else None,
             }
         )
+        # MPBOOT is an earlier, complete hardware readback. MPIO/MPDMA
+        # are cumulative counters copied during panic. Never assign the
+        # panic timestamp to register reads or infer RUN from a write.
+        activation = mp_registers(text)
+        if activation:
+            activation.update(controller_bits(activation, "MPBOOT"))
+            sampled = activation.get("MPBOOT.ms")
+            if sampled and sampled <= ms:
+                activation["sample_age_ms"] = ms - sampled
+            reports[-1]["cover_activation"] = activation
     return reports
 
 
@@ -1151,6 +1178,8 @@ def main():
     if critical:
         print("First panic or reset", critical[0][3][:320])
     for panic in summary.get("panic_reports", []):
+        if "cover_activation" in panic:
+            print("MP activation before panic", panic["cover_activation"])
         for site in panic.get("call_sites", []):
             print("Panic call site", site)
 

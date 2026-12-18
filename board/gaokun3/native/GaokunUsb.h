@@ -74,5 +74,5 @@ struct Controller {
 namespace gkusb { int prepareCoverHost(); }
 extern "C" unsigned gaokun_cover_mode(void);
 extern "C" void gaokun_cover_start(void);
-extern "C" void gaokun_cover_sample(char (*)[96]);
+extern "C" unsigned gaokun_cover_sample(char (*)[96]);
 #endif

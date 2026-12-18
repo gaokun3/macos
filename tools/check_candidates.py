@@ -176,7 +176,14 @@ def check():
                 and all(k.encode() + b"\0" in contents for k in MP_SWITCHES)
                 and all(
                     k in contents
-                    for k in (b"MPREG mode=", b"MPFAULT ro=", b"MPDMA wc=")
+                    for k in (
+                        b"MPREG mode=",
+                        b"MPFAULT ro=",
+                        b"MPDMA wc=",
+                        b"MPBOOT n=",
+                        b"MPIO base=",
+                        b"attr=%u rx=%u",
+                    )
                 )
                 and b"startPort=%x" in contents,
                 "missing D39 panic and cover diagnostics",

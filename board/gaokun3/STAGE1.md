@@ -1,10 +1,18 @@
 # Gaokun3 阶段 1 · D39 登录输入
 
-[实机待测 D39](../../evidence/d39.json) 已换为 `2f1af431`。当前为 `gaokun-cover=2`，保留只读 APPS SMMU 采样，HCRST 后停机，不启动 AppleUSBXHCI。保留原生触控、EC 和按键。已从菜单移除 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`，未修改 XNU 的超时、调度和页表代码。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
+[D39 实机记录](../../evidence/d39.json) 的 #6738、#6822 共用 `2f1af431`。保留原生触控、EC 和按键。菜单不带 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`。不改 XNU 超时、调度、页表、壁纸和登录策略。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
 
-## 当前短测与 #6738 结论
+当前唯一启动项是 D39 `cbaea463`，使用完整主控模式。已本地编译、校验、部署并回读 9 个文件，保留 #5331 回退。待实机冷启动，尚无新版键盘或触控板验收结果。
 
-保持磁吸盖接好，手动冷启动一次。此轮磁吸盖没有输入是预期行为。观察能否越过灰屏，在登录界面或桌面观察约 10 秒，若可操作则用触屏试一次滑动。遇重启、卡死或发热就结束。回到 Ubuntu p12 后运行 `make logs HOST=192.168.26.128`，要求新启动号大于 6738。核对 `cover isolated=1 stage=4 host=0`、RUN=0、HCH=1、CRR=0、MPDMA.n=0。对比隔离前后帧号增长时的刷新和拷贝时间，不能将重复采到的同一帧计作新帧。
+## 为什么引导菜单能用键盘
+
+本地 UniXNU 的 `package/UniXNUPkg/Library/UniXNULib/Menu.c:166–205` 调用固件的 `ConIn->WaitForKey` 和 `ReadKeyStroke`。DarwinBoot 的 `DarwinBootPkg/Driver/DarwinBoot.c:1418` 调用 `ExitBootServices` 后，[UEFI §4.3](https://uefi.org/sites/default/files/resources/UEFI_Spec_2_9_A_final_Aug29.pdf#page=173) 不再保证 ConIn 可用。固件能够读键，不能证明 XNU 已设置好自己的 DMA 环、中断，或接口 2 已收到键盘和触控板输入。不能沿用已释放的固件内存或把旧命令环指针当成仍可用的设备。
+
+## #6822 隔离结果与 #6738 对照
+
+`gaokun-cover=2` 在 32.784 s 到达 `stage=4 host=0`。截至 93.501 s 共 28 次采样，均为 RUN=0、HCH=1、CRR=0、PORTSC3=0x206e1、GFSR=0、MPDMA.n=0。连接位已置位，未启动 AppleUSBXHCI，无 HID 输入符合预期。从首个隔离后周期采样到最后新增 625 次拷屏。采样最大刷新 9.919 ms、拷贝 18.285 ms，未复现 #6646 的数百毫秒耗时。下一步聚焦启动主控后新增的工作，尚未证实 DMA、带宽或中断中的哪一项触发故障。
+
+用户观察到锁屏仅背景闪黑，前景可见。整屏填黑、拒帧、格式错误均为零。壁纸进程组有两次 GPU 拒绝，不能确认与闪黑的因果关系。保留原配置，显示另案处理。
 
 [实机 #6738](../../evidence/d39.json) 的 WC 模式在 30.784 s 和 30.786 s 获得两份快照。两次都显示 `cmd=0 sts=0x11 crcr=0 iman=0 port=0x206e1`，连接位为 1，主控停机，HSE=0。两次只读采样均有效，`GFSR=0`，不能凭 `GFSYNR1=0x7454` 判定故障来源。WC 请求开启，两次分配计数均为 0。最后一份周期数据在 30.708 s，早于主控启动，无法判断启动后速度。
 
@@ -46,8 +54,12 @@
 
 ## 新内核观测点
 
-- [ABI 校验](../../tools/cover_abi.py) 核对 AppleUSBXHCI 原始 createIOBuffer 地址 `0xfffffff00b458d18`、槽 335、AppleUSBHostController 引入的 PAC 标识 `0xcbe1`、子类覆盖和原始虚表调用。原槽不再依赖独立的 opaque 导入，现为 179 个主控绑定、306 个原生导入。主控与 nub 都声明唤醒和睡眠预算 1500 mA/口、15000 mW/控制器。它们是 USB 框架预算，不改变实际供电能力。
+- [ABI 校验](../../tools/cover_abi.py) 核对 AppleUSBXHCI 原始 createIOBuffer 地址 `0xfffffff00b458d18`、槽 335、AppleUSBHostController 引入的 PAC 标识 `0xcbe1`、子类覆盖和原始虚表调用。在 `2f1af431` 上为 179 个主控绑定、306 个原生导入。主控与 nub 都声明唤醒和睡眠预算 1500 mA/口、15000 mW/控制器。它们是 USB 框架预算，不改变实际供电能力。
 - `MPDMA` 的 n 为分配次数，wcOK 为逐页验证 WC 通过的次数，lowOK 为可选低地址检查通过的次数，fail/attr 为失败与缓存属性异常次数。失败不回落到普通缓存。32 位路径按 16 KiB 对齐，要求物理连续且整段低于 4 GiB。默认不开。
+- `cbaea463` 按 [同板 R35 访问顺序](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L1067-L1146) 补齐 32 位屏障，保留 Apple 原始调用及其 XNU 超时检查。原始槽 418/420 的地址为 `0xfffffff00b46c760` 和 `0xfffffff00b46c778`，PAC 为 `0xf0a1` 和 `0xcf44`。新主控绑定 177 个，原生导入 304 个。参考项目的 U3 忙等、受保护 SMMU 写入和全局 HID 修改均未移植。
+- 接口 2 的 64 字节接收缓冲单独申请一页，沿用 WC 和可选地址上限校验，独立于主控分配计数。看 `MPDMA.rx`，0 未尝试，1 验证通过，2 失败，3 未请求策略。仅验证此接收页和经过槽 335 的缓冲。
+- `MPIO.base=1` 表示已通过能力寄存器读取识别 Apple 映射。此后累计记录写入，`rings` 位 0/1 为 CRCR/DCBAAP，位 2–4 为 ERSTBA0–2。`high` 同位表示曾写过高于 4 GiB 的值。`runWr`、`reset3`、`db0`、`dbN` 分别统计置 RUN、端口 3 复位、命令与设备门铃写入。写入不能证明硬件收到数据，base=0 时计数不可用于排除操作。
+- 现有 IM1/2 线程激活后，前 256 次扫描中最多采集 9 次只读快照。若 panic，在 `panic_reports[].cover_activation` 看 `MPBOOT.ms`、`sample_age_ms` 和最后一次完整读数。MPDMA、MPIO 取自 panic 时的原子计数，二者时间点不同。尚未调度到次级扫描时无 MPBOOT。异常路径不读寄存器、不等待、不记录输入内容。
 - [运行态快照](native/GaokunCover.cpp) 在检查点和约两秒一次的会话记录中采集。查看 `summary.json` 的 `cover_runtime` 与 `performance.json`。按 [xHCI 定义](https://github.com/torvalds/linux/blob/master/drivers/usb/host/xhci.h) 解码 USBCMD.RUN、USBSTS.HCH/HSE、CRCR.CRR、IMAN0 和 PORTSC3.CCS。CRCR 只保留低四控制位和指针非零标志，避免把 DMA 地址写入 EFI。CCS=1 只证明有连接，不能凭它识别 12d1:10b8。
 - `gaokun-usb-gfsr=1` 使用只读映射，仅读取 [MMU-500](https://github.com/torvalds/linux/blob/master/drivers/iommu/arm/arm-smmu/arm-smmu.h) 全局 0x48、0x54，不清故障。valid=0 表示无有效读数。全局故障可能早已存在，也不能排除其他上下文的故障。对比启停前后的寄存器变化以及同一采样的 EPSS.state、L3、FRAME.n、flushUs 和 copyUs。[同板 EL2 警告](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L1798-L1804) 说明访问本身也可能复位。若仅到 stage 4 且没有第一份寄存器快照，优先关闭此读数作对照。
 
@@ -125,18 +137,18 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 
 在 Mac 仓库根目录运行。等平板回到 Ubuntu p12 并确认可以更新后再执行。首次由 D38 切到 D39 使用轮换槽，每次指定完整开关集合。不设置 BootNext，不自动重启。
 
-**当前已部署隔离菜单。** 无需重复写入。与 #6738 相比仅切换同一槽位的菜单，保留磁吸盖供电、PHY、HCRST 与只读 SMMU 采样。模式 2 不启用 DMA 分配，菜单去掉了 WC 参数。后续切换仍需明确授权。
+**隔离已验证，不必重跑。** 已获授权并切到完整主控模式，保留只读 SMMU 采样。无需重复更新。
 
 ```sh
 export HOST=192.168.26.128
 base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
-# 当前已装，无需重复
+# 仅供回查隔离设置
 # make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1" && make verify
-# #6738 所用的主控模式
+# 与 #6738 相同的主控选项，配合新内核
 # make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1" && make verify
 ```
 
-模式 2 的期望是 `cover isolated=1 stage=4 host=0`、RUN=0、HCH=1、CRR=0，无主控 DMA 分配和 IRQ。若此时也降速，优先分离读寄存器、供电、GCC、PHY 和 DWC3 恢复步骤。若停机正常、运行变慢，排查主控运行、DMA 与枚举。出现早期复位时可单独去除 `gaokun-usb-gfsr=1`，不更改其他参数。只有 WC 分配正常且需要验证地址宽度时才加 `gaokun-usb-32bit=1`。
+新日志须大于 #6822。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。出现早期复位时可单独去除 `gaokun-usb-gfsr=1`，不更改其他参数。只有 WC 分配正常且需要验证地址宽度时才加 `gaokun-usb-32bit=1`。
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
 

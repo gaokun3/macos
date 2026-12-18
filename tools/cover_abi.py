@@ -18,6 +18,12 @@ BUFFER_SLOT = 335
 APPLE_BUFFER = "__ZN12AppleUSBXHCI14createIOBufferEjy"
 BUFFER_ALIAS = "__ZN12AppleUSBXHCI19createIOBuffer_8006Ejy"
 BUFFER_OVERRIDE = "__ZN15GaokunCoverHost19createIOBuffer_8006Ejy"
+# 26C5035r symbols and the pinned sheng vtable agree on both methods.
+# Keep the original unsigned long long base argument (Itanium 'y').
+MMIO32 = {
+    418: ("9regRead32Eyj", 0xF0A1, "uint32_t regRead32(uint64_t,uint32_t)"),
+    420: ("10regWrite32Eyjj", 0xCF44, "void regWrite32(uint64_t,uint32_t,uint32_t)"),
+}
 
 
 def header(dest):
@@ -59,6 +65,14 @@ def header(dest):
         .replace("{xhci_abi['instance_size']}", spec["instance_size"])
     )
     for i in range(spec["base_slots"], len(spec["slots"])):
+        if i in MMIO32:
+            suffix, tag, declaration = MMIO32[i]
+            require(int(spec["slots"][i][1], 16) == tag, f"wrong MMIO tag {i}")
+            text.append(
+                f' static_assert(__builtin_ptrauth_string_discriminator("_ZN12AppleUSBXHCI{suffix}")=={tag});'
+            )
+            text.append(f" virtual {declaration};")
+            continue
         if i == BUFFER_SLOT:
             text.append(
                 " virtual IOBufferMemoryDescriptor *XHCI_CREATE_IO_BUFFER(IOOptionBits, mach_vm_size_t);"
@@ -86,13 +100,7 @@ def verify(spec, obj):
         n: int(addr, 16)
         for addr, n in re.findall(r"^([a-f0-9]+) A (\S+)$", original, re.MULTILINE)
     }
-    # D30 overrode these three methods directly. Check their original
-    # Apple text symbols as well as the fixture targets and PAC tags.
-    apple = {
-        BUFFER_SLOT: APPLE_BUFFER,
-        418: "__ZN12AppleUSBXHCI9regRead32Eyj",
-        420: "__ZN12AppleUSBXHCI10regWrite32Eyjj",
-    }
+    # D30 carries the original Apple text symbols for these methods.
     body = {
         n: int(addr, 16)
         for addr, n in re.findall(r"^([a-f0-9]+) [Tt] (\S+)$", original, re.MULTILINE)
@@ -109,38 +117,38 @@ def verify(spec, obj):
             and (word >> 32) & 65535 == int(disc, 16),
             f"USB slot {index} signature {sym}",
         )
-        if index == BUFFER_SLOT:
+        if index == BUFFER_SLOT or index in MMIO32:
+            if index == BUFFER_SLOT:
+                original_sym, override = APPLE_BUFFER, BUFFER_OVERRIDE
+            else:
+                suffix = MMIO32[index][0]
+                original_sym = "__ZN12AppleUSBXHCI" + suffix
+                override = "__ZN15GaokunCoverHost" + suffix
             addr = int(target, 16) + slide
             require(
-                sym == BUFFER_OVERRIDE
-                and body.get(APPLE_BUFFER) == addr
+                sym == override
+                and body.get(original_sym) == addr
                 and any(n == "__ZTV12AppleUSBXHCI" and k == 1 for n, _, k in symbols),
-                "wrong MP createIOBuffer override or base allocator",
+                f"wrong MP override or base symbol at {index}",
             )
-            # -fapple-kext lowers qualified base calls through the original
-            # vtable, so slot 335 no longer needs a separate opaque import.
+            # -fapple-kext lowers qualified calls through the original vtable.
             asm = read(
                 LLVM / "llvm-objdump", "--macho", "-dr", "--no-show-raw-insn", obj
             )
-            method = asm.split(BUFFER_OVERRIDE + ":", 1)[1].split("\n_", 1)[0]
+            method = asm.split(override + ":", 1)[1].split("\n_", 1)[0]
             offset = hex(16 + 8 * index)
             require(
                 "__ZTV12AppleUSBXHCI@GOTPAGE" in method
                 and re.search(r"ldr\s+x\d+, \[x\d+, #" + offset + r"\]", method)
                 and re.search(
-                    r"movk\s+x\d+, #0xcbe1, lsl #48\s+[\da-f]+:\s+blraa\s", method
+                    rf"movk\s+x\d+, #{disc}, lsl #48\s+[\da-f]+:\s+blraa\s", method
                 ),
-                "base allocator dispatch offset or diversity changed",
+                f"base dispatch offset or diversity changed at {index}",
             )
         elif "12AppleUSBXHCI" in sym:
             addr = int(target, 16) + slide
             require(
-                (
-                    body.get(apple[index])
-                    if index in apple
-                    else addresses.get(sym + ".original")
-                )
-                == addr,
+                addresses.get(sym + ".original") == addr,
                 f"USB slot {index} source mismatch {sym}",
             )
             result[sym] = addr
@@ -236,7 +244,9 @@ def verify_final(data, nm, links):
         return [base + (w & 0x3FFFFFFF) for w in words]
 
     xhci = table("12AppleUSBXHCI", spec["slots"])
+    mmio = any("__ZN15GaokunCoverHost" + m[0] in symbols for m in MMIO32.values())
     wc = BUFFER_OVERRIDE in symbols
+    require(not mmio or wc, "partial MP host overrides")
     if wc:
         host = table("15GaokunCoverHost", spec["slots"])
         require(
@@ -251,6 +261,19 @@ def verify_final(data, nm, links):
         print(
             "Verified 26C5035r createIOBuffer slot 335, PAC 0xcbe1 and original call target"
         )
+        if mmio:
+            for i, (suffix, _, _) in MMIO32.items():
+                require(
+                    xhci[i]
+                    == symbols.get("__ZN12AppleUSBXHCI" + suffix)
+                    == int(spec["slots"][i][0], 16) + int(spec["collection_slide"], 16)
+                    and host[i] == symbols.get("__ZN15GaokunCoverHost" + suffix)
+                    and host[i] != xhci[i],
+                    f"wrong final xHCI MMIO slot {i}",
+                )
+            print(
+                "Verified 26C5035r regRead32/Write32 slots 418/420 and original targets"
+            )
     usb = table("18IOUSBHostHIDDevice", hid["slots"])
     raw = table("11IOHIDDevice", hid["slots"])
     for call in ("9getReport", "9setReport"):
@@ -262,7 +285,10 @@ def verify_final(data, nm, links):
         )
     slide = int(spec["collection_slide"], 16)
     require(len(xhci) == 427 and len(usb) == 334, "bad USB ABI")
-    require(len(links) == (179 if wc else 180), "incomplete xHCI binding table")
+    require(
+        len(links) == 180 - int(wc) - (len(MMIO32) if mmio else 0),
+        "incomplete xHCI binding table",
+    )
     for sym, addr in links.items():
         if sym in spec["bindings"]:
             require(

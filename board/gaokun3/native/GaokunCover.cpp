@@ -49,7 +49,11 @@ static_assert(pending(3) && !pending(1) && !pending(2) && !pending(UINT32_MAX));
 int phase,reason;
 // Only the MP worker configures these, before publishing the host.
 unsigned coverMode,wcRequested,lowRequested,faultRequested;
-unsigned allocations,wcVerified,lowVerified,failed,wrongCache;
+unsigned allocations,wcVerified,lowVerified,failed,wrongCache,rxBuffer;
+// Only count register *writes* in the Apple accessors. These are not
+// readbacks or proof that the hardware consumed a descriptor.
+unsigned runWrites,cmdBells,slotBells,ringWrites,highRings,portResets;
+uintptr_t hostPage;
 unsigned option(const char *name,unsigned initial) {
     unsigned v=initial;
     PE_parse_boot_argn(name,&v,sizeof(v));
@@ -57,6 +61,65 @@ unsigned option(const char *name,unsigned initial) {
 }
 unsigned counter(const unsigned &v){return __atomic_load_n(&v,__ATOMIC_ACQUIRE);}
 void inc(unsigned &v){__atomic_fetch_add(&v,1u,__ATOMIC_RELAXED);}
+void dmaStats(char *s,size_t size) {
+    snprintf(s,size,"MPDMA wc=%u low=%u n=%u wcOK=%u lowOK=%u fail=%u attr=%u rx=%u",
+             wcRequested,lowRequested,counter(allocations),counter(wcVerified),
+             counter(lowVerified),counter(failed),counter(wrongCache),counter(rxBuffer));
+}
+void ioStats(char *s,size_t size) {
+    snprintf(s,size,"MPIO base=%u rings=%x high=%x runWr=%u reset3=%u db0=%u dbN=%u",
+             unsigned(__atomic_load_n(&hostPage,__ATOMIC_ACQUIRE)!=0),
+             counter(ringWrites),counter(highRings),counter(runWrites),counter(portResets),
+             counter(cmdBells),counter(slotBells));
+}
+// HCS1, HCC1, DBOFF and RTSOFF are checked before handoff. Pin the
+// driver's own mapping on a matching capability read, not the survey alias.
+// All observed offsets are within the first 16 KiB of the MP aperture.
+void observeCapability(uintptr_t at,uint32_t value) {
+    const unsigned off=at&PAGE_MASK;
+    if((off==4 && value==0x06000340) || (off==16 && value==gkusb::mp.hcc) ||
+       (off==20 && value==gkusb::db) || (off==24 && value==0x1000)) {
+        uintptr_t empty=0;
+        __atomic_compare_exchange_n(&hostPage,&empty,at-off,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+    }
+}
+unsigned hostOffset(uintptr_t at) {
+    const auto base=__atomic_load_n(&hostPage,__ATOMIC_ACQUIRE);
+    return base && at-base<PAGE_SIZE?unsigned(at-base):UINT32_MAX;
+}
+// Bits 0/1 are CRCR/DCBAAP, 2..4 are ERSTBA0..2. No DMA addresses
+// or descriptor contents ever enter the journal.
+void observeRing(unsigned off,uint64_t value) {
+    if(!(value&~63ull))return;
+    unsigned mask=off==gkusb::crcr?1u:off==gkusb::dcbaa?2u:0;
+    for(unsigned i=0;i<3;++i)
+        if(off==gkusb::erstba+32*i)mask=4u<<i;
+    if(mask) {
+        __atomic_fetch_or(&ringWrites,mask,__ATOMIC_RELAXED);
+        if(value>>32)__atomic_fetch_or(&highRings,mask,__ATOMIC_RELAXED);
+    }
+}
+bool validDma(IOBufferMemoryDescriptor *buf,uint64_t capacity) {
+    bool valid=buf->getLength()==capacity;
+    uint64_t base=0;
+    for(uint64_t offset=0;valid && offset<capacity;) {
+        IOByteCount span=0;
+        const uint64_t pa=buf->getPhysicalSegment(offset,&span,kIOMemoryMapperNone);
+        if(!offset)base=pa;
+        const uint64_t step=capacity-offset<PAGE_SIZE?capacity-offset:PAGE_SIZE;
+        if(!pa || (pa&PAGE_MASK) || span<step ||
+           (lowRequested && (pa!=base+offset || pa>UINT32_MAX-(step-1)))) {
+            valid=false;
+            break;
+        }
+        if(wcRequested && (pmap_cache_attributes(ppnum_t(atop(pa)))&VM_WIMG_MASK)!=VM_WIMG_WCOMB) {
+            inc(wrongCache);
+            valid=false;
+        }
+        offset+=step;
+    }
+    return valid;
+}
 void stage(int p,int rc=0) {
     __atomic_store_n(&reason,rc,__ATOMIC_RELEASE);
     __atomic_store_n(&phase,p,__ATOMIC_RELEASE);
@@ -71,6 +134,7 @@ bool checkHost() {
     auto &c=hw.core;
     if(c.read(0xc120)!=0x33313130 || (c.read(0xc110)&0x3800)!=0x1000 ||
        c.read(0)!=0x01100020 || c.read(4)!=0x06000340 || c.read(16)!=gkusb::mp.hcc ||
+       c.read(20)!=gkusb::db || c.read(24)!=0x1000 ||
        (c.read((gkusb::mp.hcc>>16)*4)&0x010100ff)!=0x01000001 ||
        (c.read(gkusb::cmd)&15) || (c.read(gkusb::sts)&(1|gkusb::fatal))!=1 ||
        (c.readPair(gkusb::crcr)&~1ull) || c.readPair(gkusb::dcbaa))return false;
@@ -106,6 +170,34 @@ class GaokunCoverNub final:public IOService {
     unsigned registered=0,enabled=0,route=0;
     unsigned arrivals=0,unhandled=0,dispatched=0,secondary=0;
     unsigned spurious=0,fallback=0,inAction=0,startPort=UINT32_MAX;
+    // Append-only, one writer. If panic interrupts the writer, take the
+    // previous complete sample without waiting, logging or accessing MMIO.
+    struct Activation {
+        uint32_t ms,command,status,crcr,iman,port,fsr,syndrome;
+    };
+    Activation initial[9]{};
+    unsigned published=0;
+    void observeActivation() {
+        const unsigned i=get(published);
+        if(i>=sizeof(initial)/sizeof(initial[0]))return;
+        const auto &c=view.core;
+        if(c.read(0xc120)!=0x33313130 || (c.read(0xc110)&0x3800)!=0x1000)return;
+        Activation &a=initial[i];
+        a.command=c.read(gkusb::cmd);
+        a.status=c.read(gkusb::sts);
+        a.crcr=c.read(gkusb::crcr)&15;
+        a.iman=c.read(gkusb::iman);
+        a.port=c.read(gkusb::portsc(3));
+        if(faultMapped) {
+            a.fsr=faults.read(0x48);
+            a.syndrome=faults.read(0x54);
+        }
+        uint64_t now,freq;
+        __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+        a.ms=freq>=1000?uint32_t(now/(freq/1000)):0;
+        __atomic_store_n(&published,i+1,__ATOMIC_RELEASE);
+    }
     uint8_t running=0;
     static bool valid(int src){return src>=0 && unsigned(src)<vectors;}
     static unsigned get(const unsigned &v){return __atomic_load_n(&v,__ATOMIC_ACQUIRE);}
@@ -167,6 +259,7 @@ class GaokunCoverNub final:public IOService {
     static void scanSecondaries(void *p,wait_result_t) {
         auto *self=static_cast<GaokunCoverNub *>(p);
         thread_set_thread_name(current_thread(),"gaokun-mp-events");
+        unsigned scans=0;
         while(self->live()) {
             if(!(self->active()&6u)) {
                 // IOWorkLoop::threadMain wait protocol. Enabling the first
@@ -183,6 +276,12 @@ class GaokunCoverNub final:public IOService {
             if(!ml_get_interrupts_enabled())break;
             unsigned clocks=0;
             if(!self->view.clocked(gkusb::mp,clocks))break;
+            // Existing IM1/2 watcher, scans 1,2,4,...256. No new wakeups
+            // or journal writes in the asynchronous host start window.
+            if(scans<256) {
+                ++scans;
+                if(!(scans&(scans-1)))self->observeActivation();
+            }
             for(unsigned src=1;src<vectors;++src) {
                 if(!self->live() || !(self->active()&(1u<<src)))continue;
                 if(pending(self->view.core.read(gkusb::iman+32*src)))self->deliver(src);
@@ -281,9 +380,7 @@ public:
                 unsigned(fsr!=UINT32_MAX && syn!=UINT32_MAX),fsr,syn,clocks);
         } else snprintf(rows[1],96,"MPFAULT ro=%u valid=0 enabled=%u clocks=%x",
                         unsigned(faultMapped),faultRequested,clocks);
-        snprintf(rows[2],96,"MPDMA wc=%u low=%u n=%u wcOK=%u lowOK=%u fail=%u attr=%u",
-                 wcRequested,lowRequested,counter(allocations),counter(wcVerified),
-                 counter(lowVerified),counter(failed),counter(wrongCache));
+        dmaStats(rows[2],96);
     }
     void checkpoint() const {
         char rows[3][96]={};
@@ -300,8 +397,22 @@ public:
     }
     void panicStats(char *s,size_t size) const {
         const unsigned r=get(route);
-        snprintf(s,size,"GK3CoverIRQ irq=%u reg=%u en=%u inside=%u hits=%u sec=%u unhandled=%u\n",
-                 get(arrivals),r&7u,(r>>8)&7u,get(inAction),get(dispatched),get(secondary),get(unhandled));
+        char dma[112]={},io[112]={};
+        if(coverMode==1) {
+            dmaStats(dma,sizeof dma);
+            ioStats(io,sizeof io);
+        }
+        const int used=snprintf(s,size,
+            "GK3CoverIRQ irq=%u reg=%u en=%u inside=%u hits=%u sec=%u unhandled=%u\n%s%s%s%s",
+            get(arrivals),r&7u,(r>>8)&7u,get(inAction),get(dispatched),get(secondary),get(unhandled),
+            dma,*dma?"\n":"",io,*io?"\n":"");
+        const unsigned n=get(published);
+        if(!n || used<=0 || size_t(used)>=size)return;
+        const auto &a=initial[n-1];
+        snprintf(s+used,size-size_t(used),
+            "MPBOOT n=%u ms=%u cmd=%x sts=%x crcr=%x iman=%x port=%x valid=%u gfsr=%x synr1=%x\n",
+            n,a.ms,a.command,a.status,a.crcr,a.iman,a.port,
+            unsigned(faultMapped && a.fsr!=UINT32_MAX && a.syndrome!=UINT32_MAX),a.fsr,a.syndrome);
     }
 };
 OSDefineMetaClassAndStructors(GaokunCoverNub,IOService)
@@ -311,6 +422,27 @@ static GaokunCoverNub *liveNub;
 extern "C" void gaokun_cover_panic(char *s,size_t size) {
     if(auto *n=__atomic_load_n(&liveNub,__ATOMIC_ACQUIRE))n->panicStats(s,size);
     else if(size)s[0]=0;
+}
+
+// The interface-2 interrupt IN buffer is owned by the HID reader, so it
+// never passes through the controller's createIOBuffer override. Dedicate
+// a CPU page to it when changing attributes. Expose only 64 bytes to USB.
+// rx: 0 not attempted, 1 policy verified, 2 failed, 3 default allocation.
+extern "C" IOBufferMemoryDescriptor *gaokun_cover_rx_buffer(void) {
+    IOBufferMemoryDescriptor *buf=nullptr;
+    const bool policy=wcRequested || lowRequested;
+    if(policy) {
+        const uint64_t mask=lowRequested?uint64_t(UINT32_MAX):UINT64_MAX;
+        IOOptionBits opts=kIODirectionIn;
+        if(wcRequested)opts|=kIOMapWriteCombineCache;
+        buf=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,opts,PAGE_SIZE,mask&~uint64_t(PAGE_MASK));
+        if(buf) {
+            buf->setLength(64);
+            if(!validDma(buf,64))OSSafeReleaseNULL(buf);
+        }
+    } else buf=IOBufferMemoryDescriptor::withCapacity(64,kIODirectionIn);
+    __atomic_store_n(&rxBuffer,buf?(policy?1u:3u):2u,__ATOMIC_RELEASE);
+    return buf;
 }
 
 class GaokunCoverHost final : public AppleUSBXHCI {
@@ -340,42 +472,48 @@ public:
         }
         if(!buf){inc(failed);return nullptr;}
         if(!wcRequested && !lowRequested)return buf;
-        bool valid=buf->getLength()==capacity;
-        uint64_t base=0;
-        for(uint64_t offset=0;valid && offset<capacity;) {
-            IOByteCount span=0;
-            const uint64_t pa=buf->getPhysicalSegment(offset,&span,kIOMemoryMapperNone);
-            if(!offset)base=pa;
-            const uint64_t step=capacity-offset<PAGE_SIZE?capacity-offset:PAGE_SIZE;
-            if(!pa || (pa&PAGE_MASK) || span<step ||
-               (lowRequested && (pa!=base+offset || pa>UINT32_MAX-(step-1)))) {
-                valid=false;
-                break;
-            }
-            if(wcRequested && (pmap_cache_attributes(ppnum_t(atop(pa)))&VM_WIMG_MASK)!=VM_WIMG_WCOMB) {
-                inc(wrongCache);
-                valid=false;
-            }
-            offset+=step;
-        }
-        if(!valid){buf->release();inc(failed);return nullptr;}
+        if(!validDma(buf,capacity)){buf->release();inc(failed);return nullptr;}
         if(wcRequested)inc(wcVerified);
         if(lowRequested)inc(lowVerified);
         return buf;
     }
     uint32_t XHCI_DESIRED_POWER() override {return 3;}
+    // 26C5035r slots 418/420. Keep Apple's ml_io_* calls (including
+    // their timeout accounting) and apply R35's device access ordering.
+    uint32_t regRead32(uint64_t base,uint32_t offset) override {
+        const auto value=AppleUSBXHCI::regRead32(base,offset);
+        __asm__ volatile("dsb ld" ::: "memory");
+        observeCapability(base+offset,value);
+        return value;
+    }
+    void regWrite32(uint64_t base,uint32_t offset,uint32_t value) override {
+        // Publish WC writes before notifying the controller. This orders
+        // stores only. It does not clean cacheable DMA buffers.
+        __asm__ volatile("dmb oshst" ::: "memory");
+        AppleUSBXHCI::regWrite32(base,offset,value);
+        __asm__ volatile("dsb sy" ::: "memory");
+        const auto off=hostOffset(base+offset);
+        if(off==gkusb::cmd && (value&1))inc(runWrites);
+        if(off==gkusb::portsc(3) && (value&16))inc(portResets);
+        if(off==gkusb::db)inc(cmdBells);
+        if(off>gkusb::db && off<=gkusb::db+4*64 && !(off&3))inc(slotBells);
+    }
     uint64_t XHCI_READ64(void *base,uint32_t offset) override {
         auto *p=reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base)+offset);
-        const uint32_t low=p[0],high=p[1];
+        const uint32_t low=p[0];
+        __asm__ volatile("dsb ld" ::: "memory");
+        const uint32_t high=p[1];
         __asm__ volatile("dsb ld" ::: "memory");
         return (uint64_t(high)<<32)|low;
     }
     void XHCI_WRITE64(void *base,uint32_t offset,uint64_t value) override {
         auto *p=reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base)+offset);
+        __asm__ volatile("dmb oshst" ::: "memory");
         p[1]=uint32_t(value>>32);
         __asm__ volatile("dsb sy" ::: "memory");
         p[0]=uint32_t(value);
         __asm__ volatile("dsb sy" ::: "memory");
+        observeRing(hostOffset(reinterpret_cast<uintptr_t>(p)),value);
     }
 };
 OSDefineMetaClassAndStructors(GaokunCoverHost,AppleUSBXHCI)
@@ -502,15 +640,17 @@ extern "C" void gaokun_cover_start(void) {
     else stage(-1,-203);
 }
 
-extern "C" void gaokun_cover_sample(char (*rows)[96]) {
+extern "C" unsigned gaokun_cover_sample(char (*rows)[96]) {
     const int step=__atomic_load_n(&phase,__ATOMIC_ACQUIRE);
     auto *n=__atomic_load_n(&liveNub,__ATOMIC_ACQUIRE);
     if(n && (step==5 || (step==4 && coverMode==2))){
         n->sample(rows,step);
         n->runtime(rows+2);
-        return;
+        if(step==5)ioStats(rows[5],96);
+        return step==5?6:5;
     }
     rows[1][0]=0;
     snprintf(rows[0],96,"COVER stage=%d rc=%d irq=%llu",step,__atomic_load_n(&reason,__ATOMIC_ACQUIRE),
             step>=4?(unsigned long long)armcpu_spi_count(irq):0ULL);
+    return 5;
 }
