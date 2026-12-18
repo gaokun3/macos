@@ -1,10 +1,10 @@
 # Gaokun3 阶段 1 · D39 登录输入
 
-[本地 D39](../../evidence/d39.json) 以 [D37 #5331](../../evidence/d37.json) 的触控、EC 和按键为对照，增加 `gaokun-cover=1`。背光、外部 USB-C、SPI、三缓冲和两项并行实验关闭。未改用户账号、登录验证或壁纸设置。
+[已写入 p5 的 D39](../../evidence/d39.json) 以 [D37 #5331](../../evidence/d37.json) 的触控、EC 和按键为对照，增加 `gaokun-cover=1`。背光、外部 USB-C、SPI、三缓冲和两项并行实验关闭。未改用户账号、登录验证或壁纸设置。
 
 ## 磁吸键盘盖短测
 
-接好磁吸盖再手动冷启动。登录界面先移动触控板、试实体按下，再点密码框按一个普通字母，确认只出现一个圆点，按退格删除。只在本机正常输入密码。登录后测试打字、拖动、双指滚动。若重启、黑屏、明显发热或无输入，直接回 Ubuntu p12，无需重跑或拍照。回读 `make logs HOST=192.168.26.128`，检查启动号大于 6129，版本 D39。回退用 `make restore-d37 HOST=192.168.26.128`。
+接好磁吸盖再手动冷启动。登录界面先移动触控板、试实体按下，再点密码框按一个普通字母，确认只出现一个圆点，按退格删除。只在本机正常输入密码。登录后测试打字、拖动、双指滚动。若重启、黑屏、明显发热或无输入，直接回 Ubuntu p12，无需重跑或拍照。回读 `make logs HOST=192.168.26.128`，检查启动号大于 6218，版本 D39。回退用 `make restore-d37 HOST=192.168.26.128`。
 
 - [启动顺序](native/GaokunSession.cpp) 从 Data、WindowServer、loginwindow 和首帧就绪开始，在 Finder 和 Dock 启动前即可发起磁吸盖匹配。主动模式仅读取 MP 状态并启动内部主控。关闭磁吸盖时保持原三路被动采集。只读记录保留 `released` 含义，不能用它判定最终是否枚举。
 - [HID 桥](native/GaokunBoardHid.cpp) 采用 [sheng macOS 描述符](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/KeyboardCover.cpp#L16-L30) 和 [Wn8030 的指针算法](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/Wn8030.c#L265-L318)。保留华为接口 2 的 USB 端点 0x81。键盘转报告 5，触控板转相对鼠标报告 26。支持机械按下和双指滚动路径，尚未验收原生手势。去除 iPadOS 的 Keyboard Power 持续按下。配置失败会记录非零 `PAD.fail` 位图，仍尝试读取基本键盘。
@@ -52,7 +52,7 @@
 
 在 Mac 仓库根目录运行。等平板回到 Ubuntu p12 并确认可以更新后再执行。首次由 D38 切到 D39 使用轮换槽，每次指定完整开关集合。不设置 BootNext，不自动重启。
 
-**第一轮只新增磁吸盖。** 接好磁吸盖再手动开机。
+**第一轮只新增磁吸盖。** 已部署并核验，以下命令留作复现，当前无需重复执行。接好磁吸盖再手动开机。
 
 ```sh
 export HOST=192.168.26.128

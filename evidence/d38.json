@@ -250,6 +250,68 @@
         "gpu_opens_global": 2,
         "gpu_closes_global": 1
       }
+    },
+    {
+      "boot": 6218,
+      "sha256": "e6a5b659bcfbc46229eaf41067e522fa9d53e143aa7110389f91a80f0249409a",
+      "last_ms": 94840,
+      "records": 95,
+      "missing_records": 0,
+      "panics": 0,
+      "resets": 0,
+      "invalid_slots": [],
+      "first_windowserver_ms": 27958,
+      "first_login_ms": 27958,
+      "first_finder_ms": 46207,
+      "first_dock_ms": 39795,
+      "all_secondaries_observed": true,
+      "a690_verified": true,
+      "last_completed_cpu_copies": 786,
+      "last_swap_rejected": 0,
+      "wallpaper": {
+        "console_last_ms": 33230,
+        "console_mentions": 0,
+        "gpu_opens_global": 2,
+        "gpu_closes_global": 1
+      },
+      "menu_sha256": "b3eca3b0134b31b1486d4681f1e6c5875d394d4828ad9dea99dfee54dd860104",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-parallel-present=1",
+        "gaokun-parallel-cache=1"
+      ],
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "last": {
+        "COVER.stage": 0,
+        "HID.ifs": 0,
+        "PAR.mask": 7,
+        "GOP.accepted": 788,
+        "GOP.copies": 786,
+        "GPU.submit": [
+          1273,
+          0
+        ],
+        "GPU.submitted": 1275,
+        "GPU.completed": 1273,
+        "FENCE.waits": 765,
+        "FENCE.maxUs": 161760,
+        "PROBE.lockBusy": 69388,
+        "MEM.MiB": 929216
+      },
+      "presentation": {
+        "active_profile_copies": 74,
+        "active_scanout_us_per_copy": 5931.9,
+        "active_fence_us_per_copy": 29787.5,
+        "active_publish_us_per_submit": 6160.7,
+        "active_sweep_us_per_submit": 1.4,
+        "active_intervals": 4,
+        "active_ms": 9063,
+        "active_copies": 74,
+        "active_copies_per_second": 8.17
+      }
     }
   ]
 }
