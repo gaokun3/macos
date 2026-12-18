@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "D39 #6474 reached MP host start. Task exit triggered a CPU4 preemption timeout in pmap_remove_options_internal. The cover input path is still unverified.",
+  "qualification": "D39 ad73407b deployed with the user unmap slice option. All nine files verified. No physical boot yet for this image. Boot #6474 used cd3b64e2.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
+    "sha256": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
     "bytes": 143065088,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,14 +12,14 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "9092f8349762a8b66be37a1315d9943160d9d418da350337b93770fb7411ceba",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "07de972508ee2b3fbb6ff629e0336a58b9195bb552765330478037c3871de321",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": true,
+  "boot_tested": false,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -41,7 +41,7 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "21fc65fedf28bccb0ad8ae0b697a90895eb3f6f061901c62423476c49b00d9e2",
+  "previous": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
@@ -62,7 +62,9 @@
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-cover=1"
+    "gaokun-cover=1",
+    "ml-timeout-interrupt-masked-b=35498667000",
+    "gaokun-pmap-slice=1"
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
@@ -71,7 +73,8 @@
     "cover_plus_backlight_sha256": "d09cdc9d8597672ff0cb34045d6e327f2dc77b56b1e2ac149f9b8bfd979fc2a0",
     "backlight_delta": [
       "EFI/UniXNU/unixnu.toml"
-    ]
+    ],
+    "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
   "diagnostics": {
     "live_gop_writers": 1,
@@ -120,22 +123,23 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "9092f8349762a8b66be37a1315d9943160d9d418da350337b93770fb7411ceba",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "45e8b2889ce09ec3b130d2b44ef810458c93f3dd7902b4846d9cd4b97d39a36e"
+    "EFI/UniXNU/Payloads/kernel-d32.macho": "ad73407b98bb8a864dcc7f49b8f580cd036eeb6649f9bafaa7976a46fcdaa120",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "07de972508ee2b3fbb6ff629e0336a58b9195bb552765330478037c3871de321",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "21ccb9305f1fa4485cef70917cf8aa2daaafb5d1917a796f48108d2aa3d38ab8"
   },
   "selected_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
     "gaokun-cover=1",
-    "ml-timeout-interrupt-masked-b=35498667000"
+    "ml-timeout-interrupt-masked-b=35498667000",
+    "gaokun-pmap-slice=1"
   ],
-  "journal_after": 6393,
-  "journal_sha256_before": "dbea93e3eaabfb28342f0442706d0039aea0f64d3b1854efe30d66bfeacd9f03",
+  "journal_after": 6474,
+  "journal_sha256_before": "a174eeeae90c513df6a0bfc0dc045b457a9745746026595e297ba79b4a45e2b3",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186060800,
@@ -578,9 +582,10 @@
     "boot_tested": true,
     "observed_boot": 6474,
     "argument_present": true,
-    "effective_limit_measured": false
+    "effective_limit_measured": false,
+    "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": true,
+  "current_options_boot_tested": false,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -599,7 +604,7 @@
     "default_enabled": false,
     "budget_ns": 1000000,
     "preemption_threshold_ticks": 120000,
-    "deployed": false,
+    "deployed": true,
     "boot_tested": false,
     "scope": "Only ordinary user pmap removals with PMAP_OPTIONS_REMOVE can return early on a page boundary. The existing urgent-AST and 128-leaf controls remain. No change to USB, GPU, preemption checks or TLB completion.",
     "limits": "Time budget is checked between pages. A single page or lock acquisition can exceed it. toLockTicks includes time between the pre-lock timestamp and acquisition. scanTicks ends before table deallocation and unlock. The maxima are independent.",
@@ -609,7 +614,11 @@
       "usb_hid_inherited_slots": 334,
       "native_imports": 307,
       "rollback_boot": 5331,
-      "switch_combinations": 2048
-    }
+      "switch_combinations": 2048,
+      "rollback_d31_menu_sha256": "5b4dea191cf03bc09cf49342a2cd7c2a6a22a0c857e0943ecb41786a6e1c3a0a"
+    },
+    "prior_menu_sha256": "45e8b2889ce09ec3b130d2b44ef810458c93f3dd7902b4846d9cd4b97d39a36e",
+    "verified_files": 9,
+    "journal_unchanged": true
   }
 }
