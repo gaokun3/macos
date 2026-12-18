@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "D39 #7499 confirmed both USB-C peers of the internal MP stream. All three inspected banks enabled. No ownership or input qualification. No panic, GPU verified.",
+  "qualification": "D39 isolated MP pool audit deployed and independently verified after #7499. No hardware results yet for 6bf34178. No bank claimed, active mapping, command or USB input.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "119d0d2fc16f9418e15503d0f9e94da722d7c4a90d58c9c690fbfcca6b045aa6",
+    "sha256": "6bf341788a9bd091fa628d826c82f005404118fc1d1763b8cb40314d8426dd69",
     "bytes": 143081472,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,14 +12,14 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "119d0d2fc16f9418e15503d0f9e94da722d7c4a90d58c9c690fbfcca6b045aa6",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "6f2b8c61e63de639b956922c57b08f637e9d71424849f85da291d31d2ef53900",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "6bf341788a9bd091fa628d826c82f005404118fc1d1763b8cb40314d8426dd69",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "457d627f4baa07d65a429beb73fc7ae0374a1b777dab1d3bfc9436ddb2d7b032",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": true,
+  "boot_tested": false,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -41,7 +41,7 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "21f69417c053c6e3159ee22435160ce5f96887bfb21f8710a9f9df3d8c5eafaf",
+  "previous": "119d0d2fc16f9418e15503d0f9e94da722d7c4a90d58c9c690fbfcca6b045aa6",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
@@ -72,7 +72,8 @@
     "gaokun-usb-check=1",
     "gaokun-usb-cb=1",
     "gaokun-usb-s2=1",
-    "gaokun-usb-audit=1"
+    "gaokun-usb-audit=1",
+    "gaokun-usb-pool=1"
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
@@ -131,12 +132,12 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d32.macho": "119d0d2fc16f9418e15503d0f9e94da722d7c4a90d58c9c690fbfcca6b045aa6",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "6f2b8c61e63de639b956922c57b08f637e9d71424849f85da291d31d2ef53900",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "44fc998d2286b285bc7b44c86fe549b6eebab4e1c4086e3210a71447de77fd42"
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "6bf341788a9bd091fa628d826c82f005404118fc1d1763b8cb40314d8426dd69",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "457d627f4baa07d65a429beb73fc7ae0374a1b777dab1d3bfc9436ddb2d7b032",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "6640603e715887c40d946182a747139aed0691f970f0bb9900b6ae9217deafe1"
   },
   "selected_options": [
     "gaokun-digitizer=1",
@@ -147,10 +148,11 @@
     "gaokun-usb-check=1",
     "gaokun-usb-cb=1",
     "gaokun-usb-s2=1",
-    "gaokun-usb-audit=1"
+    "gaokun-usb-audit=1",
+    "gaokun-usb-pool=1"
   ],
-  "journal_after": 7393,
-  "journal_sha256_before": "4b6d08f85eaaef40e9be990e204594438387096e2293429e351e06dbe546a77c",
+  "journal_after": 7499,
+  "journal_sha256_before": "1b8bf75ce85d463b4c930388b7aa4401fbb470f77b40d7dad5d7c0d4cceb354d",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186044416,
@@ -2283,7 +2285,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": true,
+  "current_options_boot_tested": false,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -2963,7 +2965,7 @@
     "verified_local_files": 9,
     "rollback_boot": 5331,
     "rollback_verified_both_slots": true,
-    "deployed": false,
+    "deployed": true,
     "boot_tested": false,
     "checks": {
       "missing": 0,
@@ -2987,6 +2989,10 @@
         7499
       ]
     },
-    "qualification": "Build and host verification only. Isolated inspection of unreferenced S1 or unconfigured candidates 16..120 in ascending order. Excludes all known in-use banks and retains an inactive one-page mapping. It claims no bank, installs no translations, and cannot send a command."
+    "qualification": "D39 isolated MP pool audit deployed and independently verified after #7499. No hardware results yet for 6bf34178. No bank claimed, active mapping, command or USB input.",
+    "active_mode": 2,
+    "verified_files": 9,
+    "journal_unchanged": true,
+    "journal_after": 7499
   }
 }
