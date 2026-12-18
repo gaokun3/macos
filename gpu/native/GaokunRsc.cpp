@@ -142,3 +142,36 @@ int voteRsc(Rsc &r, Vote phase, const Power &p, Grant &g) {
     return 0;
 }
 } // namespace gaokun
+
+#if GK3_MAIN
+#include "RawDb.inc"
+namespace gaokun {
+// Same DRV2 lease as the board GPU. The one-shot MP vote runs only after
+// publication, when all cold-start messages have retired. Resolve the entire
+// rail list before programming a TCS. Never use an address from a boot arg.
+int voteCoverRails(const Rsc &owner,const Image &db) {
+    if(owner.stage!=Rsc::Ready || !owner.lease.exclusive || !owner.lease.known ||
+       owner.lease.tcs>1 || owner.drvId!=0x20400 || owner.healthy(owner.cookie) ||
+       !verifyCmdDb(db.data,db.bytes))return -1;
+    constexpr struct {const char *name; uint32_t mv;} rails[]={
+        {"ldod10",912},{"ldoc8",1800},{"ldod2",3072},
+        {"ldob1",912},{"ldod8",912},{"ldoc1",1800},{"ldod7",3072}
+    };
+    uint32_t base[7]{};
+    for(unsigned i=0;i<7;++i) {
+        gpb_cmd_db_entry v{};
+        if(gpb_cmd_db_find(db.data,db.bytes,rails[i].name,&v) || v.slave!=4 ||
+           !v.address || v.address>UINT32_MAX-8 || (v.address&3))return -10-int(i);
+        for(unsigned j=0;j<i;++j)if(base[j]==v.address)return -20-int(i);
+        base[i]=v.address;
+    }
+    Rsc batch=owner;
+    for(unsigned i=0;i<7;++i) {
+        const uint32_t addr[3]={base[i],base[i]+8,base[i]+4};
+        const uint32_t data[3]={rails[i].mv,7,1};
+        if(int rc=send(batch,addr,data))return rc;
+    }
+    return 0;
+}
+}
+#endif

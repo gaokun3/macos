@@ -27,12 +27,13 @@ LLVM = Path("/opt/homebrew/opt/llvm/bin")
 def modules(tree, out, cc):
     """Build all physical components using the current XNU compilation database."""
     kind = os.environ.get("GK3_BUILD_KIND", "stable")
-    digitizer = kind in ("digitizer", "spi")
+    digitizer = kind in ("stable", "digitizer", "spi")
     usb = kind in USB_SURVEYS
     includes = [
         f"-DGK3_USB={int(usb)}",
-        f"-DGK3_USB_REPORT={int(kind == 'usb-report')}",
-        "-DGK3_USB_HOST=0",
+        f"-DGK3_USB_REPORT={int(kind in ('stable', 'usb-report'))}",
+        f"-DGK3_MAIN={int(kind == 'stable')}",
+        f"-DGK3_USB_HOST={int(kind == 'stable')}",
         f'-DGK3_RELEASE="{VARIANTS[kind]}"',
         f"-DGK3_NATIVE_TOUCH={int(digitizer)}",
         f"-DGK3_SPI={int(kind == 'spi')}",
@@ -71,6 +72,26 @@ def modules(tree, out, cc):
     )
     shutil.copyfile(X / "src/UniXNU-sheng/package/BootPower.h", out / "BootPower.h")
     extra = []
+    cover_links = {}
+    board_hid = None
+    if kind == "stable":
+        import board_drivers
+        import cover_abi
+
+        board_drivers.prepare(out)
+        spec = cover_abi.header(out)
+        extra.extend(
+            [
+                compile_obj(out / "GaokunBacklight.cpp", True),
+                compile_obj(out / "GaokunEcBattery.cpp", True),
+                compile_obj(out / "GaokunButtons.cpp"),
+                compile_obj(SOURCE / "GaokunCoverPhy.cpp"),
+            ]
+        )
+        board_hid = compile_obj(SOURCE / "GaokunBoardHid.cpp", True)
+        host = compile_obj(SOURCE / "GaokunCover.cpp", True)
+        extra.extend([board_hid, host])
+        cover_links = cover_abi.verify(spec, out / "GaokunCover.o")
     if usb:
         extra.append(compile_obj(SOURCE / "GaokunUsb.cpp"))
     if digitizer:
@@ -87,7 +108,7 @@ def modules(tree, out, cc):
     metal = desktop_gpu.accelerator(tree)
     make_transport(out)
     touch = compile_obj(SOURCE / "GaokunTouch.cpp", True)
-    bindings(out, driver, metal, hid=touch)
+    bindings(out, driver, metal, hid=touch, board_hid=board_hid, cover=cover_links)
     return [
         driver,
         metal,
@@ -255,17 +276,19 @@ def build(kind="stable"):
     require(ref is None or digest(rebuild.KERNEL) == ref, "old kernel changed")
     report["previous_sha256"] = ref
     (dest / "device.json").write_text(json.dumps(report, indent=2) + "\n")
-    marker = "candidate"
-    if kind != "stable":
-        from device_package import package
+    # Verify the exact new fileset before promotion. A failed ABI or
+    # packaging check must leave the last good candidate selectable.
+    from device_package import package
 
-        root, _ = package(reference=dest.name)
-        release = tomllib.loads((root / "EFI/UniXNU/unixnu.toml").read_text())["entry"][
-            0
-        ]["title"]
-        require(" - " + VARIANTS[kind] + " " in release, "build variant mismatch")
-        marker += "-" + kind
-    (OUT / marker).write_text(dest.name + "\n")
+    root, _ = package(reference=dest.name)
+    release = tomllib.loads((root / "EFI/UniXNU/unixnu.toml").read_text())["entry"][0][
+        "title"
+    ]
+    require(" - " + VARIANTS[kind] + " " in release, "build variant mismatch")
+    marker = OUT / ("candidate" if kind == "stable" else "candidate-" + kind)
+    tmp = marker.with_suffix(".new")
+    tmp.write_text(dest.name + "\n")
+    tmp.replace(marker)
 
 
 if __name__ == "__main__":

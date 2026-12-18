@@ -126,7 +126,12 @@ public:
     bool start(IOService *provider) override {
         pointer.configure(true);
 #if GK3_NATIVE_TOUCH
-        native=gaokun::bindPanel(this);
+        unsigned enabled=1;
+#if GK3_MAIN
+        enabled=0;
+        PE_parse_boot_argn("gaokun-digitizer",&enabled,sizeof(enabled));
+#endif
+        native=enabled==1 && gaokun::bindPanel(this);
         if(native) {
             setProperty("DisplayIntegrated",true);
             setProperty("DigitizerCollectionDispatch",true);

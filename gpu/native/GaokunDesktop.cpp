@@ -16,6 +16,7 @@
 #if GK3_WC_BUDGET
 #include <mach/vm_statistics.h>
 #include <vm/vm_kern_xnu.h>
+#include <pexpert/pexpert.h>
 extern "C" volatile uint32_t native_adreno_pool_stats[8];
 #endif
 
@@ -149,9 +150,13 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
     const size_t sharedMiB=kmem_range_id_size(KMEM_RANGE_ID_DATA_SHARED)>>20;
     constexpr size_t nonPoolMiB=512;
     const size_t budget=sharedMiB>nonPoolMiB ? sharedMiB-nonPoolMiB : 0;
-    if(poolMiB>budget)poolMiB=budget;
+    unsigned adaptive=1;
+#if GK3_MAIN
+    PE_parse_boot_argn("gaokun-wc-budget",&adaptive,sizeof(adaptive));
+#endif
+    if(adaptive==1 && poolMiB>budget)poolMiB=budget;
     gaokun_gpu_log("WC budget sharedMiB=%lu nonPoolMiB=%lu requestMiB=%lu",
-        (unsigned long)sharedMiB,(unsigned long)nonPoolMiB,(unsigned long)poolMiB);
+        (unsigned long)sharedMiB,(unsigned long)(adaptive==1?nonPoolMiB:0),(unsigned long)poolMiB);
 #endif
     // The ordinary scattered BO allocator also works without a pool.
     auto pool=poolMiB ? NativeAdrenoMemory::reservePool(36,poolMiB<<20) : kIOReturnNoSpace;
@@ -220,3 +225,14 @@ extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
 #endif
     }
 }
+
+#if GK3_MAIN
+extern "C" int gaokun_cover_supply(void);
+extern "C" int gaokun_cover_supply(void) {
+    static unsigned once;
+    auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
+    if(!s || !s->platform || !s->device || s->device->poisoned ||
+       __atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL))return -1;
+    return gaokun::voteCoverRails(s->platform->rsc,s->device->lease.cmdDb);
+}
+#endif

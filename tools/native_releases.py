@@ -22,8 +22,9 @@ RELEASES = (
     "D36.1",
     "D36.2",
     "D36.3",
+    "D37",
 )
-STABLE = "D34.3"
+STABLE = "D37"
 STARTS = {f"Gaokun3 {v} macOS 27.3 26C5035r".encode(): v for v in RELEASES}
 HEADERS = tuple(f"Gaokun3 {v} ".encode() for v in RELEASES)
 HUD_STARTS = tuple(f"{v} root=".encode() for v in RELEASES)
@@ -39,5 +40,6 @@ VARIANTS = {
     "usb-budget": "D36.2",
     "usb-report": "D36.3",
 }
-ORDERED_SMP = {"usb-ordered", "usb-budget", "usb-report"}
+ORDERED_SMP = {"stable", "usb-ordered", "usb-budget", "usb-report"}
+BUFFERED_USB = {"stable", "usb-report"}
 USB_SURVEYS = {"usb-survey", *ORDERED_SMP}

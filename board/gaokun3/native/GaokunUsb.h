@@ -70,6 +70,7 @@ struct Controller {
 };
 }
 #if GK3_USB_HOST
+namespace gkusb { int prepareCoverHost(); }
 extern "C" void gaokun_cover_start(void);
 extern "C" void gaokun_cover_sample(char *,size_t);
 #endif

@@ -2,9 +2,10 @@
 
 import json
 import re
+import struct
 
 from d30 import HASH, KERNEL, digest, require
-from device_abi import LLVM, object_symbols, object_vtable
+from device_abi import LLVM, macho, object_symbols, object_vtable
 from kernel_board import kernel_cpp
 from rebuild import T
 from stack import R, X, read
@@ -113,6 +114,89 @@ def verify(spec, obj):
     return result
 
 
+# Declarations from Kernel.framework/Headers/IOKit/usb. Every direct
+# import is resolved once against D30 and again against the final fileset.
+PIPE_IMPORTS = {
+    "__ZN18IOUSBHostInterface13deviceRequestERN11StandardUSB13DeviceRequestEPvRjj",
+    "__ZN18IOUSBHostInterface8copyPipeEh",
+    "__ZN13IOUSBHostPipe2ioEP18IOMemoryDescriptorjRjj",
+    "__ZN13IOUSBHostPipe5abortEjiP9IOService",
+}
+
+
+def pipe_symbols(native, symbols):
+    used = {n for n in native if "IOUSBHost" in n}
+    require(
+        used == PIPE_IMPORTS and used <= symbols.keys(), "unverified USB pipe import"
+    )
+    return {name: symbols[name] for name in used}
+
+
+def verify_final(data, nm, links):
+    # The Apple classes live in the input collection. Some imported xHCI
+    # names are opaque ABI labels. Check the actual signed vtable words.
+    spec = json.loads(
+        (X / "src/UniXNU-sheng/scripts/usb-xhci-26C5035r.json").read_text()
+    )
+    hid = json.loads(
+        (X / "src/UniXNU-sheng/scripts/hid-device-26C5035r.json").read_text()
+    )
+    symbols = {
+        n: int(a, 16)
+        for a, n in re.findall(r"^([a-f0-9]+) [STst] (\S+)$", nm, re.MULTILINE)
+    }
+    segs = [
+        struct.unpack_from("<4Q", data, off + 24)
+        for c, off, _ in macho(data)["commands"]
+        if c == 25
+    ]
+    base = min(x for x, _, _, n in segs if n)
+
+    def table(name, slots):
+        va = symbols["__ZTV" + name] + 16
+        for x, _, z, size in segs:
+            if x <= va and va + 8 * len(slots) <= x + size:
+                break
+        else:
+            raise RuntimeError("unmapped vtable " + name)
+        words = struct.unpack_from(f"<{len(slots)}Q", data, z + va - x)
+        for i, (w, (_, disc)) in enumerate(zip(words, slots, strict=True)):
+            require(
+                (w >> 63) and ((w >> 32) & 65535) == int(disc, 16),
+                f"{name} PAC slot {i}",
+            )
+        return [base + (w & 0x3FFFFFFF) for w in words]
+
+    xhci = table("12AppleUSBXHCI", spec["slots"])
+    usb = table("18IOUSBHostHIDDevice", hid["slots"])
+    raw = table("11IOHIDDevice", hid["slots"])
+    for call in ("9getReport", "9setReport"):
+        suffix = call + "EP18IOMemoryDescriptor15IOHIDReportTypej"
+        index = raw.index(symbols["__ZN11IOHIDDevice" + suffix])
+        require(
+            usb[index] == symbols["__ZN18IOUSBHostHIDDevice" + suffix],
+            "USB HID method mismatch",
+        )
+    slide = int(spec["collection_slide"], 16)
+    require(len(xhci) == 427 and len(usb) == 334, "bad USB ABI")
+    require(len(links) == 180, "incomplete xHCI binding table")
+    for sym, addr in links.items():
+        if sym in spec["bindings"]:
+            require(
+                symbols.get(sym) == addr == int(spec["bindings"][sym], 16) + slide,
+                "xHCI symbol " + sym,
+            )
+        else:
+            require(
+                any(
+                    xhci[i] == addr == int(slot[0], 16) + slide
+                    for i, slot in enumerate(spec["slots"])
+                ),
+                "xHCI target " + sym,
+            )
+    print("Verified AppleUSBXHCI 427 slots and IOUSBHostHIDDevice 334 inherited slots")
+
+
 def prepare(out):
     out.mkdir(parents=True, exist_ok=True)
     spec = header(out)
@@ -121,7 +205,12 @@ def prepare(out):
         T,
         R / "board/gaokun3/native/GaokunCover.cpp",
         obj,
-        ["-I" + str(out), "-mgeneral-regs-only", "-Wframe-larger-than=4096"],
+        [
+            "-I" + str(out),
+            "-DGK3_USB_HOST=1",
+            "-mgeneral-regs-only",
+            "-Wframe-larger-than=4096",
+        ],
     )
     links = verify(spec, obj)
     print("USB MP verified", len(spec["slots"]), "slots,", len(links), "imports")
@@ -129,4 +218,29 @@ def prepare(out):
 
 
 if __name__ == "__main__":
-    prepare(X / "native/cover")
+    out = X / "native/cover"
+    _, links = prepare(out)
+    dest = X / "native" / (X / "native/candidate").read_text().strip()
+    kernel = dest / "kernel.macho"
+    require(kernel.is_file() and digest(kernel) == dest.name, "invalid candidate")
+    nm = read(LLVM / "llvm-nm", "--defined-only", kernel)
+    verify_final(kernel.read_bytes(), nm, links)
+    if "_gaokun_cover_start" in nm:
+        from device_package import abi
+
+        abi(dest)
+        table = {
+            n.removesuffix(".original"): int(v, 16)
+            for n, v in re.findall(
+                r"^\.set (\S+), 0x([0-9a-f]+)$",
+                (dest / "StorageAddresses.S").read_text(),
+                re.MULTILINE,
+            )
+        }
+        require(
+            all(table.get(n) == addr for n, addr in links.items()),
+            "candidate host import mismatch",
+        )
+        print(
+            "Checked 180 named host bindings and 4 direct interface/pipe methods against 26C5035r"
+        )

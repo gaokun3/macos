@@ -5,7 +5,7 @@ import tomllib
 
 from d30 import MENU, R, digest, require
 from device import OUT
-from device_package import D31, package
+from device_package import D31, SWITCHES, menu, package
 from native_releases import ORDERED_SMP, USB_SURVEYS, VARIANTS
 from stack import read
 
@@ -26,25 +26,42 @@ def check():
         boot = entries[0]["args"].split()
         metadata = json.loads((OUT / ref / "device.json").read_text())
         if name == "stable":
-            args = boot
+            args = tomllib.loads(menu("D34.3", single=True).decode())["entry"][0][
+                "args"
+            ].split()
+            for mask in range(1 << len(SWITCHES)):
+                flags = " ".join(
+                    f"{k}={(mask >> i) & 1}" for i, k in enumerate(SWITCHES)
+                )
+                selected = tomllib.loads(
+                    menu(release, single=True, flags=flags).decode()
+                )["entry"]
+                require(
+                    len(selected) == 1
+                    and set(flags.split()) <= set(selected[0]["args"].split()),
+                    "switch isolation",
+                )
             baseline = hashes
         extra = {
             "display-irq": ["gaokun-display-irq=1"],
             "triple": ["ca-triple-buffer=1"],
             **{profile: ["gaokun-usb-survey=1"] for profile in USB_SURVEYS},
         }.get(name, [])
+        if name == "stable":
+            extra += ["legacy-hw-color=1", "gaokun-wc-budget=1"]
         require(boot == args + extra, "unexpected argument change " + name)
         for ext in [".vroot", ".gpuaddon", ".trustcache"]:
             require(hashes[D31 + ext] == baseline[D31 + ext], "payload drift " + name)
         contents = (root / D31).read_bytes()
         for marker, present in [
-            (b"GK3Touch: bus=", name in ("spi", "digitizer")),
+            (b"GK3Touch: bus=", name in ("spi", "digitizer", "stable")),
             (b"GK3Touch: SPI probe=", name == "spi"),
             (b"panelArms=", name == "display-irq"),
+            (b"gaokun-cover", name == "stable"),
             (b"GK3USB ", name in USB_SURVEYS),
             (b"GK3SMP: cpu=%u online", name in ORDERED_SMP),
-            (b"WC budget sharedMiB=", name == "usb-budget"),
-            (b"survey end released=%u", name == "usb-report"),
+            (b"WC budget sharedMiB=", name in ("usb-budget", "stable")),
+            (b"survey end released=%u", name in ("usb-report", "stable")),
         ]:
             require(
                 (marker in contents) == present, "unexpected kernel feature " + name

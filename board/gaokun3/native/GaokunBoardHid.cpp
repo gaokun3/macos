@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// 26C5035r. See cover_abi.py and Kernel.framework IOKit/usb.
+// The physical cover binds at the USB interface, before the generic HID
+// probe. No GET_REPORT is ever forwarded, no other HID personality is edited.
+#include "OriginalHidDeviceABI.h"
+#include "GaokunCoverDescriptor.inc"
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOCatalogue.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <kern/thread.h>
+#include <mach/kmod.h>
+#include <libkern/c++/OSArray.h>
+#include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSSymbol.h>
+#include <pexpert/pexpert.h>
+
+struct __attribute__((packed)) Request {
+    uint8_t type,request;
+    uint16_t value,index,length;
+};
+static_assert(sizeof(Request)==8);
+extern "C" {
+extern kmod_info_t g_kernel_kmod_info;
+void initBoardHid() __asm__("__GLOBAL__sub_I_GaokunBoardHid.cpp");
+kern_return_t OSKextLoadKextWithIdentifier(const char *);
+void native_buttons_set_sink(void (*)(void *,uint32_t),void *);
+bool gaokun_button_hid();
+bool gaokun_input_init();
+bool gaokun_cover_bind();
+void gaokun_hid_stats(char *,size_t);
+// Exact nonvirtual calls. No private layout, virtual slot, or PAC guess.
+IOReturn control(IOService *,Request &,void *,uint32_t &,uint32_t)
+    __asm__("__ZN18IOUSBHostInterface13deviceRequestERN11StandardUSB13DeviceRequestEPvRjj");
+OSObject *copyInPipe(IOService *,uint8_t) __asm__("__ZN18IOUSBHostInterface8copyPipeEh");
+IOReturn receive(OSObject *,IOMemoryDescriptor *,uint32_t,uint32_t &,uint32_t)
+    __asm__("__ZN13IOUSBHostPipe2ioEP18IOMemoryDescriptorjRjj");
+IOReturn cancelIn(OSObject *,uint32_t,IOReturn,IOService *)
+    __asm__("__ZN13IOUSBHostPipe5abortEjiP9IOService");
+}
+namespace {
+// Same bit layout as NativeHidInput report 2 on R35.
+constexpr uint8_t consumer[]={
+    0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,2,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,
+    0x15,0,0x25,1,0x75,1,0x95,4,0x81,2,0x75,4,0x95,1,0x81,3,0xc0};
+unsigned bound,keys,pads,errors,blocked,regs,buttonEvents,ready;
+void bump(unsigned &v){__atomic_add_fetch(&v,1u,__ATOMIC_RELAXED);}
+unsigned get(unsigned &v){return __atomic_load_n(&v,__ATOMIC_RELAXED);}
+bool prop(IOService *s,const char *key,unsigned n) {
+    auto *obj=s?s->copyProperty(key):nullptr;
+    auto *num=OSDynamicCast(OSNumber,obj);
+    bool ok=num && num->unsigned32BitValue()==n;
+    OSSafeReleaseNULL(obj);
+    return ok;
+}
+bool isCover(IOService *p) {
+    if(!p || !p->metaCast("IOUSBHostInterface") || !prop(p,"bInterfaceClass",3) ||
+       !(prop(p,"bInterfaceNumber",0)||prop(p,"bInterfaceNumber",2)))return false;
+    auto *d=p->getProvider();
+    while(d && !d->metaCast("IOUSBHostDevice"))d=d->getProvider();
+    if(!prop(d,"idVendor",0x12d1)||!prop(d,"idProduct",0x10b8))return false;
+    for(auto *i=d;i;i=i->getProvider())if(i->metaCast("GaokunCoverHost"))return true;
+    return false;
+}
+}
+class GaokunBoardHid final:public IOHIDDevice {
+    OSDeclareDefaultStructors(GaokunBoardHid)
+public:
+    bool cover=false;
+    OSString *newTransportString() const override {return OSString::withCString(cover?"USB":"Embedded");}
+    OSString *newProductString() const override {return OSString::withCString(cover?"Huawei Magnetic Keyboard Cover":"Gaokun3 Buttons");}
+    OSNumber *newVendorIDNumber() const override {return OSNumber::withNumber(0x12d1,32);}
+    OSNumber *newProductIDNumber() const override {return OSNumber::withNumber(cover?0x10b8:0,32);}
+    IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
+        if(!out)return kIOReturnBadArgument;
+        *out=IOBufferMemoryDescriptor::withBytes(cover?smartCoverDescriptor:consumer,
+                   cover?sizeof(smartCoverDescriptor):sizeof(consumer),kIODirectionNone);
+        return *out?kIOReturnSuccess:kIOReturnNoMemory;
+    }
+    IOReturn getReport(IOMemoryDescriptor *,IOHIDReportType,IOOptionBits) override {
+        if(cover)bump(blocked);
+        return kIOReturnUnsupported;
+    }
+    IOReturn getReport(IOMemoryDescriptor *d,IOHIDReportType t,IOOptionBits o,UInt32,IOHIDCompletion *) override {
+        return getReport(d,t,o);
+    }
+    bool send(const uint8_t *b,unsigned n) {
+        auto *buf=IOBufferMemoryDescriptor::withBytes(b,n,kIODirectionNone);
+        bool ok=buf && handleReport(buf,kIOHIDReportTypeInput,0)==kIOReturnSuccess;
+        OSSafeReleaseNULL(buf);
+        if(!ok)bump(errors);
+        return ok;
+    }
+    static void buttons(void *ctx,uint32_t mask) {
+        const uint8_t r[]={2,uint8_t(mask&14)};
+        if(static_cast<GaokunBoardHid *>(ctx)->send(r,sizeof(r)))bump(buttonEvents);
+    }
+    static GaokunBoardHid *make(IOService *parent,bool usb) {
+        auto *dev=OSTypeAlloc(GaokunBoardHid);
+        if(!dev || !dev->init() || !dev->attach(parent)){OSSafeReleaseNULL(dev);return nullptr;}
+        dev->cover=usb;
+        dev->setProperty("Built-In",true);
+        dev->setProperty("HIDDefaultBehavior",true);
+        if(usb) {
+            dev->setProperty("DigitizerCollectionDispatch",true);
+            dev->setProperty("KeyboardEnabled",true);
+        }
+        if(!dev->start(parent)){dev->detach(parent);dev->release();return nullptr;}
+        return dev;
+    }
+};
+OSDefineMetaClassAndStructors(GaokunBoardHid,IOHIDDevice)
+
+class GaokunCoverIf final:public IOService {
+    OSDeclareDefaultStructors(GaokunCoverIf)
+    GaokunBoardHid *hid=nullptr;
+    OSObject *pipe=nullptr;
+    unsigned stopping=0;
+    bool opened=false;
+    bool aux=false;
+    bool setup(IOService *p,Request r,void *data=nullptr) {
+        uint32_t n=0;
+        return !p->isInactive() && !control(p,r,data,n,1000) && n==r.length;
+    }
+    bool configure(IOService *p,unsigned i) {
+        // 12d1:10b8 (R35 GaokunUsbXhci.cpp 2216-2270).
+        // The interface and interrupt pipe retain their default no-idle
+        // policy. A pending IN transfer keeps the port out of U3.
+        if(!setup(p,{0,1,1,0,0}))return false; // CLEAR_FEATURE DEVICE_REMOTE_WAKEUP
+        if(i==0)return setup(p,{0x21,10,0,0,0});
+        uint8_t mode[]={0x0a,3},sw[]={0x0b,3};
+        return setup(p,{0x21,11,1,2,0}) && setup(p,{0x21,10,0,2,0}) &&
+            setup(p,{0x21,9,0x030a,2,2},mode) && setup(p,{0x21,9,0x030b,2,2},sw);
+    }
+    void deliver(const uint8_t *b,unsigned n) {
+        // Keyboard protocol 2, or the 8-byte boot packet. Descriptor 1
+        // carries keyboard keys, 2 is reserved for keyboard power.
+        if(n==8 || (n==9 && b[0]==2)) {
+            uint8_t r[9]={1};
+            memcpy(r+1,b+n-8,8);
+            if(hid->send(r,9))bump(keys);
+        } else if(n==30 && b[0]==7) {
+            uint8_t r[30];
+            memcpy(r,b,30);
+            for(unsigned j=0;j<5;++j) {
+                auto *finger=r+1+j*5;
+                if((finger[0]&3)==2)finger[0]&=~2;
+                if(finger[0]&3) {
+                    const unsigned y=finger[3]|unsigned(finger[4])<<8;
+                    unsigned flip=y<=800?800-y:0;
+                    finger[3]=uint8_t(flip); finger[4]=uint8_t(flip>>8);
+                }
+            }
+            if(hid->send(r,30))bump(pads);
+        }
+    }
+    static void reader(void *ctx,wait_result_t) {
+        auto *self=static_cast<GaokunCoverIf *>(ctx);
+        thread_set_thread_name(current_thread(),"gaokun-cover-in");
+        auto *buf=IOBufferMemoryDescriptor::withCapacity(64,kIODirectionIn);
+        if(buf) {
+            const uint8_t power[]={2,1};
+            self->hid->send(power,2);
+            while(!get(self->stopping)) {
+                uint32_t n=0;
+                auto status=receive(self->pipe,buf,64,n,0);
+                if(get(self->stopping))break;
+                if(status || !n || n>64){bump(errors);break;}
+                self->deliver(static_cast<const uint8_t *>(buf->getBytesNoCopy()),n);
+            }
+            buf->release();
+        } else bump(errors);
+        __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
+        self->release();
+        thread_terminate(current_thread());
+    }
+    void stopReads() {
+        if(!__atomic_exchange_n(&stopping,1u,__ATOMIC_ACQ_REL) && pipe)
+            (void)cancelIn(pipe,0,kIOReturnAborted,nullptr);
+    }
+public:
+    IOService *probe(IOService *p,SInt32 *score) override {
+        return isCover(p)?IOService::probe(p,score):nullptr;
+    }
+    bool start(IOService *p) override {
+        if(!isCover(p)||!IOService::start(p)||!p->open(this))return false;
+        opened=true;
+        unsigned i=prop(p,"bInterfaceNumber",2)?2:0;
+        aux=i==0;
+        if(configure(p,i)) {
+            if(!i) {__atomic_fetch_or(&bound,1u,__ATOMIC_RELEASE);return true;}
+            pipe=copyInPipe(p,0x81);
+            if(pipe && (hid=GaokunBoardHid::make(this,true))) {
+                thread_t worker=nullptr;
+                retain();
+                __atomic_fetch_or(&bound,4u,__ATOMIC_RELEASE);
+                if(kernel_thread_start(reader,this,&worker)==KERN_SUCCESS) {
+                    thread_deallocate(worker);
+                    return true;
+                }
+                __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
+                release();
+                hid->terminate();
+            }
+        }
+        bump(errors);
+        p->close(this);
+        opened=false;
+        return false;
+    }
+    bool willTerminate(IOService *p,IOOptionBits opts) override {
+        stopReads();
+        return IOService::willTerminate(p,opts);
+    }
+    void stop(IOService *p) override {
+        stopReads();
+        if(aux)__atomic_fetch_and(&bound,~1u,__ATOMIC_RELEASE);
+        if(opened){p->close(this);opened=false;}
+        IOService::stop(p);
+    }
+    void free() override {
+        OSSafeReleaseNULL(hid);
+        OSSafeReleaseNULL(pipe);
+        IOService::free();
+    }
+};
+OSDefineMetaClassAndStructors(GaokunCoverIf,IOService)
+
+extern "C" bool gaokun_button_hid() {
+    auto *dev=GaokunBoardHid::make(IOService::getPlatform(),false);
+    if(dev)native_buttons_set_sink(&GaokunBoardHid::buttons,dev);
+    return dev!=nullptr; // pinned for lifetime of the button poller
+}
+extern "C" bool gaokun_input_init() {
+    (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
+    auto *key=OSSymbol::withCString("IOHIDDevice");
+    auto *meta=key?OSMetaClass::getMetaClassWithName(key):nullptr;
+    OSSafeReleaseNULL(key);
+    if(!meta || meta->getClassSize()!=sizeof(IOHIDDevice))return false;
+    void *token=OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if(!token)return false;
+    initBoardHid();
+    if(OSMetaClass::postModLoad(token))return false;
+    __atomic_store_n(&ready,1u,__ATOMIC_RELEASE);
+    return true;
+}
+extern "C" bool gaokun_cover_bind() {
+    if(!__atomic_load_n(&ready,__ATOMIC_ACQUIRE))return false;
+    auto *p=OSDictionary::withCapacity(7);
+    auto *arr=OSArray::withCapacity(1);
+    auto str=[&](const char *key,const char *val){
+        auto *v=OSString::withCString(val);
+        bool ok=v && p->setObject(key,v);
+        OSSafeReleaseNULL(v); return ok;
+    };
+    auto num=[&](const char *key,unsigned val){
+        auto *v=OSNumber::withNumber(val,32);
+        bool ok=v && p->setObject(key,v);
+        OSSafeReleaseNULL(v); return ok;
+    };
+    bool ok=p && arr && str("IOClass","GaokunCoverIf") && str("IOProviderClass","IOUSBHostInterface") &&
+        num("idVendor",0x12d1) && num("idProduct",0x10b8) && num("bInterfaceClass",3) &&
+        num("IOProbeScore",1000000) && arr->setObject(p) && gIOCatalogue->addDrivers(arr,false);
+    OSSafeReleaseNULL(arr);OSSafeReleaseNULL(p);
+    if(ok)bump(regs);
+    return ok;
+}
+extern "C" void gaokun_hid_stats(char *s,size_t n) {
+    snprintf(s,n,"HID reg=%u ifs=%u kb=%u pad=%u err=%u blocked=%u btn=%u",get(regs),get(bound),
+             get(keys),get(pads),get(errors),get(blocked),get(buttonEvents));
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// SC8280XP internal USB MP only. Use the original AppleUSBXHCI and
-// IOUSBHostHIDDevice report path. Do not touch the two Type-C controllers,
-// QSCRATCH roles, the apps SMMU, HID report data or input service vtables.
+// Internal MP only. The Apple host retains its DMA allocator. Bind the
+// two 12d1:10b8 HID interfaces before generic matching, without altering
+// system vtables, USB-C roles or the firmware APPS SMMU route.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -13,6 +13,7 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include "OriginalUsbXhciABI.h"
+#include "GaokunUsb.h"
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -20,46 +21,37 @@ kern_return_t OSKextLoadKextWithIdentifier(const char *);
 IOReturn armcpu_spi_attach(uint32_t,bool,void (*)(void *),void *,uint32_t *,uint64_t *);
 IOReturn armcpu_spi_mask(uint32_t,bool);
 void gaokun_cover_classes(void) __asm__("__GLOBAL__sub_I_GaokunCover.cpp");
-void gaokun_cover_start(void);
+bool gaokun_cover_bind(void);
+uint64_t armcpu_spi_count(uint32_t);
+void gaokun_usb_checkpoint(void);
 }
 namespace {
 constexpr unsigned irq=165;
 constexpr unsigned host=0xa400000;
-struct Regs {
-    IOMemoryMap *map=nullptr;
-    ~Regs(){OSSafeReleaseNULL(map);}
-    bool open(unsigned pa, unsigned size) {
-        auto *md=IODeviceMemory::withRange(pa,size);
-        if (!md) return false;
-        map=md->map(kIOMapAnywhere|kIOMapInhibitCache);
-        md->release();
-        return map && map->getVirtualAddress() && map->getLength()==size && map->getPhysicalAddress()==pa;
-    }
-    unsigned read(unsigned off) const {
-        if (!map || (off&3) || off+4>map->getLength()) return UINT32_MAX;
-        auto n=*reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()+off);
-        __asm__ volatile("dsb ld" ::: "memory");
-        return n;
-    }
-};
+int phase,reason;
+void stage(int p,int rc=0) {
+    __atomic_store_n(&reason,rc,__ATOMIC_RELEASE);
+    __atomic_store_n(&phase,p,__ATOMIC_RELEASE);
+    gaokun_usb_log("cover stage=%d rc=%d",p,rc);
+    gaokun_usb_checkpoint();
+}
 bool checkHost() {
-    Regs gcc,core;
-    if (!gcc.open(0x1ab000,0x1000)) return false;
-    const unsigned gdsc=gcc.read(4),master=gcc.read(16);
-    IOLog("GK3Cover: internal gdsc=%x master=%x\n",gdsc,master);
-    if (gdsc==UINT32_MAX || !(gdsc>>31) || (master>>31) || !(master&1)) return false;
-    if (!core.open(host,0xd000)) return false;
-    const unsigned ctl=core.read(0xc110),version=core.read(0xc120);
-    const unsigned len=core.read(0)&255,params=core.read(4);
-    if (ctl==UINT32_MAX || ((ctl>>12)&3)!=1 || version==UINT32_MAX || !version ||
-        len<0x20 || len>0x80 || len%4 || params==UINT32_MAX || (params>>24)<3) return false;
-    const unsigned cmd=core.read(len),sts=core.read(len+4),port=core.read(len+0x420);
-    IOLog("GK3Cover: id=%x cap=%x ports=%u cmd=%x sts=%x port3=%x\n",
-          version,len,params>>24,cmd,sts,port);
-    // No controller takeover with an existing command ring or DCBAA.
-    return !(cmd&7) && (sts&1) && !(sts&0x1c14) && port!=UINT32_MAX && (port&1) &&
-        !(core.read(len+0x18)&~0x3fu) && !core.read(len+0x1c) &&
-        !core.read(len+0x30) && !core.read(len+0x34);
+    gkusb::Controller hw;
+    unsigned mask=0;
+    if(!hw.gcc.open(0x100000,0xac000)||!hw.clocked(gkusb::mp,mask)||
+       !hw.core.open(host,0xd000)||!hw.clocked(gkusb::mp,mask))return false;
+    auto &c=hw.core;
+    if(c.read(0xc120)!=0x33313130 || (c.read(0xc110)&0x3800)!=0x1000 ||
+       c.read(0)!=0x01100020 || c.read(4)!=0x06000340 || c.read(16)!=gkusb::mp.hcc ||
+       (c.read((gkusb::mp.hcc>>16)*4)&0x010100ff)!=0x01000001 ||
+       (c.read(gkusb::cmd)&15) || (c.read(gkusb::sts)&(1|gkusb::fatal))!=1 ||
+       (c.readPair(gkusb::crcr)&~1ull) || c.readPair(gkusb::dcbaa))return false;
+    for(unsigned i=0;i<3;i++) {
+        const unsigned off=i*32;
+        if((c.read(gkusb::iman+off)&3)||(c.read(gkusb::erstsz+off)&65535)||
+           c.readPair(gkusb::erstba+off)||(c.readPair(gkusb::erdp+off)&~15ull))return false;
+    }
+    return true;
 }
 }
 
@@ -97,7 +89,7 @@ public:
             uint32_t readback=0;
             uint64_t router=0;
             IOReturn rc=armcpu_spi_attach(irq,false,handle,this,&readback,&router);
-            if (rc || (readback&6)!=2 || armcpu_spi_mask(irq,true)) {
+            if (rc || (readback&6)!=0) {
                 __atomic_store_n(&state,Stopping,__ATOMIC_RELEASE);
                 return kIOReturnNoResources;
             }
@@ -155,23 +147,27 @@ OSDefineMetaClassAndStructors(GaokunCoverHost,AppleUSBXHCI)
 
 namespace {
 bool publish() {
-    if (!checkHost()) return false;
+    stage(1);
     (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOUSBHostFamily");
-    IOService::publishResource("GaokunUSBReady");
+
     auto *query=IOService::serviceMatching("AppleUSBHostResources");
     auto *resources=query?IOService::waitForMatchingService(query,5000000000ULL):nullptr;
     OSSafeReleaseNULL(query);
-    if (!resources) return false;
+    if (!resources) {stage(-1,-201);return false;}
     resources->release();
     (void)OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBXHCI");
     auto *sym=OSSymbol::withCString("AppleUSBXHCI");
     auto *parent=sym?OSMetaClass::getMetaClassWithName(sym):nullptr;
     OSSafeReleaseNULL(sym);
-    if (!parent || parent->getClassSize()!=sizeof(AppleUSBXHCI)) return false;
+    if (!parent || parent->getClassSize()!=sizeof(AppleUSBXHCI)) {stage(-1,-202);return false;}
     auto *h=OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (!h) return false;
     gaokun_cover_classes();
     if (OSMetaClass::postModLoad(h)) return false;
+    stage(2);
+    if(!gaokun_cover_bind())return false;
+    (void)OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBHub");
+    (void)OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBHostCompositeDevice");
     (void)OSKextLoadKextWithIdentifier("com.apple.driver.usb.IOUSBHostHIDDevice");
     (void)OSKextLoadKextWithIdentifier("com.apple.driver.AppleHIDKeyboard");
     auto *nub=OSTypeAlloc(GaokunCoverNub);
@@ -190,13 +186,22 @@ bool publish() {
     if (!ready) {OSSafeReleaseNULL(nub);return false;}
     auto *hc=OSTypeAlloc(GaokunCoverHost);
     if (!hc || !hc->init() || !hc->attach(nub)) {OSSafeReleaseNULL(hc);return false;}
+    hc->setProperty("kUSBRemoteWakeOverride",false);
+    hc->setProperty("kUSBHostDevicePropertyRemoteWakeOverride",false);
+    stage(3);
+    if(int rc=gkusb::prepareCoverHost()){stage(-3,rc);return false;}
+    stage(4);
     // Recheck immediately before handing over. Keep the owner pinned
     // after starting the host even if the controller reports failure.
     return checkHost() && hc->start(nub);
 }
 void worker(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"gaokun-cover");
-    IOLog("GK3Cover: host start=%d\n",publish());
+    if(publish())stage(5);
+    else {
+        int last=__atomic_load_n(&phase,__ATOMIC_ACQUIRE);
+        if(last>=0)stage(-last,-1);
+    }
     thread_terminate(current_thread());
 }
 }
@@ -207,4 +212,11 @@ extern "C" void gaokun_cover_start(void) {
         __atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL)) return;
     thread_t thread=nullptr;
     if (kernel_thread_start(worker,nullptr,&thread)==KERN_SUCCESS) thread_deallocate(thread);
+    else stage(-1,-203);
+}
+
+extern "C" void gaokun_cover_sample(char *row,size_t length) {
+    const int step=__atomic_load_n(&phase,__ATOMIC_ACQUIRE);
+    snprintf(row,length,"COVER stage=%d rc=%d irq=%llu",step,__atomic_load_n(&reason,__ATOMIC_ACQUIRE),
+            step>=4?(unsigned long long)armcpu_spi_count(irq):0ULL);
 }

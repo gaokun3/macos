@@ -1,0 +1,151 @@
+--- a/GaokunBacklight.cpp
++++ b/GaokunBacklight.cpp
+@@ -69,7 +69,7 @@
+ 
+ constexpr uint32_t kMaxLevel          = 4095U;
+ constexpr uint32_t kPanelMin          = 32U;
+-constexpr uint32_t kDefaultLevel      = 2048U;
++constexpr uint32_t kDefaultLevel      = 0x04ffU;
+ constexpr uint32_t kMinNits           = 5U;
+ constexpr uint32_t kMidNits           = 140U;
+ constexpr uint32_t kMaxNits           = 400U;
+@@ -144,6 +144,15 @@
+ };
+ 
+ bool sendDsiPacket(uint32_t w0, uint32_t w1, uint32_t dmaLen) {
++    if(gBl.txFail)return false;
++    for(unsigned i=0;i<2;++i) {
++        if(!dsiActive(i))return false;
++        const auto ctrl=rd32(gBl.dsi[i].va,kRegCtrl);
++        if(ctrl==UINT32_MAX || !(ctrl&kCtrlEnable) || rd32(gBl.dsi[i].va,kRegTpgCtrl)) {
++            ++gBl.txFail;
++            return false;
++        }
++    }
+     DsiSavedState saved[2] = {};
+     bool armed[2] = {};
+ 
+@@ -206,7 +215,7 @@
+         gBl.lastSt0[i] = rd32(dsi, kRegStatus0);
+         gBl.lastAck[i] = rd32(dsi, kRegAckErrStatus);
+ 
+-        if (done[i]) {
++        if (done[i] && !(gBl.lastIntr[i]&kIntrError) && gBl.lastAck[i]!=UINT32_MAX) {
+             gBl.doneCnt[i]++;
+         } else {
+             allOk = false;
+@@ -389,9 +398,10 @@
+     }
+ 
+     void applyLevel(uint32_t value) {
+-        level = value;
+-        __atomic_store_n(&gBl.level, value, __ATOMIC_RELEASE);
+-        sendDsiBrightness(value);
++        if(sendDsiBrightness(value)) {
++            level=value;
++            __atomic_store_n(&gBl.level,value,__ATOMIC_RELEASE);
++        } else {to=level;gBl.err=-5;}
+     }
+ 
+     static void fadeStep(OSObject *owner, IOTimerEventSource *sender) {
+@@ -449,7 +459,12 @@
+         PE_parse_boot_argn("gaokun-bl-control", &control, sizeof(control));
+         const bool impersonated = (control == 1U) && impersonate();
+         if (impersonated) {
+-            setProperty("NativeSandboxGrantProcess", "backboardd");
++            // sheng macOS 27 property type. No service-specific sandbox grants.
++            const uint8_t force=1;
++            if(auto *data=OSData::withBytes(&force,sizeof force)) {
++                setProperty("force-brightness-control",data);
++                data->release();
++            }
+             setProperty("backlight-control", true);
+             setProperty("new-backlight-architecture", true);
+             publishCalibration();
+@@ -548,28 +563,14 @@
+ extern "C" {
+ 
+ void gaokun_backlight_probe(void) {
+-    unsigned mode = 0;
+-    if (!PE_parse_boot_argn("gaokun-bl", &mode, sizeof(mode)) || (mode != 1U && mode != 2U)) return;
+-    if (gBl.stage != 0) return;
+-
+-    gBl.mode = mode;
+-    gBl.dsiMask = 3U;
+-    PE_parse_boot_argn("gaokun-bl-dsi", &gBl.dsiMask, sizeof(gBl.dsiMask));
+-    gBl.dsiMask &= 3U;
+-    if (!gBl.dsiMask) gBl.dsiMask = 3U;
+-
+-    unsigned hs = 0;
+-    if (PE_parse_boot_argn("gaokun-bl-hs", &hs, sizeof(hs)) && hs == 1U) gBl.useHs = true;
+-
+-    unsigned wrctrld = 1U;
+-    PE_parse_boot_argn("gaokun-bl-wrctrld", &wrctrld, sizeof(wrctrld));
+-    gBl.sendWrctrld = (wrctrld != 0U);
+-
+-    unsigned offWr = 1U;
+-    PE_parse_boot_argn("gaokun-bl-off-wrctrld", &offWr, sizeof(offWr));
+-    gBl.offWrctrld = (offWr != 0U);
+-    gBl.blEnabled = true;
+-
++    unsigned mode=0;
++    if (!PE_parse_boot_argn("gaokun-bl",&mode,sizeof(mode)) || mode!=1 || gBl.stage) return;
++    gBl.mode=1;
++    gBl.dsiMask=3;
++    gBl.blEnabled=true;
++    // Keep the firmware BCTRL setting. Only DCS 0x51 is issued.
++    gBl.sendWrctrld=false;
++    gBl.offWrctrld=false;
+     if (!mapDsiWindow(gBl.dsi[0], kDsi0Base, kDsiSize) || !mapDsiWindow(gBl.dsi[1], kDsi1Base, kDsiSize)) {
+         gBl.stage = -1;
+         gBl.err = -12;
+@@ -614,44 +615,8 @@
+     backlight->release();
+ }
+ 
+-void gaokun_backlight_diag_print(int sec) {
+-    if (!gBl.stage) return;
+-    printf("[GAOKUN-DIAG +%ds] BL: st=%d err=%d hw=(%x,%x) ctl=(%x,%x) dma=(%x,%x) trg=(%x,%x) req=%u lvl=%u ok=%u fail=%u dn=(%u,%u) intr=(%x,%x) st0=(%x,%x) ack=(%x,%x)\n",
+-           sec, gBl.stage, gBl.err,
+-           gBl.hwVer[0], gBl.hwVer[1],
+-           gBl.initCtrl[0], gBl.initCtrl[1],
+-           gBl.initDma[0], gBl.initDma[1],
+-           gBl.initTrig[0], gBl.initTrig[1],
+-           gBl.reqCount, gBl.level, gBl.txOk, gBl.txFail,
+-           gBl.doneCnt[0], gBl.doneCnt[1],
+-           gBl.lastIntr[0], gBl.lastIntr[1],
+-           gBl.lastSt0[0], gBl.lastSt0[1],
+-           gBl.lastAck[0], gBl.lastAck[1]);
+-}
+-
+-void gaokun_bl_get_hud_stats(int *st, uint32_t *req, uint32_t *lvl,
+-                             uint32_t *ok, uint32_t *fail) {
+-    if (st)   *st   = gBl.stage;
+-    if (req)  *req  = gBl.reqCount;
+-    if (lvl)  *lvl  = gBl.level;
+-    if (ok)   *ok   = gBl.txOk;
+-    if (fail) *fail = gBl.txFail;
+-}
+-
+-void gaokun_bl_get_hud_fade(uint32_t *fadeCnt) {
+-    if (fadeCnt) *fadeCnt = gBl.fadeCnt;
+-}
+-
+-void gaokun_bl_get_hud_nits(uint32_t *nitsCnt) {
+-    if (nitsCnt) *nitsCnt = gBl.nitsCnt;
+-}
+-
+-uint32_t gaokun_bl_is_off(void) {
+-    return (gBl.stage >= 3 && __atomic_load_n(&gBl.level, __ATOMIC_ACQUIRE) == 0U) ? 1U : 0U;
+-}
+-
+-uint32_t gaokun_bl_get_off_count(void) {
+-    return __atomic_load_n(&gBl.offCnt, __ATOMIC_ACQUIRE);
+-}
+-
+-} // extern "C"
++void gaokun_bl_stats(char *s,size_t n) {
++    snprintf(s,n,"BL stage=%d req=%u level=%u ok=%u failed=%u",gBl.stage,gBl.reqCount,
++             gBl.level,gBl.txOk,gBl.txFail);
++}
++}

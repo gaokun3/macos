@@ -1,0 +1,14 @@
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -1386,7 +1386,10 @@
+   __atomic_store_n (&gSpiUsed, used + 1, __ATOMIC_RELEASE);
+   __atomic_fetch_or (&gSpiRoutes[intid], 1U << used, __ATOMIC_RELEASE);
+   __asm__ volatile ("dsb sy" ::: "memory");
+-  write32 (gDist, 0x100 + word, bit); // ISENABLER
++  // First install the internal MP action masked. The nub unmasks after
++  // AppleUSBXHCI supplies a live owner and requests enableInterrupt.
++  if (intid != 165)
++    write32 (gDist, 0x100 + word, bit); // ISENABLER
+   if (readback != nullptr) {
+     *readback = ((read32 (gDist, 0x80 + word) & bit) ? 1U : 0U) | ((read32 (gDist, 0x100 + word) & bit) ? 2U : 0U) |
+                 (((read32 (gDist, cfg) >> shift) & 1U) << 2) |

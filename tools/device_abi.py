@@ -11,7 +11,9 @@ from stack import R, X, read, run
 LLVM = Path("/opt/homebrew/opt/llvm/bin")
 
 
-def bindings(out, obj, provider, candidate=None, *, hid=None):
+def bindings(
+    out, obj, provider, candidate=None, *, hid=None, board_hid=None, cover=None
+):
     ref = "EFI/UniXNU/Payloads/kernel-test.macho"
     original = max((R / ".local/backups").glob("D30-Screen-*")) / ref
     require(digest(original) == HASH[ref], "D30 changed")
@@ -47,16 +49,28 @@ def bindings(out, obj, provider, candidate=None, *, hid=None):
         imports.update(
             x for x in read(nm, "-u", "-j", hid).split() if "IOHIDDevice" in x
         )
+    if board_hid:
+        import cover_abi
+
+        verify_hid(out / "GaokunBoardHid.o", prior, "__ZTV14GaokunBoardHid")
+        native = set(read(nm, "-u", "-j", board_hid).split())
+        imports.update(x for x in native if "11IOHIDDevice" in x)
+        cover.update(cover_abi.pipe_symbols(native, symbols))
+        imports.update(cover)
     for name in sorted(imports):
         data = name.endswith("10gMetaClassE") or name.startswith("__ZTV")
         target = name if data else name + ".original"
         m = re.search(r"^([a-f0-9]+) A " + re.escape(target) + "$", prior, re.MULTILINE)
-        require(
-            m and int(m[1], 16) == symbols.get(name),
-            "missing matching kernel ABI " + name,
-        )
+        if cover and name in cover:
+            address = cover[name]
+        else:
+            require(
+                m and int(m[1], 16) == symbols.get(name),
+                "missing matching kernel ABI " + name,
+            )
+            address = int(m[1], 16)
         require(not re.search(r"DeviceD[01]Ev$", name), "abstract destructor")
-        addresses.append(f".globl {target}\n.set {target}, 0x{m[1]}\n")
+        addresses.append(f".globl {target}\n.set {target}, 0x{address:x}\n")
         if not data:
             stubs.append(f".globl {name}\n{name}:\n  bti c\n  b {target}\n")
     asm = out / "StorageABI.S"
@@ -165,7 +179,7 @@ def make_transport(out):
     )
 
 
-def verify_hid(obj, prior):
+def verify_hid(obj, prior, vtable="__ZTV11GaokunTouch"):
     spec = json.loads(
         (X / "src/UniXNU-sheng/scripts/hid-device-26C5035r.json").read_text()
     )
@@ -180,9 +194,7 @@ def verify_hid(obj, prior):
         len(slots) == 334 and int(spec["instance_size"], 16) == 208,
         "IOHIDDevice layout changed",
     )
-    entries = object_vtable(
-        blob, object_symbols(blob), "__ZTV11GaokunTouch", len(slots)
-    )
+    entries = object_vtable(blob, object_symbols(blob), vtable, len(slots))
     require(len(entries) == len(slots) and all(entries), "truncated touch vtable")
     symbols = {
         s: int(addr, 16)

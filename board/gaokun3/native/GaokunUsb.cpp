@@ -80,17 +80,16 @@ void inspect(const Port &port,unsigned flag) {
 void worker(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"gaokun-usb");
     inspect(mp,1);
-#if GK3_USB_HOST
-    if(__atomic_load_n(&readyMask,__ATOMIC_ACQUIRE)&1)gaokun_cover_start();
-#else
     inspect(c0,2);
     inspect(c1,4);
-#endif
 #if GK3_USB_REPORT
     gaokun_usb_log("survey end released=%u",__atomic_load_n(&readyMask,__ATOMIC_ACQUIRE));
     gaokun_usb_checkpoint();
 #endif
     __atomic_store_n(&finished,1u,__ATOMIC_RELEASE);
+#if GK3_USB_HOST
+    gaokun_cover_start();
+#endif
     thread_terminate(current_thread());
 }
 }
@@ -109,11 +108,6 @@ extern "C" void gaokun_usb_start(void) {
     }
 }
 extern "C" void gaokun_usb_sample(char *row,size_t size) {
-#if GK3_USB_HOST
-    if(__atomic_load_n(&gkusb::readyMask,__ATOMIC_ACQUIRE)&1) {
-        gaokun_cover_sample(row,size);return;
-    }
-#endif
     snprintf(row,size,"USB done=%u released=%u",__atomic_load_n(&gkusb::finished,__ATOMIC_ACQUIRE),
              __atomic_load_n(&gkusb::readyMask,__ATOMIC_ACQUIRE));
 }

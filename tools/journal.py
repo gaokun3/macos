@@ -73,10 +73,18 @@ def performance(hud):
                 "DIGIT",
                 "GPU",
                 "USB",
+                "BL",
+                "EC",
+                "BTN",
+                "COVER",
+                "HID",
+                "FENCE",
             }:
                 continue
-            for field, value in re.findall(r"(\w+)=([0-9a-fA-F]+(?:/\d+)?)", row):
-                if field in {
+            for field, value in re.findall(r"(\w+)=(-?[0-9a-fA-F]+(?:/\d+)?)", row):
+                if group == "COVER" and field == "rc":
+                    data = int(value)
+                elif field in {
                     "result",
                     "last",
                     "images",
@@ -242,6 +250,9 @@ def presentation_summary(summary, perf):
         "gate_checked": last.get("GPU.checked"),
         "gate_waited": last.get("GPU.pending"),
         "gate_peak_us": last.get("GPU.peakUs"),
+        "display_fence_waits": last.get("FENCE.waits"),
+        "display_fence_sum_us_u32": last.get("FENCE.sumUs"),
+        "display_waits_at_least_8ms": last.get("FENCE.over8"),
         "gate_slow": last.get("GPU.slow"),
         "panel_armed": last.get("GPU.panelArms"),
         "panel_irqs": last.get("GPU.panelIRQ"),
@@ -522,7 +533,7 @@ def decode(path, after=0, d31=False, selected=None):
     )
     live = asid_pair(r"GK3GPU ASID readback CB0=(\d+) CB1=(\d+)")
     release = STARTS.get(rows[0][4], "")
-    needs_readback = release == "D34.2" or release in VARIANTS.values()
+    needs_readback = release in ("D34.2", "D34.3") or release in VARIANTS.values()
     matched = bool(
         asids
         and live == asids
@@ -574,7 +585,7 @@ def decode(path, after=0, d31=False, selected=None):
             and not discontinuities
             and rows[-1][0] - boot + 1 == len(rows)
             and rows[0][3] == 1
-            and release.startswith(("D32", "D33", "D34", "D35", "D36"))
+            and release.startswith(("D32", "D33", "D34", "D35", "D36", "D37"))
         ),
         "panic_mount_state": mount_failure,
         "root_device_seen": b"Got boot device =" in console,
@@ -624,15 +635,15 @@ def decode(path, after=0, d31=False, selected=None):
         "last_hud": hud[-1][1] if hud else None,
     }
     summary["a690_verified"] = summary["pm4_observed"] and not critical
-    if release.startswith(("D34", "D35", "D36")):
+    if release.startswith(("D34", "D35", "D36", "D37")):
         gpu = desktop_evidence(samples, events, summary)
         gpu["verified"] = gpu["rendering_observed"] and not critical
         summary["desktop_gpu"] = gpu
         summary["presentation"] = presentation_summary(summary, perf)
         summary["shared_va"] = shared_va_evidence(console, events, samples)
-    if release.startswith("D36"):
+    if release.startswith(("D36", "D37")):
         summary["usb"] = usb_evidence(
-            console, hud, batched=release == VARIANTS["usb-report"]
+            console, hud, batched=release in (VARIANTS["usb-report"], "D37")
         )
         summary["smp_online"] = [
             int(n)
@@ -642,7 +653,20 @@ def decode(path, after=0, d31=False, selected=None):
             summary["smp_online"] == list(range(1, 7))
             and b"GK3SMP: scheduler ready, secondary init count=6" in console
         )
-    if release.startswith("D35"):
+    if release == "D37":
+        last = summary["last_performance_sample"] or {}
+        summary["peripherals"] = {
+            group: {
+                key.split(".", 1)[1]: v
+                for key, v in last.items()
+                if key.startswith(group + ".")
+            }
+            for group in ("BL", "EC", "BTN", "COVER", "HID")
+        }
+        summary["cover_steps"] = [
+            e for e in summary["usb"]["events"] if e.startswith("GK3USB cover ")
+        ]
+    if release.startswith(("D35", "D37")):
         last = summary["last_performance_sample"] or {}
         bound = last.get("DIGIT.bound") == 1 and last.get("TP.match") == 1
         summary["touch_digitizer"] = {
@@ -769,6 +793,8 @@ def main():
         )
         for line in summary["usb"]["events"]:
             print(line)
+    if "peripherals" in summary:
+        print("Board peripherals", summary["peripherals"])
     if "touch_digitizer" in summary:
         print("Touch digitizer", summary["touch_digitizer"])
     if critical:

@@ -16,6 +16,18 @@ void gaokun_usb_start(void);
 void gaokun_usb_sample(char *,size_t);
 #endif
 void gaokun_gpu_sample(char (*)[96]);
+#if GK3_MAIN
+void gaokun_backlight_probe(void);
+void gaokun_ec_battery_probe(void);
+void gaokun_buttons_probe(void);
+bool gaokun_input_init(void);
+void gaokun_bl_stats(char *,size_t);
+void gaokun_ec_stats(char *,size_t);
+void gaokun_btn_stats(char *,size_t);
+void gaokun_hid_stats(char *,size_t);
+void gaokun_cover_sample(char *,size_t);
+extern volatile uint32_t native_legacy_direct[14];
+#endif
 #if GK3_DISPLAY_IRQ
 void gaokun_display_sample(char *,size_t);
 #endif
@@ -100,11 +112,18 @@ void run(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"gaokun-session");
     Sample previous{};
     bool inputs=false;
+#if GK3_MAIN
+    bool launched=false;
+    auto enabled=[](const char *key) {
+        unsigned v=0;
+        return PE_parse_boot_argn(key,&v,sizeof(v)) && v==1;
+    };
+#endif
     gaokun_perf_start();
     for (;;) {
         Sample now{};
         proc_iterate(1,visit,&now,nullptr,nullptr);
-        char rows[20][96]={};
+        char rows[27][96]={};
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
             native_owner_root_accepted,gk_storage_verified,native_owner_cache_stage,native_owner_cache_status,
@@ -123,31 +142,47 @@ void run(void *,wait_result_t) {
         previous=now;
         gaokun_perf_sample(rows+6);
         gaokun_gpu_sample(rows+12);
-#if GK3_USB
-#if GK3_USB_REPORT
-        // Finish the sample which first saw Finder before dispatching the
-        // survey worker. No USB write competes with this initial log page.
-        gaokun_usb_sample(rows[19],96);
-        gaokun_log_tick(rows,20);
+        unsigned count=19;
+#if GK3_MAIN
+        gaokun_bl_stats(rows[count++],96);
+        gaokun_ec_stats(rows[count++],96);
+        gaokun_btn_stats(rows[count++],96);
+        gaokun_cover_sample(rows[count++],96);
+        gaokun_hid_stats(rows[count++],96);
+        // GopFramebuffer 2bb3503, gpuWrote: 32-bit cumulative wait, not GPU execution time.
+        snprintf(rows[count++],96,"FENCE waits=%u sumUs=%u maxUs=%u over8=%u",
+                  native_legacy_direct[9],native_legacy_direct[10],
+                  native_legacy_direct[11],native_legacy_direct[13]);
 #endif
-        // Wait for actual desktop presentation before touching USB registers.
-        if(p[0] && p[2] && p[3] && native_owner_data_stage==5 &&
-           __atomic_load_n(&gk_scaled_frames,__ATOMIC_ACQUIRE))gaokun_usb_start();
-#if !GK3_USB_REPORT
-        gaokun_usb_sample(rows[19],96);
-        gaokun_log_tick(rows,20);
-#endif
-#elif GK3_NATIVE_TOUCH
+#if GK3_NATIVE_TOUCH
         const auto get=GaokunTouchStats::get;
-        snprintf(rows[19],96,"DIGIT bus=%u bound=%u peak=%u palm=%u raw=%u bad=%u us=%u fw=%u",
+        snprintf(rows[count++],96,"DIGIT bus=%u bound=%u peak=%u palm=%u raw=%u bad=%u us=%u fw=%u",
             get(gTouch.bus),get(gTouch.bound),get(gTouch.peak),get(gTouch.palms),get(gTouch.rawOk),
             get(gTouch.checksum),get(gTouch.rawUs),get(gTouch.fwReset));
-        gaokun_log_tick(rows,20);
-#elif GK3_DISPLAY_IRQ
-        gaokun_display_sample(rows[19],96);
-        gaokun_log_tick(rows,20);
-#else
-        gaokun_log_tick(rows,19);
+#endif
+#if GK3_DISPLAY_IRQ
+        gaokun_display_sample(rows[count++],96);
+#endif
+#if GK3_USB
+        const bool desktop=p[0] && p[2] && p[3] && native_owner_data_stage==5 &&
+            __atomic_load_n(&gk_scaled_frames,__ATOMIC_ACQUIRE);
+#if !GK3_USB_REPORT
+        if(desktop)gaokun_usb_start();
+#endif
+        gaokun_usb_sample(rows[count++],96);
+#endif
+        gaokun_log_tick(rows,count);
+#if GK3_MAIN
+        if(desktop && !launched) {
+            launched=true;
+            if((enabled("gaokun-buttons")||enabled("gaokun-cover")) && gaokun_input_init())
+                gaokun_buttons_probe();
+            gaokun_backlight_probe();
+            gaokun_ec_battery_probe();
+        }
+#endif
+#if GK3_USB_REPORT
+        if(desktop)gaokun_usb_start();
 #endif
         if (!inputs && p[0] && native_owner_data_stage==5) {
             inputs=true;

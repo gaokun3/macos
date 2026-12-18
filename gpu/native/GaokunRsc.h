@@ -35,5 +35,8 @@ struct Rsc {
     uint32_t drvId, irq, status[3], confirmed;
     int error;
 };
+#if GK3_MAIN
+int voteCoverRails(const Rsc &,const Image &);
+#endif
 int voteRsc(Rsc &, Vote, const Power &, Grant &);
 } // namespace gaokun

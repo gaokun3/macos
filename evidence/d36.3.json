@@ -24,8 +24,267 @@
   "previous": "7141f90628988044d6f47d36325ce5aac66f7490e2edb7255f62ddb37b13daf9",
   "rollback": "7141f90628988044d6f47d36325ce5aac66f7490e2edb7255f62ddb37b13daf9",
   "free_bytes_after": 186142720,
-  "boot_tested": false,
+  "boot_tested": true,
   "automatic_reboot": false,
   "usb_mode": "Read-only survey after desktop with staged records. No xHCI start or DMA.",
-  "acceptance": "Six ordered AP online markers, Finder, Dock, GPU submissions and USB complete with mp/c0/c1 in GK3LOG. No panic."
+  "acceptance": "Six ordered AP online markers, Finder, Dock, GPU submissions and USB complete with mp/c0/c1 in GK3LOG. No panic.",
+  "physical": [
+    {
+      "boot": 4679,
+      "records": 125,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "panics": 0,
+      "resets": 0,
+      "last_ms": 146589,
+      "smp_online": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "all_secondaries_observed": true,
+      "first_finder_ms": 43138,
+      "first_dock_ms": 43138,
+      "same_desktop_pids_observed_ms": 89973,
+      "gpu_asids": [
+        1,
+        2
+      ],
+      "gpu_asid_readback": [
+        1,
+        2
+      ],
+      "last_completed_cpu_copies": 854,
+      "last_swap_rejected": 0,
+      "shared_va": {
+        "range_mib": 1169,
+        "non_pool_target_mib": null,
+        "pool_requested_mib": null,
+        "pool_mib": 768,
+        "pool_status": 0,
+        "pool_peak_mib": null,
+        "scattered_allocations": null,
+        "upl_no_space": 0
+      },
+      "power_transitions": [
+        {
+          "ms": 146577,
+          "phase": "notify-restart"
+        },
+        {
+          "ms": 146588,
+          "phase": "notify-complete"
+        },
+        {
+          "ms": 146589,
+          "phase": "system-reset"
+        }
+      ],
+      "shutdown_timeout_ms": null,
+      "presentation": {
+        "active_intervals": 25,
+        "active_ms": 52630,
+        "active_copies": 551,
+        "active_copies_per_second": 10.47,
+        "mean_flush_us": 5088.5,
+        "mean_rotate_us": 8279.5,
+        "half_frames": 854,
+        "gate_ready": true,
+        "gate_checked": 854,
+        "gate_waited": 817,
+        "gate_peak_us": 138239,
+        "gate_slow": 0,
+        "panel_armed": null,
+        "panel_irqs": null,
+        "panel_arm_races": null,
+        "panel_wakes": null,
+        "panel_timer_fallbacks": null,
+        "irq332_flush": 1144,
+        "wait_requests": 5123,
+        "polls": 13831,
+        "polls_incomplete_or_error": 11472,
+        "polls_per_request": 2.7,
+        "wakeups": 807,
+        "deadline_wakes": 7901,
+        "race_avoided": 0
+      },
+      "usb": {
+        "controllers": {
+          "mp": {
+            "ports": {
+              "1": {
+                "portsc": 33555104,
+                "pp": 1,
+                "ccs": 0,
+                "ped": 0,
+                "pls": 5
+              },
+              "2": {
+                "portsc": 33555104,
+                "pp": 1,
+                "ccs": 0,
+                "ped": 0,
+                "pls": 5
+              },
+              "3": {
+                "portsc": 33555104,
+                "pp": 1,
+                "ccs": 0,
+                "ped": 0,
+                "pls": 5
+              },
+              "4": {
+                "portsc": 33555104,
+                "pp": 1,
+                "ccs": 0,
+                "ped": 0,
+                "pls": 5
+              },
+              "5": {
+                "portsc": 33555104,
+                "pp": 1,
+                "ccs": 0,
+                "ped": 0,
+                "pls": 5
+              },
+              "6": {
+                "portsc": 33555104,
+                "pp": 1,
+                "ccs": 0,
+                "ped": 0,
+                "pls": 5
+              }
+            },
+            "clocks": 1023,
+            "irq": 165,
+            "sid": 2048,
+            "dwc": 858861872,
+            "ctl": 1052677,
+            "role": 1,
+            "hcs": [
+              100664128,
+              335544561
+            ],
+            "cap": 17825824,
+            "hcc": 18939877,
+            "db": 8192,
+            "rt": 4096,
+            "cmd": 0,
+            "sts": 25,
+            "iman": 3,
+            "erst": 1,
+            "used": 14,
+            "legacy": 16778241,
+            "released": 0
+          },
+          "c0": {
+            "ports": {
+              "1": {
+                "portsc": 33555104,
+                "pp": 1,
+                "ccs": 0,
+                "ped": 0,
+                "pls": 5
+              },
+              "2": {
+                "portsc": 33555104,
+                "pp": 1,
+                "ccs": 0,
+                "ped": 0,
+                "pls": 5
+              }
+            },
+            "clocks": 1023,
+            "irq": 835,
+            "sid": 2080,
+            "dwc": 858861872,
+            "ctl": 1052677,
+            "role": 1,
+            "hcs": [
+              33555264,
+              335544561
+            ],
+            "cap": 17825824,
+            "hcc": 17891269,
+            "db": 8192,
+            "rt": 4096,
+            "cmd": 0,
+            "sts": 1,
+            "iman": 2,
+            "erst": 1,
+            "used": 14,
+            "legacy": 16778241,
+            "released": 0
+          },
+          "c1": {
+            "ports": {
+              "1": {
+                "portsc": 33555104,
+                "pp": 1,
+                "ccs": 0,
+                "ped": 0,
+                "pls": 5
+              },
+              "2": {
+                "portsc": 33555104,
+                "pp": 1,
+                "ccs": 0,
+                "ped": 0,
+                "pls": 5
+              }
+            },
+            "clocks": 1023,
+            "irq": 842,
+            "sid": 2144,
+            "dwc": 858861872,
+            "ctl": 1052677,
+            "role": 1,
+            "hcs": [
+              33555264,
+              335544561
+            ],
+            "cap": 17825824,
+            "hcc": 17891269,
+            "db": 8192,
+            "rt": 4096,
+            "cmd": 0,
+            "sts": 1,
+            "iman": 2,
+            "erst": 1,
+            "used": 14,
+            "legacy": 16778241,
+            "released": 0
+          }
+        },
+        "entered": true,
+        "missing_controllers": [],
+        "complete": true
+      },
+      "gpu": {
+        "verified": true,
+        "fault_ms": [],
+        "rendering_observed": true
+      },
+      "last": {
+        "GPU.submitted": 1144,
+        "GPU.completed": 1144,
+        "GPU.submit": [
+          1142,
+          0
+        ],
+        "GPU.irq": 0,
+        "TP.down": 77,
+        "TP.up": 77,
+        "USB.done": 1,
+        "USB.released": 0
+      },
+      "a690_verified": true,
+      "pm4_observed": true,
+      "windowserver_abort_pids": []
+    }
+  ],
+  "journal_sha256_after": "652ba8350faba5a040dd6fd09069d0368780abf90bb0aaf9eebd9227c72d9c07"
 }

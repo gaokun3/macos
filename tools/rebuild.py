@@ -109,6 +109,13 @@ def armcpu():
         if physical and os.environ.get("GK3_BUILD_KIND") in ORDERED_SMP
         else None
     )
+    cover = (
+        Z / "patches/armcpu/cover-masked.patch"
+        if ordered and os.environ["GK3_BUILD_KIND"] == "stable"
+        else None
+    )
+    if cover:
+        suffix += "-" + digest(cover)[:12]
     if ordered:
         suffix += "-" + digest(ordered)[:12]
     dest = C / (
@@ -124,6 +131,8 @@ def armcpu():
             run("git", "apply", "--no-index", startup, cwd=stage)
         if ordered:
             run("git", "apply", "--no-index", ordered, cwd=stage)
+        if cover:
+            run("git", "apply", "--no-index", cover, cwd=stage)
         if not dest.exists():
             stage.rename(dest)
         else:
@@ -163,6 +172,13 @@ def scaled_gop():
         if physical and os.environ.get("GK3_BUILD_KIND") == "display-irq"
         else None
     )
+    color = (
+        Z / "display/hw-color.patch"
+        if physical and os.environ.get("GK3_BUILD_KIND") == "stable"
+        else None
+    )
+    if color:
+        suffix += "-" + digest(color)[:10]
     if wake:
         suffix += "-" + digest(wake)[:10]
     path = C / (
@@ -183,6 +199,8 @@ def scaled_gop():
         if physical:
             run("git", "apply", "--no-index", rotate, cwd=stage)
             run("git", "apply", "--no-index", fence, cwd=stage)
+            if color:
+                run("git", "apply", "--no-index", color, cwd=stage)
             if wake:
                 run("git", "apply", "--no-index", wake, cwd=stage)
             shutil.copyfile(extra, stage / extra.name)

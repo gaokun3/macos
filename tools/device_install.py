@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -16,7 +17,7 @@ from pathlib import Path
 from collect import READ
 from d30 import HASH, KERNEL, MENU, R, digest, require
 from device import OUT
-from device_package import BACKUP, D31, menu, package
+from device_package import BACKUP, D31, menu, options, package
 from journal import MARK, records
 from native_releases import VARIANTS
 from probe import GUARD, ssh
@@ -200,18 +201,30 @@ SLOT = OUT / "installed-slot"
 COMMON = {p: h for p, h in HASH.items() if p != MENU and not p.startswith(KERNEL)}
 
 
-def deployment(slot, *, installed, reference=None):
+def deployment(slot, *, installed, reference=None, flags=""):
+    state = OUT / "installed-options.json"
+    if installed and state.exists():
+        settings = json.loads(state.read_text())
+        require(
+            settings["sha256"] == (OUT / "installed").read_text().strip(),
+            "option marker mismatch",
+        )
+        flags = settings["flags"]
     require(slot in (D31, ALT), "unknown boot slot")
     root, m = package(installed=installed, reference=reference)
     prior = tomllib.loads((root / MENU).read_text())["entry"][-1]
     release = prior["title"].split(" - ")[1].split()[0]
-    body = menu(release, single=True).replace(
+    body = menu(release, single=True, flags=flags).replace(
         D31.split("/")[-1].encode(), slot.split("/")[-1].encode()
     )
     cfg = tomllib.loads(body.decode())
+    args = dict(a.partition("=")[::2] for a in prior["args"].split())
+    args.update(options(flags))
+    actual = cfg["entry"][0]["args"].split()
     require(
         len(cfg["entry"]) == 1
-        and cfg["entry"][0]["args"] == prior["args"]
+        and len(actual) == len(args)
+        and dict(a.partition("=")[::2] for a in actual) == args
         and "EFI/UniXNU/" + cfg["entry"][0]["path"] == slot
         and cfg["boot"]["default"] == prior["id"],
         "bad boot target",
@@ -227,10 +240,17 @@ def deployment(slot, *, installed, reference=None):
         if not dst.exists():
             shutil.copyfile(path, dst)
         require(digest(dst) == m[name.replace(slot, D31)], "native backup mismatch")
-    if not (backup / MENU).exists():
-        (backup / MENU).write_bytes(body)
-    require((backup / MENU).read_bytes() == body, "menu backup mismatch")
-    sources[MENU] = backup / MENU
+    original_menu = menu(release, single=True).replace(
+        D31.split("/")[-1].encode(), slot.split("/")[-1].encode()
+    )
+    menu_path = backup / MENU
+    if body != original_menu:
+        menu_path = backup / ("unixnu-" + hashlib.sha256(body).hexdigest() + ".toml")
+    if not menu_path.exists():
+        with menu_path.open("xb") as output:
+            output.write(body)
+    require(menu_path.read_bytes() == body, "menu backup mismatch")
+    sources[MENU] = menu_path
     hashes = {**COMMON, **{n: digest(path) for n, path in sources.items()}}
     return hashes, sources
 
@@ -286,7 +306,18 @@ def main():
         choices=tuple(VARIANTS),
         help="Select one already-built local kernel profile for update",
     )
+    restore.add_argument(
+        "--restore-d363",
+        action="store_true",
+        help="Restore the original #4679 kernel and menu",
+    )
+    restore.add_argument(
+        "--boot-args",
+        default="",
+        help="Complete set of runtime board options for the mainline kernel",
+    )
     args = parser.parse_args()
+    options(args.boot_args)
     ip = args.ip
     require(
         not (
@@ -298,6 +329,8 @@ def main():
             or args.restore_d342
             or args.restore_d343
             or args.restore_d361
+            or args.restore_d363
+            or args.boot_args
         )
         or args.mode == "update",
         "restoration requires update mode",
@@ -348,6 +381,10 @@ def main():
                 "candidate" if args.variant == "stable" else "candidate-" + args.variant
             )
             ref = (OUT / marker).read_text().strip()
+        if args.restore_d363:
+            ref = json.loads((R / "evidence/d36.3.json").read_text())[
+                "installed_readback"
+            ][D31]
         if args.restore_d361:
             ref = json.loads((R / "evidence/d36.1.json").read_text())[
                 "installed_readback"
@@ -376,15 +413,19 @@ def main():
             ref = json.loads((R / "evidence/d31.1.json").read_text())["current"][
                 "installed_readback"
             ][D31]
-        new, files = deployment(slot, installed=False, reference=ref)
+        ref = ref or (OUT / "candidate").read_text().strip()
+        # Reusing this exact payload only requires an atomic menu switch.
+        if ref == (OUT / "installed").read_text().strip():
+            slot = SLOT.read_text().strip()
+        new, files = deployment(
+            slot, installed=False, reference=ref, flags=args.boot_args
+        )
         if args.variant:
             title = tomllib.loads(files[MENU].read_text())["entry"][0]["title"]
             require(
                 " - " + VARIANTS[args.variant] + " " in title, "variant pointer changed"
             )
-        require(
-            new[slot] != (OUT / "installed").read_text().strip(), "already installed"
-        )
+        require(new != old, "already installed")
     retired = sorted(set(old) - set(new))
     uploads = (
         [p for p in new if p not in old] + [MENU]
@@ -431,6 +472,12 @@ def main():
                 tmp.write_text(value + "\n")
                 tmp.replace(dest)
             if args.mode == "update":
+                state = OUT / "installed-options.json"
+                tmp = state.with_suffix(".new")
+                tmp.write_text(
+                    json.dumps({"sha256": new[slot], "flags": args.boot_args}) + "\n"
+                )
+                tmp.replace(state)
                 (OUT / "journal-before").write_text(
                     str(max(records(journal.read_bytes())[0])) + "\n"
                 )
