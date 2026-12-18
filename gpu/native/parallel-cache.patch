@@ -1,0 +1,34 @@
+--- a/NativeAdrenoMemory.cpp
++++ b/NativeAdrenoMemory.cpp
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: MIT */
+ #include "NativeAdrenoMemory.h"
++#include "GaokunParallel.h"
+ /* Where a call that never returns is stuck: the free/unmap/release path stores a stage number here, the board page shows it. */
+ extern "C" {volatile uint32_t native_adreno_trace_stage;}
+ #include <IOKit/IOBufferMemoryDescriptor.h>
+@@ -308,6 +309,24 @@
+  * [offset, offset+bytes) by physical address. */
+ IOReturn NativeAdrenoMemory::maintainImported(size_t offset,size_t bytes,NativeAdrenoCacheOperation op)
+ {
++    // The submit/retire caller owns the VM lock and the prepared mapping
++    // for this entire call. Workers never take GPU locks or change spans.
++    // The original code below still performs the cache operations, including
++    // barriers on each issuing CPU, for every physical page of each slice.
++    constexpr size_t chunk=512u*1024u;
++    if(imported_ && bytes>=4u*1024u*1024u && bytes<=256u*1024u*1024u &&
++       !((offset|bytes)&4095) && offset<=bytes_ && bytes<=bytes_-offset) {
++        IOReturn failure=kIOReturnSuccess;
++        auto run=[&](unsigned index) {
++            const size_t begin=size_t(index)*chunk;
++            const size_t length=bytes-begin<chunk?bytes-begin:chunk;
++            // A single slice is below the dispatch threshold.
++            const auto rc=maintainImported(offset+begin,length,op);
++            if(rc)__atomic_store_n(&failure,rc,__ATOMIC_RELEASE);
++        };
++        if(gaokunParallel(GkImport,unsigned((bytes+chunk-1)/chunk),run))
++            return __atomic_load_n(&failure,__ATOMIC_ACQUIRE);
++    }
+     for(size_t i=0;i<span_count_;++i) {
+         const NativeAdrenoPhysicalSpan &span=spans_[i];
+         const size_t begin=offset>span.offset?offset:span.offset;

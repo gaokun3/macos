@@ -79,10 +79,17 @@ def performance(hud):
                 "COVER",
                 "HID",
                 "FENCE",
+                "PAR",
+                "MEM",
+                "BO",
+                "PHASE",
+                "PROBE",
             }:
                 continue
             for field, value in re.findall(r"(\w+)=(-?[0-9a-fA-F]+(?:/\d+)?)", row):
-                if group == "COVER" and field == "rc":
+                if group == "BO" and field == "failure":
+                    data = int(value, 16)
+                elif group == "COVER" and field == "rc":
                     data = int(value)
                 elif field in {
                     "result",
@@ -133,8 +140,25 @@ def performance(hud):
             record.update(
                 flush_mean_us=round(flush / n),
                 copy_mean_us=round(copy / n),
+                scanout_us=flush + copy,
                 measured_scanout_percent=round((flush + copy) / (10 * dt), 2),
             )
+        if "FENCE.sumUs" in prev and "FENCE.sumUs" in cur:
+            record["fence_sum_us"] = (
+                cur["FENCE.sumUs"] - prev["FENCE.sumUs"]
+            ) & 0xFFFFFFFF
+        if "PAR.mask" in cur:
+            record["parallel_mask"] = cur["PAR.mask"]
+            record["parallel_steady"] = cur["PAR.mask"] == prev.get("PAR.mask")
+            for key in (
+                "PHASE.n",
+                "PHASE.publishUs",
+                "PHASE.sweepUs",
+                "MEM.MiB",
+                "PROBE.lockBusy",
+                "BO.refused",
+            ):
+                record[key] = delta(key)
         intervals.append(record)
     return {"samples": measurements, "intervals": intervals}
 
@@ -236,7 +260,50 @@ def presentation_summary(summary, perf):
     if not isinstance(polls, list):
         polls = [0, 0]
     requests = last.get("GPU.requests")
+    # Use the same sampling rule on D37 and D38. Exclude the first
+    # interval straddling worker startup, and never fabricate missing data.
+    measured = [
+        r
+        for r in interactive
+        if r.get("parallel_steady", True) and "scanout_us" in r and "fence_sum_us" in r
+    ]
+    total = sum(i["presents"] for i in measured)
+    stage = [
+        r
+        for r in measured
+        if all(
+            r.get(k) is not None
+            for k in ("PHASE.n", "PHASE.publishUs", "PHASE.sweepUs")
+        )
+    ]
+    submits = sum(i["PHASE.n"] for i in stage)
     return {
+        "active_profile_copies": total,
+        "active_scanout_us_per_copy": round(
+            sum(i["scanout_us"] for i in measured) / total, 1
+        )
+        if total
+        else None,
+        "active_fence_us_per_copy": round(
+            sum(i["fence_sum_us"] for i in measured) / total, 1
+        )
+        if total
+        else None,
+        "active_publish_us_per_submit": round(
+            sum(i["PHASE.publishUs"] for i in stage) / submits, 1
+        )
+        if submits
+        else None,
+        "active_sweep_us_per_submit": round(
+            sum(i["PHASE.sweepUs"] for i in stage) / submits, 1
+        )
+        if submits
+        else None,
+        "unavailable_fence_samples": sum(
+            bool(t.get("GPU.probeMiss")) for t in perf["samples"]
+        )
+        if "PAR.mask" in last
+        else None,
         "active_intervals": len(interactive),
         "active_ms": duration,
         "active_copies": copies,
@@ -533,7 +600,9 @@ def decode(path, after=0, d31=False, selected=None):
     )
     live = asid_pair(r"GK3GPU ASID readback CB0=(\d+) CB1=(\d+)")
     release = STARTS.get(rows[0][4], "")
-    needs_readback = release in ("D34.2", "D34.3") or release in VARIANTS.values()
+    needs_readback = release in ("D34.2", "D34.3") or (
+        release in VARIANTS.values() or release == "D37"
+    )
     matched = bool(
         asids
         and live == asids
@@ -585,7 +654,7 @@ def decode(path, after=0, d31=False, selected=None):
             and not discontinuities
             and rows[-1][0] - boot + 1 == len(rows)
             and rows[0][3] == 1
-            and release.startswith(("D32", "D33", "D34", "D35", "D36", "D37"))
+            and release.startswith(("D32", "D33", "D34", "D35", "D36", "D37", "D38"))
         ),
         "panic_mount_state": mount_failure,
         "root_device_seen": b"Got boot device =" in console,
@@ -635,15 +704,15 @@ def decode(path, after=0, d31=False, selected=None):
         "last_hud": hud[-1][1] if hud else None,
     }
     summary["a690_verified"] = summary["pm4_observed"] and not critical
-    if release.startswith(("D34", "D35", "D36", "D37")):
+    if release.startswith(("D34", "D35", "D36", "D37", "D38")):
         gpu = desktop_evidence(samples, events, summary)
         gpu["verified"] = gpu["rendering_observed"] and not critical
         summary["desktop_gpu"] = gpu
         summary["presentation"] = presentation_summary(summary, perf)
         summary["shared_va"] = shared_va_evidence(console, events, samples)
-    if release.startswith(("D36", "D37")):
+    if release.startswith(("D36", "D37", "D38")):
         summary["usb"] = usb_evidence(
-            console, hud, batched=release in (VARIANTS["usb-report"], "D37")
+            console, hud, batched=release in (VARIANTS["usb-report"], "D37", "D38")
         )
         summary["smp_online"] = [
             int(n)
@@ -653,7 +722,14 @@ def decode(path, after=0, d31=False, selected=None):
             summary["smp_online"] == list(range(1, 7))
             and b"GK3SMP: scheduler ready, secondary init count=6" in console
         )
-    if release == "D37":
+    if release == "D38":
+        last = summary["last_performance_sample"] or {}
+        summary["parallel"] = {
+            k: v
+            for k, v in last.items()
+            if k.partition(".")[0] in {"PAR", "MEM", "BO", "PROBE", "PHASE"}
+        }
+    if release in ("D37", "D38"):
         last = summary["last_performance_sample"] or {}
         summary["peripherals"] = {
             group: {
@@ -666,7 +742,7 @@ def decode(path, after=0, d31=False, selected=None):
         summary["cover_steps"] = [
             e for e in summary["usb"]["events"] if e.startswith("GK3USB cover ")
         ]
-    if release.startswith(("D35", "D37")):
+    if release.startswith(("D35", "D37", "D38")):
         last = summary["last_performance_sample"] or {}
         bound = last.get("DIGIT.bound") == 1 and last.get("TP.match") == 1
         summary["touch_digitizer"] = {
@@ -793,6 +869,8 @@ def main():
         )
         for line in summary["usb"]["events"]:
             print(line)
+    if "parallel" in summary:
+        print("Parallel work and GPU costs", summary["parallel"])
     if "peripherals" in summary:
         print("Board peripherals", summary["peripherals"])
     if "touch_digitizer" in summary:

@@ -1,10 +1,19 @@
-# Gaokun3 阶段 1 · D37 统一内核
+# Gaokun3 阶段 1 · D38 统一内核
 
-**[D37](../../evidence/d37.json) 原生 I²C 触控、EC 和按键已在 #5331 实测。** 菜单保留 `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1`，新增 `ca-triple-buffer=1`，9 个文件回读通过。SPI 后续走 GENI SPI + GPI DMA，保留现有 HID 层。
+**[D38](../../evidence/d38.json) 已回读，待实机短测。** 当前菜单保留 [D37 #5331](../../evidence/d37.json) 原生触控、EC 和按键，追加 `gaokun-parallel-present=1 gaokun-parallel-cache=1`。背光、磁吸盖、SPI 和三缓冲保持关闭。
 
 ## 回读与对照
 
-**本轮只测 Core Animation 三缓冲。** 连续滚动同一个列表和拖动同一个窗口各约 10 秒，观察停手延迟、闪烁和撕裂。插件在 WindowServer 加载时按名称查找 `CA_FORCE_TRIPLE_BUFFERED_LATENCY`，设置是否生效需复核。保留单缓冲 GOP 和 CPU 旋转。需回到 Ubuntu p12 读取启动号大于 5331 的记录，不必重跑上一轮。
+#5799 的启动行含 `ca-triple-buffer=1`，没有记录 QuartzCore 接受该选项的结果。用户反馈体感未明显改善。平均每帧刷新 5.10 ms、旋转 8.39 ms，合计 13.49 ms。有触摸报告的采样段覆盖 20.201 秒，231 次拷贝，平均每次伴随约 22.00 ms 的生产者等待。#5331 同类采样段覆盖 390.409 秒，负载不同。此处不将拷屏频率当作屏幕刷新率。#5799 在最后三次采样中未能读取有效硬件时间戳，但提交计数及拷贝数继续增加，末次实际完成数量未知。
+
+### D38 短测与判读
+
+手动冷启动，进入 Finder 并等 5 秒，在同一列表滚动、拖窗各约 10 秒，查看停手延迟、画面完整性和撕裂。明显发热、花屏或卡住时停止。回 p12 后运行 `make logs HOST=192.168.26.128`，只判读大于 5799 的 D38 新记录。回退使用 `make restore-d37 HOST=192.168.26.128`，目标是 #5331，保留 D36.3 的独立回退入口。
+
+- [工作线程](native/GaokunParallel.cpp) 在桌面和首帧确认后才启动，最多三个辅助线程和一个调用者共享任务。映射引用保留到所有参与者完成。任务池忙、上下文不允许睡眠或开关关闭时走串行路径。
+- `gaokun-parallel-present=1` 将缓存刷新切成 512 KiB 段，全部完成后再按源图 16 行一组旋转。写入仍为单缓冲 GOP，未实现 DPU 翻页或 GPU 零拷贝。`gaokun-parallel-cache=1` 仅拆分 4 到 256 MiB 的导入区缓存维护，沿用 A650 每页原始操作及屏障，不跳过缓存同步，不改变 SMMU。
+- 预期 `PAR.mask=7`，`flush`、`rot`、`imp` 分别为辅助线程参与的批数和已分发批数。只有分子增长才能证明真正参与。对照 `presentation.active_scanout_us_per_copy`、`active_fence_us_per_copy`、`active_publish_us_per_submit`、`active_sweep_us_per_submit`。不同线程的缓存操作计时可能重叠，不能直接相加推导帧率。
+- `PROBE.lockBusy`、`inFlight`、`invalid` 区分锁竞争、全局命令未完成和读取失败。采样无效时保留 `GPU.probeMiss`，不记录虚假的 0/0。`BO.failure` 和 `bytes` 记录分配拒绝码及请求大小。双开适合检查总效果，需要单独归因时只改菜单，保留已验证的输入和 EC 参数。
 
 #5331 记录 7523 份 HID 报告，按下、抬起各 398 次，107 份多触点，峰值两指。用户未能判断缩放手感。EC 读取 158 次，零错误，电源 0→1→0，盖子三次关闭和打开。显示 6145 次拷屏中 6052 次进入等待，峰值 331.317 ms。每帧平均缓存刷新与旋转合计 13.50 ms。含输入的采样段每秒完成 9.22 次拷屏，不能当作面板帧率。另有 72 次 BO 分配失败，首次在 260.237 秒的采样中看到。短测无错误不足以排除长时分配压力。401 个采样中有 24 个温度无效，保持短测。
 
@@ -20,7 +29,7 @@
 export HOST=192.168.26.128
 make preflight
 make verify
-make update BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 ca-triple-buffer=1'
+make update BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-parallel-present=1 gaokun-parallel-cache=1'
 make verify
 ```
 

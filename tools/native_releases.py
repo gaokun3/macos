@@ -23,8 +23,10 @@ RELEASES = (
     "D36.2",
     "D36.3",
     "D37",
+    "D38",
 )
-STABLE = "D37"
+STABLE = "D38"
+UNIFIED = {"D37", STABLE}
 STARTS = {f"Gaokun3 {v} macOS 27.3 26C5035r".encode(): v for v in RELEASES}
 HEADERS = tuple(f"Gaokun3 {v} ".encode() for v in RELEASES)
 HUD_STARTS = tuple(f"{v} root=".encode() for v in RELEASES)

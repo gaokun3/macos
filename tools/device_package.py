@@ -14,7 +14,15 @@ from pathlib import Path
 import desktop_addon
 from d30 import HASH, KERNEL, MENU, B, R, digest, require
 from device import LLVM, OUT
-from native_releases import ORDERED_SMP, RELEASES, STABLE, STARTS, USB_SURVEYS, VARIANTS
+from native_releases import (
+    ORDERED_SMP,
+    RELEASES,
+    STABLE,
+    STARTS,
+    UNIFIED,
+    USB_SURVEYS,
+    VARIANTS,
+)
 from rebuild import OS, C, U, Z, props
 from stack import read
 
@@ -23,8 +31,8 @@ EXTRA = ("", ".adt", ".trustcache", ".vroot")
 BACKUP = "EFI/UniXNU/unixnu.pre-D31.bak"
 TARGETS = [D31 + s for s in EXTRA] + [MENU]
 ENTRY = "macos-27-d31"
-SURVEY_RELEASES = {VARIANTS[k] for k in USB_SURVEYS}
-ORDERED_RELEASES = {VARIANTS[k] for k in ORDERED_SMP}
+SURVEY_RELEASES = {VARIANTS[k] for k in USB_SURVEYS} | UNIFIED
+ORDERED_RELEASES = {VARIANTS[k] for k in ORDERED_SMP} | UNIFIED
 
 
 KERNEL_SWITCHES = (
@@ -38,7 +46,8 @@ KERNEL_SWITCHES = (
 )
 # This option is read from kern.bootargs by the signed WindowServer plugin.
 # It is not a kernel feature and must not be looked up in the XNU image.
-SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer")
+PARALLEL_SWITCHES = ("gaokun-parallel-present", "gaokun-parallel-cache")
+SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer", *PARALLEL_SWITCHES)
 
 
 def options(raw):
@@ -54,7 +63,7 @@ def options(raw):
 
 
 def menu(release=STABLE, *, single=False, flags=""):
-    require(not flags or release == STABLE, "runtime options require unified kernel")
+    require(not flags or release in UNIFIED, "runtime options require unified kernel")
     require(release in RELEASES, "unknown release")
     text = (B / "D30-Screen.toml").read_bytes()
     require(hashlib.sha256(text).hexdigest() == HASH[MENU], "invalid D30 menu")
@@ -78,31 +87,36 @@ def menu(release=STABLE, *, single=False, flags=""):
         a for a in old["entry"][0]["args"].split() if a.partition("=")[0] not in skip
     ]
     args.extend(["gaokun-native=1", "gaokun-cpu-metal=1", "gaokun-timer-check=1"])
-    if release.startswith(("D32", "D33", "D34", "D35", "D36", "D37")):
+    if release.startswith(("D32", "D33", "D34", "D35", "D36", "D37", "D38")):
         args.append("gaokun-a690-cold=1")
-    if release.startswith(("D33", "D34", "D35", "D36", "D37")):
+    if release.startswith(("D33", "D34", "D35", "D36", "D37", "D38")):
         args[args.index("gaokun3-cpufreq=0")] = "gaokun3-cpufreq=1"
         args.append("gaokun-touch=1")
         if release == "D33.1":
             args[args.index("offline-legacy-unit-scale=2")] = (
                 "offline-legacy-unit-scale=1"
             )
-    if release.startswith(("D34", "D35", "D36", "D37")):
+    if release.startswith(("D34", "D35", "D36", "D37", "D38")):
         args = [
             a
             for a in args
             if a.partition("=")[0] not in ("gaokun-cpu-metal", "cpu-metal-jit")
         ]
         args.append("gpu-addon=1")
-        if release.startswith(("D34.", "D35", "D36", "D37")):
+        if release.startswith(("D34.", "D35", "D36", "D37", "D38")):
             require("vsync-fixed=1" in args, "unrecognized display timing")
             args[args.index("vsync=120")] = "vsync=60"
             args.extend(["fb-half=2", "gaokun-present-fence=1"])
         if release in SURVEY_RELEASES:
             args.append("gaokun-usb-survey=1")
-        if release == STABLE:
+        if release in UNIFIED:
             board = {"legacy-hw-color": "1", "gaokun-wc-budget": "1"}
-            board.update(options(flags))
+            selected = options(flags)
+            require(
+                release == STABLE or not set(selected).intersection(PARALLEL_SWITCHES),
+                "parallel work requires D38",
+            )
+            board.update(selected)
             args.extend(f"{k}={v}" for k, v in board.items())
         if release == "D34.5":
             args.append("ca-triple-buffer=1")
@@ -132,17 +146,17 @@ args = "{" ".join(args)}"
         and cfg == old,
         "D30 changed",
     )
-    if single or release.startswith(("D32", "D33", "D34", "D35", "D36", "D37")):
+    if single or release.startswith(("D32", "D33", "D34", "D35", "D36", "D37", "D38")):
         if release.startswith("D33"):
             new = new.replace(b"Native / Log", b"Touch / EPSS / A690")
-        if release.startswith(("D34", "D35", "D36", "D37")):
+        if release.startswith(("D34", "D35", "D36", "D37", "D38")):
             new = new.replace(b"Native / Log", b"A690 Metal / Touch")
         if release.startswith("D32"):
             new = new.replace(b"Native / Log", b"A690 Cold / Log")
         if release in SURVEY_RELEASES:
             new = new.replace(
                 b"A690 Metal / Touch",
-                b"Gaokun3" if release == STABLE else b"USB Survey",
+                b"Gaokun3" if release in UNIFIED else b"USB Survey",
             )
         before = new.split(b"[[entry]]", 1)[0].replace(
             b'default = "macos-27-nvme"', f'default = "{ENTRY}"'.encode()
@@ -269,7 +283,7 @@ def abi(folder):
     }
     require(len(matches) == 1, "ambiguous or unrecognized physical kernel")
     release = matches.pop()
-    require(unified == (release == STABLE), "mainline identity mismatch")
+    require(unified == (release in UNIFIED), "mainline identity mismatch")
     if unified:
         for symbol in (
             "_gaokun_cover_start",
@@ -281,13 +295,22 @@ def abi(folder):
             "__ZTV15GaokunCoverHost",
         ):
             require(symbol in nm, "unlinked hardware module " + symbol)
+        if release == STABLE:
+            require(
+                "_gaokun_parallel_run" in nm
+                and b"PAR mask=" in contents
+                and b"MEM calls=" in contents,
+                "missing work pool",
+            )
+            for key in PARALLEL_SWITCHES:
+                require(key.encode() + b"\0" in contents, "missing work switch " + key)
         for key in KERNEL_SWITCHES:
             require(key.encode() + b"\0" in contents, "missing board switch " + key)
         require(
             b"survey end released=%u" in contents and b"FENCE waits=" in contents,
             "mainline telemetry",
         )
-    if release.startswith(("D32", "D33", "D34", "D35", "D36", "D37")):
+    if release.startswith(("D32", "D33", "D34", "D35", "D36", "D37", "D38")):
         for symbol in (
             "_gaokun_mount_summary",
             "_gaokun_wait_boot_media",
@@ -306,7 +329,7 @@ def abi(folder):
             and b"submitted=%u completed=%u init=" in contents,
             "no physical reporting",
         )
-        if release.startswith(("D33", "D34", "D35", "D36", "D37")):
+        if release.startswith(("D33", "D34", "D35", "D36", "D37", "D38")):
             require(
                 touch
                 and b"gaokun3-cpufreq" in contents
@@ -349,12 +372,12 @@ def abi(folder):
             and b"WC budget sharedMiB=" not in contents,
             "D36.3 must only add buffered USB reporting to D36.1",
         )
-    if release in (STABLE, VARIANTS["usb-budget"]):
+    if release in UNIFIED or release == VARIANTS["usb-budget"]:
         require(
             b"WC budget sharedMiB=" in contents and b"poolPeak=" in contents,
             "shared VA budget or pool telemetry missing",
         )
-    if release.startswith("D35") or release == STABLE:
+    if release.startswith("D35") or release in UNIFIED:
         require(
             b"DigitizerCollectionDispatch" in contents
             and b"GK3Touch: bus=" in contents
@@ -367,7 +390,7 @@ def abi(folder):
                 "_himax_probe" in nm and "_hx_track_contacts" in nm,
                 "SPI stack incomplete",
             )
-    if release == "D34.3" or release in VARIANTS.values():
+    if release == "D34.3" or release in VARIANTS.values() or release in UNIFIED:
         for marker in (
             b"GK3SMP: controller attached",
             b"GK3SMP: scheduler ready",
@@ -379,13 +402,17 @@ def abi(folder):
             )
         for symbol in ("_gaokun_power_install", "_gaokun_log_transition"):
             require(symbol in nm, "missing platform hook " + symbol)
-    if release in ("D34.2", "D34.3") or release in VARIANTS.values():
+    if (
+        release in ("D34.2", "D34.3")
+        or release in VARIANTS.values()
+        or release in UNIFIED
+    ):
         require(
             b"ASID readback CB0=%u CB1=%u" in contents
             and b"ASID mismatch lease=" in contents,
             "missing board ASID checks",
         )
-    if release.startswith(("D34.", "D35", "D36", "D37")):
+    if release.startswith(("D34.", "D35", "D36", "D37", "D38")):
         for symbol in (
             "_gaokun_await_flush",
             "_gaokun_flush_epoch",
@@ -397,7 +424,7 @@ def abi(folder):
             b"gaokun-present-fence" in contents and b"fb-half" in contents,
             "display flags absent",
         )
-    if release.startswith(("D34", "D35", "D36", "D37")):
+    if release.startswith(("D34", "D35", "D36", "D37", "D38")):
         for symbol in (
             "_native_adreno_accelerator_allocate",
             "_native_adreno_publish",
@@ -443,7 +470,7 @@ def package(*, installed=False, reference=None):
     original = max((R / ".local/backups").glob("D30-Screen-*"))
     for path, h in HASH.items():
         require(digest(original / path) == h, "invalid backup " + path)
-    desktop = release.startswith(("D34", "D35", "D36", "D37"))
+    desktop = release.startswith(("D34", "D35", "D36", "D37", "D38"))
     targets = TARGETS + ([D31 + ".gpuaddon"] if desktop else [])
     base = original / (KERNEL + ".trustcache")
     trust = folder / "Desktop.trustcache" if desktop else base

@@ -1,18 +1,18 @@
 # Gaokun3 原生 macOS 27.3
 
-第一次接手请读 [移植与交接指南](HANDOFF.md)，涵盖 D30 至 D37 的实现过程、踩坑记录、参考项目、构建输入、验收和回退。
+第一次接手请读 [移植与交接指南](HANDOFF.md)，涵盖 D30 至 D38 的实现过程、踩坑记录、参考项目、构建输入、验收和回退。
 
 华为 MateBook E Go，SC8280XP，Adreno 690，26C5035r。[D34 实机启动 #3378](evidence/d34.json) 已确认 WindowServer 使用物理 A690 渲染，1,690 次用户态提交，连同两次内核自检共 1,692 次提交和完成。GOP 实际呈现 1,014 帧。首次早期重启没有留下日志头。
 
-**p5 为 [D37](evidence/d37.json)，已在 #5331 的触控、EC 和按键配置上追加 `ca-triple-buffer=1`，待实测。** #5331 记录双指接触、六次开合变化、充电状态切换和 13 份按键报告。A690 完成 11955/11955 次提交，另有 72 次缓冲对象分配失败。
+**p5 已更新为 [D38](evidence/d38.json)，并行送帧与 GPU 缓冲区缓存维护已在菜单启用，待实测。** 保留 [D37 #5331](evidence/d37.json) 的 I²C 原生触控、EC、电池和按键配置。三缓冲未保留。
 
-D37 使用同一个内核和单项菜单，按需启用原生触摸、背光、电池与合盖、实体键、磁吸盖。详见[阶段 1 开关、短测判据与回退](board/gaokun3/STAGE1.md)。默认保留 D36.3 的七核、Turnip、横屏、I²C 指针和持久日志，新增动态共享 VA 预算，外设开关默认关闭。
+D38 使用同一个内核和单项菜单，按需启用原生触摸、背光、电池与合盖、实体键、磁吸盖。详见[阶段 1 开关、短测判据与回退](board/gaokun3/STAGE1.md)。默认保留 D36.3 的七核、Turnip、横屏、I²C 指针和持久日志，新增动态共享 VA 预算，外设开关默认关闭。
 
 [回退包 D34.3](evidence/d34.3.json) 在 #4378 进入 Finder，完成 461 次拷屏。另一次 #4333 已完成副核启动，随后出现 UPL 映射失败和 launchd 崩溃。两次故障的证据见[启动判读](board/gaokun3/PORTING.md#副核上线与-usb-交接)。
 
 ## 实机短测
 
-仅在明确要求更新时从 Ubuntu p12 部署。用 `make update HOST=平板地址 BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 ca-triple-buffer=1'` 选择本次完整开关集合。返回 Ubuntu 后用 `make logs HOST=平板地址` 读取新记录。主动 USB 接管有重启风险，应单独测试。所有命令均不自动重启。
+仅在明确要求更新时从 Ubuntu p12 部署。用 `make update HOST=平板地址 BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-parallel-present=1 gaokun-parallel-cache=1'` 选择本次完整开关集合。返回 Ubuntu 后用 `make logs HOST=平板地址` 读取新记录。主动 USB 接管有重启风险，应单独测试。所有命令均不自动重启。
 
 [实机记录和日志判读](board/gaokun3/PORTING.md) 区分 `a690_verified` 离屏自检和 `desktop_gpu.verified` 桌面提交。桌面流畅度还要结合触摸期间的出帧间隔和实机操作体验。
 
@@ -32,7 +32,8 @@ D37 使用同一个内核和单项菜单，按需启用原生触摸、背光、�
 | `make check-candidates` | 本地核对各个包及各自开关，检查转屏对象架构 |
 | `make package` | 校验已有本地包，不部署 |
 | `make verify` | 用已部署版本的本地清单只读核对 p5 |
-| `make update` | 从 p12 更新为已校验候选（D37），校验新载荷后切换菜单，重新只读挂载核验后清掉旧测试载荷 |
+| `make update` | 从 p12 更新为已校验候选（D38），校验新载荷后切换菜单，重新只读挂载核验后清掉旧测试载荷 |
+| `make restore-d37` | 恢复 #5331 的 D37 触控、电池和按键，移除三缓冲 |
 | `make restore-d363` | 恢复 #4679 的 D36.3 原包 |
 | `make restore-d361` | 按原内核哈希恢复 #4477 和 #4571 的 D36.1 |
 | `make restore-d343` | 恢复 #4378 的 D34.3，按原内核哈希取包 |

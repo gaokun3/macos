@@ -71,6 +71,7 @@ def check():
         for marker, present in [
             (b"GK3Touch: bus=", name in ("spi", "digitizer", "stable")),
             (b"GK3Touch: SPI probe=", name == "spi"),
+            (b"PAR mask=", name == "stable"),
             (b"panelArms=", name == "display-irq"),
             (b"gaokun-cover", name == "stable"),
             (b"GK3USB ", name in USB_SURVEYS),

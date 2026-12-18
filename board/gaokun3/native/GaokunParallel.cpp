@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// D37 #5331/#5799: sleepable callers, large linear surfaces, a single
+// display. Reuse the board NVMe worker's IOLock sleep/wake convention.
+#include "../display/GaokunParallel.h"
+#include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <kern/cpu_data.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+extern "C" void gaokun_parallel_start(void);
+extern "C" void gaokun_parallel_sample(char *,size_t);
+namespace {
+struct Job {
+    GaokunSlice fn;
+    void *ctx;
+    unsigned count,next,assisted;
+};
+struct Pool {
+    IOLock *lock;
+    Job *job;
+    unsigned active,epoch;
+    bool busy;
+};
+Pool pool{};
+unsigned flags,workers,calls[GkPhases],helped[GkPhases],overlap;
+unsigned get(unsigned &x) {return __atomic_load_n(&x,__ATOMIC_RELAXED);}
+void bump(unsigned &x) {__atomic_add_fetch(&x,1u,__ATOMIC_RELAXED);}
+// No access to the GPU lock, the display work loop or another operation's
+// memory. The caller participates, so progress never needs a sleeping helper.
+void take(Job &job,bool helper) {
+    bool used=false;
+    while(true) {
+        unsigned i=__atomic_fetch_add(&job.next,1u,__ATOMIC_RELAXED);
+        if(i>=job.count)break;
+        job.fn(job.ctx,i);
+        used=true;
+    }
+    // Finish all device stores or cache maintenance on the issuing CPU.
+    __asm__ volatile("dsb sy" ::: "memory");
+    if(used && helper)bump(job.assisted);
+}
+void worker(void *,wait_result_t) {
+    thread_set_thread_name(current_thread(),"gaokun-frame");
+    IOLockLock(pool.lock);
+    unsigned seen=0;
+    for(;;) {
+        while(!pool.job || seen==pool.epoch)
+            IOLockSleep(pool.lock,&pool.job,THREAD_UNINT);
+        seen=pool.epoch;
+        Job *job=pool.job;
+        ++pool.active;
+        IOLockUnlock(pool.lock);
+        take(*job,true);
+        IOLockLock(pool.lock);
+        if(!--pool.active && !pool.job)IOLockWakeup(pool.lock,&pool.active,true);
+    }
+}
+}
+extern "C" void gaokun_parallel_start(void) {
+    unsigned display=0,imports=0;
+    PE_parse_boot_argn("gaokun-parallel-present",&display,sizeof(display));
+    PE_parse_boot_argn("gaokun-parallel-cache",&imports,sizeof(imports));
+    const unsigned mask=(display==1?3u:0u)|(imports==1?4u:0u);
+    if(!mask || pool.lock)return;
+    pool.lock=IOLockAlloc();
+    if(!pool.lock)return;
+    for(unsigned i=0;i<3;i++) {
+        thread_t t=nullptr;
+        if(kernel_thread_start(worker,nullptr,&t)!=KERN_SUCCESS)break;
+        thread_deallocate(t);
+        ++workers;
+    }
+    if(workers)__atomic_store_n(&flags,mask,__ATOMIC_RELEASE);
+}
+extern "C" bool gaokun_parallel_run(unsigned phase,unsigned count,GaokunSlice fn,void *ctx) {
+    if(phase>=GkPhases || !(__atomic_load_n(&flags,__ATOMIC_ACQUIRE)&(1u<<phase)) ||
+       count<4 || count>1024 || !fn || !ctx || !preemption_enabled() ||
+       !ml_get_interrupts_enabled() || ml_at_interrupt_context())return false;
+    if(!IOLockTryLock(pool.lock)){bump(overlap);return false;}
+    if(pool.busy){IOLockUnlock(pool.lock);bump(overlap);return false;}
+    Job job{fn,ctx,count,0,0};
+    pool.busy=true;
+    ++pool.epoch;
+    pool.job=&job;
+    IOLockWakeup(pool.lock,&pool.job,false);
+    IOLockUnlock(pool.lock);
+    take(job,false);
+    IOLockLock(pool.lock);
+    // Close new claims first. Join only helpers that acquired this job.
+    pool.job=nullptr;
+    while(pool.active)IOLockSleep(pool.lock,&pool.active,THREAD_UNINT);
+    pool.busy=false;
+    IOLockUnlock(pool.lock);
+    bump(calls[phase]);
+    if(get(job.assisted))bump(helped[phase]);
+    return true;
+}
+extern "C" void gaokun_parallel_sample(char *s,size_t n) {
+    snprintf(s,n,"PAR mask=%u n=%u flush=%u/%u rot=%u/%u imp=%u/%u busy=%u",
+             __atomic_load_n(&flags,__ATOMIC_ACQUIRE),workers,
+             get(helped[0]),get(calls[0]),get(helped[1]),get(calls[1]),
+             get(helped[2]),get(calls[2]),get(overlap));
+}

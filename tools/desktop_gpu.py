@@ -43,6 +43,11 @@ def core(ring):
         src = SOURCE / f"NativeAdreno{name}.cpp"
         shutil.copyfile(src, ring / src.name)
     run("git", "apply", "--no-index", GPU / "a690-host16k.patch", cwd=ring)
+    if os.environ.get("GK3_BUILD_KIND") == "stable":
+        shutil.copyfile(
+            R / "board/gaokun3/display/GaokunParallel.h", ring / "GaokunParallel.h"
+        )
+        run("git", "apply", "--no-index", GPU / "parallel-cache.patch", cwd=ring)
     # ArmSmmu4KLive uses the newer, sparse page provider. Take its matching
     # pair from the same revision as the ring and use pipa's 650 VM logic.
     for name in ("NativeAdrenoSmmuMemory", "NativeAdrenoSmmuContext"):

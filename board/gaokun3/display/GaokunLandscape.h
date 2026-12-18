@@ -20,7 +20,8 @@ static bool gaokunLandscape(volatile void *dst, uint64_t dstLength, uint64_t dst
     if (!(height & 15) && !(dstStride & 7) && !(reinterpret_cast<uintptr_t>(dst)&7)) {
         using Pair = uint64_t __attribute__((__may_alias__));
         const uint64_t step = scale * srcStride;
-        for (uint32_t y=0; y<height; y+=16) {
+        auto band=[&](unsigned index) {
+            const uint32_t y=index*16;
             const auto *rows = static_cast<const uint8_t *>(src) + y*step;
             for (uint32_t x=0; x<width; ++x) {
                 auto *dest = reinterpret_cast<volatile Pair *>(
@@ -33,7 +34,14 @@ static bool gaokunLandscape(volatile void *dst, uint64_t dstLength, uint64_t dst
                     dest[i] = uint64_t(lo) | (uint64_t(hi)<<32);
                 }
             }
-        }
+        };
+#if defined(GK3_PARALLEL_GOP)
+        // A strip owns exactly one 64-byte span on each output scanline.
+        // All references (including the LUT) stay valid until the join.
+        if(!(dstStride&63) && !(reinterpret_cast<uintptr_t>(dst)&63) &&
+           gaokunParallel(GkRotate,height/16,band))return true;
+#endif
+        for(unsigned i=0;i<height/16;++i)band(i);
         return true;
     }
     // Write adjacent pixels to the device. Restrict source reads to 16 rows at a time.

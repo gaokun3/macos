@@ -1,0 +1,33 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -388,6 +388,8 @@
+ static inline bool nativeHalf(uint32_t format,uint32_t planes) {return format==0x52476841 && !planes;}
+ static inline bool nativeScanoutFormat(uint32_t format,uint32_t planes) {return nativeBgra(format,planes) || nativeHalf(format,planes);}
+ // One byte per positive half bit pattern (32768); negative values and NaNs give 0, values of 1.0 and above 255.
++#define GK3_PARALLEL_GOP 1
++#include "GaokunParallel.h"
+ #include "GaokunLandscape.h"
+ static bool landscapeGop(const PE_Video &video) {
+     unsigned enabled=0;
+@@ -1729,7 +1731,20 @@
+             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
+         }
+         const uint64_t flushStart=mach_absolute_time();
+-        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
++        // The source was mapped read-only and the producer fence checked.
++        // Preserve the complete maintenance range. Split only aligned,
++        // disjoint ranges. No rotate callback runs before this join.
++        const addr64_t srcBase=source->getVirtualAddress();
++        const uint64_t srcSize=source->getLength();
++        constexpr uint64_t chunk=512u*1024u;
++        auto flushBand=[=](unsigned index) {
++            const uint64_t begin=uint64_t(index)*chunk;
++            const uint64_t left=srcSize-begin;
++            flush_dcache64(srcBase+begin,unsigned(left<chunk?left:chunk),false);
++        };
++        if(!landscapeGop(video) || (srcBase&0x3fff) || srcSize>256ull*1024*1024 ||
++           !gaokunParallel(GkFlush,unsigned((srcSize+chunk-1)/chunk),flushBand))
++            flush_dcache64(srcBase,(unsigned)srcSize,false);
+         if(ratio==2 || landscapeGop(video)) {
+             auto dst=reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress());
+             auto src=reinterpret_cast<const void *>(source->getVirtualAddress());

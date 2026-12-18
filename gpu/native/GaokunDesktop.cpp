@@ -12,6 +12,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <mach/kmod.h>
+#include <kern/clock.h>
 #include <libkern/c++/OSSymbol.h>
 #if GK3_WC_BUDGET
 #include <mach/vm_statistics.h>
@@ -39,6 +40,12 @@ extern volatile uint64_t native_adreno_wait_outer[4];
 void gaokun_wait_sample(char *,size_t);
 bool gaokun_desktop_live(void);
 extern uint32_t gk_present[6];
+#if GK3_MAIN
+extern volatile uint32_t native_adreno_client_stats[5][6];
+extern volatile uint64_t native_adreno_submit_phase[7],native_adreno_cache_stats[5];
+extern uint32_t gk_query[4];
+void gaokun_gpu_cost_sample(char (*)[96]);
+#endif
 void gaokun_gpu_sample(char (*)[96]);
 void gaokun_client_sample(char *,size_t);
 bool native_adreno_fences(uint32_t *,uint32_t *);
@@ -197,7 +204,16 @@ extern "C" bool gaokun_desktop_live(void) {
 extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
     auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
     uint32_t seq=0,done=0;
-    if(s)native_adreno_fences(&seq,&done);
+    bool valid=s && native_adreno_fences(&seq,&done);
+#if GK3_MAIN
+    // A missed try-lock is an unavailable sample, not a GPU reset.
+    if(s && !valid) {
+        snprintf(rows[0],96,"GPU WS=%u images=%x probeMiss=1 irq=%u",
+            gk_ws_map_pid,gk_ws_map_bits,s->platform->events.first);
+    } else
+#else
+    (void)valid;
+#endif
     snprintf(rows[0],96,"GPU WS=%u images=%x submitted=%u completed=%u irq=%u",
         gk_ws_map_pid,gk_ws_map_bits,seq,done,s?s->platform->events.first:0);
     if(!s)return;
@@ -234,5 +250,34 @@ extern "C" int gaokun_cover_supply(void) {
     if(!s || !s->platform || !s->device || s->device->poisoned ||
        __atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL))return -1;
     return gaokun::voteCoverRails(s->platform->rsc,s->device->lease.cmdDb);
+}
+#endif
+
+#if GK3_MAIN
+extern "C" void gaokun_gpu_cost_sample(char (*rows)[96]) {
+    auto us=[](uint64_t ticks) {
+        uint64_t ns=0;
+        absolutetime_to_nanoseconds(ticks,&ns);
+        return (unsigned long long)(ns/1000);
+    };
+    auto &c=native_adreno_cache_stats;
+    auto &p=native_adreno_submit_phase;
+    // Totals from the pinned Adreno650 driver. Cache operation times may
+    // overlap on different cores. Publish and sweep are elapsed times.
+    snprintf(rows[0],96,"MEM calls=%llu MiB=%llu cpuUs=%llu maxUs=%llu",
+        (unsigned long long)c[3],(unsigned long long)(c[1]>>20),us(c[0]),us(c[2]));
+    snprintf(rows[1],96,"PHASE n=%llu publishUs=%llu sweepUs=%llu auditUs=%llu pushUs=%llu",
+        (unsigned long long)p[6],us(p[3]),us(p[1]),us(p[2]),us(p[5]));
+    unsigned live=0,peak=0,failed=0,code=0,size=0;
+    for(unsigned i=0;i<5;++i) {
+        auto &r=native_adreno_client_stats[i];
+        live+=r[0]; if(r[1]>peak)peak=r[1];
+        if(r[2]){failed+=r[2];code=r[3];size=r[4];}
+    }
+    snprintf(rows[2],96,"BO live=%u peak=%u refused=%u failure=%x bytes=%u",
+        live,peak,failed,code,size);
+    auto query=[](unsigned n){return __atomic_load_n(&gk_query[n],__ATOMIC_RELAXED);};
+    snprintf(rows[3],96,"PROBE lockBusy=%u ready=%u inFlight=%u invalid=%u",
+        query(0),query(1),query(2),query(3));
 }
 #endif

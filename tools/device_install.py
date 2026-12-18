@@ -312,6 +312,11 @@ def main():
         help="Restore the original #4679 kernel and menu",
     )
     restore.add_argument(
+        "--restore-d37",
+        action="store_true",
+        help="Restore D37 with #5331 digitizer, EC and buttons, without CA triple buffering",
+    )
+    restore.add_argument(
         "--boot-args",
         default="",
         help="Complete set of runtime board options for the mainline kernel",
@@ -330,6 +335,7 @@ def main():
             or args.restore_d343
             or args.restore_d361
             or args.restore_d363
+            or args.restore_d37
             or args.boot_args
         )
         or args.mode == "update",
@@ -381,6 +387,16 @@ def main():
                 "candidate" if args.variant == "stable" else "candidate-" + args.variant
             )
             ref = (OUT / marker).read_text().strip()
+        if args.restore_d37:
+            baseline = json.loads((R / "evidence/d37.json").read_text())
+            ref = baseline["kernel"]["sha256"]
+            observed = next(b for b in baseline["physical"] if b["boot"] == 5331)
+            args.boot_args = " ".join(observed["selected_options"])
+            require(
+                options(args.boot_args)
+                == {"gaokun-digitizer": "1", "gaokun-ec": "1", "gaokun-buttons": "1"},
+                "D37 baseline switches changed",
+            )
         if args.restore_d363:
             ref = json.loads((R / "evidence/d36.3.json").read_text())[
                 "installed_readback"
@@ -420,6 +436,8 @@ def main():
         new, files = deployment(
             slot, installed=False, reference=ref, flags=args.boot_args
         )
+        if args.restore_d37 and slot == ALT:
+            require(new[MENU] == observed["menu_sha256"], "D37 rollback menu mismatch")
         if args.variant:
             title = tomllib.loads(files[MENU].read_text())["entry"][0]["title"]
             require(

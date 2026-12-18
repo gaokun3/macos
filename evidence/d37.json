@@ -1,6 +1,6 @@
 {
   "release": "D37",
-  "qualification": "D37 I2C digitizer, EC and buttons boot #5331 verified. Same kernel, new menu enabling ca-triple-buffer=1, runtime effect not yet tested.",
+  "qualification": "D37 #4804 digitizer, #5331 EC and keys, #5799 with CA triple-buffer option. No direct confirmation that QuartzCore accepted it.",
   "boot_tested": true,
   "automatic_reboot": false,
   "kernel": {
@@ -397,9 +397,177 @@
       "samples": 401,
       "first_bo_alloc_failure_observed_ms": 260237,
       "usb_pre_activation_complete": true
+    },
+    {
+      "boot": 5799,
+      "last_ms": 557083,
+      "records": 330,
+      "missing_records": 0,
+      "panics": 0,
+      "resets": 0,
+      "invalid_slots": [],
+      "power_transitions": [],
+      "same_desktop_pids_observed_ms": 514794,
+      "first_finder_ms": 42289,
+      "first_dock_ms": 42289,
+      "a690_verified": true,
+      "gpu_asids": [
+        1,
+        2
+      ],
+      "last_completed_cpu_copies": 485,
+      "last_swap_rejected": 0,
+      "smp_online": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "all_secondaries_observed": true,
+      "shared_va": {
+        "range_mib": 1189,
+        "non_pool_target_mib": 512,
+        "pool_requested_mib": 677,
+        "pool_mib": 677,
+        "pool_status": 0,
+        "pool_peak_mib": 591,
+        "scattered_allocations": 0,
+        "upl_no_space": 0
+      },
+      "presentation": {
+        "active_profile_copies": 231,
+        "active_scanout_us_per_copy": 13353.7,
+        "active_fence_us_per_copy": 22004.4,
+        "active_publish_us_per_submit": null,
+        "active_sweep_us_per_submit": null,
+        "unavailable_fence_samples": null,
+        "active_intervals": 9,
+        "active_ms": 20201,
+        "active_copies": 231,
+        "active_copies_per_second": 11.44,
+        "mean_flush_us": 5099.9,
+        "mean_rotate_us": 8390.7,
+        "half_frames": 485,
+        "gate_ready": true,
+        "gate_checked": 485,
+        "gate_waited": 444,
+        "gate_peak_us": 131770,
+        "display_fence_waits": 444,
+        "display_fence_sum_us_u32": 14450335,
+        "display_waits_at_least_8ms": 358,
+        "gate_slow": 0,
+        "panel_armed": null,
+        "panel_irqs": null,
+        "panel_arm_races": null,
+        "panel_wakes": null,
+        "panel_timer_fallbacks": null,
+        "irq332_flush": 806,
+        "wait_requests": 4567,
+        "polls": 10942,
+        "polls_incomplete_or_error": 9257,
+        "polls_per_request": 2.4,
+        "wakeups": 589,
+        "deadline_wakes": 5785,
+        "race_avoided": 1
+      },
+      "peripherals": {
+        "BL": {
+          "stage": 0,
+          "req": 0,
+          "level": 0,
+          "ok": 0,
+          "failed": 0
+        },
+        "EC": {
+          "stage": 4,
+          "read": 100,
+          "err": 0,
+          "pct": 59,
+          "ac": 0,
+          "lid": 1,
+          "edges": 0
+        },
+        "BTN": {
+          "stage": 2,
+          "pon": 389,
+          "up": 423,
+          "events": 3
+        },
+        "COVER": {
+          "stage": 0,
+          "rc": 0,
+          "irq": 0
+        },
+        "HID": {
+          "reg": 0,
+          "ifs": 0,
+          "kb": 0,
+          "pad": 0,
+          "err": 0,
+          "blocked": 0,
+          "btn": 3
+        }
+      },
+      "touch_digitizer": {
+        "transport": "I2C",
+        "display_bound": true,
+        "peak_fingers": 1,
+        "multiple_contacts_observed": false,
+        "valid_scans": 0,
+        "rejected_scans": 0,
+        "last_scan_us": 0,
+        "firmware_resets": 0
+      },
+      "sha256": "3b5910e01b6e0feaa26a0143cb7ff142e1dd53a28374968821a6bf7203da1fef",
+      "menu_sha256": "6279bae3c783201c98aef4184c557b30e94bbbca1a03f0cb1ed2a41ac5209e14",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "ca-triple-buffer=1"
+      ],
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "triple_requested": true,
+      "triple_activation_confirmed": false,
+      "owner_report": "No substantial improvement in perceived smoothness.",
+      "last": {
+        "TP.hid": 454,
+        "TP.down": 26,
+        "TP.up": 26,
+        "TPERR.bus": 0,
+        "TPERR.hid": 0,
+        "GPU.submit": [
+          804,
+          0
+        ],
+        "GPU.alloc": [
+          191,
+          0
+        ],
+        "GPU.map": [
+          233,
+          0
+        ],
+        "GPU.import": [
+          42,
+          0
+        ],
+        "GPU.flushIRQ": 806,
+        "GOP.accepted": 486,
+        "GOP.copies": 485
+      },
+      "last_nonzero_fence": {
+        "ms": 551078,
+        "GPU.submitted": 687,
+        "GPU.completed": 685
+      },
+      "note": "D37 reports zero when fence sampling fails. The final three samples still advance GPU submit and GOP copies. Count final completions as unknown."
     }
   ],
-  "current_options_boot_tested": false,
+  "current_options_boot_tested": true,
   "plugin_switches": [
     "ca-triple-buffer"
   ]

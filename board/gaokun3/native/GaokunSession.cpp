@@ -27,6 +27,9 @@ void gaokun_btn_stats(char *,size_t);
 void gaokun_hid_stats(char *,size_t);
 void gaokun_cover_sample(char *,size_t);
 extern volatile uint32_t native_legacy_direct[14];
+void gaokun_parallel_start(void);
+void gaokun_parallel_sample(char *,size_t);
+void gaokun_gpu_cost_sample(char (*)[96]);
 #endif
 #if GK3_DISPLAY_IRQ
 void gaokun_display_sample(char *,size_t);
@@ -123,7 +126,7 @@ void run(void *,wait_result_t) {
     for (;;) {
         Sample now{};
         proc_iterate(1,visit,&now,nullptr,nullptr);
-        char rows[27][96]={};
+        char rows[32][96]={};
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
             native_owner_root_accepted,gk_storage_verified,native_owner_cache_stage,native_owner_cache_status,
@@ -144,6 +147,9 @@ void run(void *,wait_result_t) {
         gaokun_gpu_sample(rows+12);
         unsigned count=19;
 #if GK3_MAIN
+        gaokun_parallel_sample(rows[count++],96);
+        gaokun_gpu_cost_sample(rows+count);
+        count+=4;
         gaokun_bl_stats(rows[count++],96);
         gaokun_ec_stats(rows[count++],96);
         gaokun_btn_stats(rows[count++],96);
@@ -175,6 +181,7 @@ void run(void *,wait_result_t) {
 #if GK3_MAIN
         if(desktop && !launched) {
             launched=true;
+            gaokun_parallel_start();
             if((enabled("gaokun-buttons")||enabled("gaokun-cover")) && gaokun_input_init())
                 gaokun_buttons_probe();
             gaokun_backlight_probe();

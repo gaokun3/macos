@@ -1,0 +1,42 @@
+{
+  "release": "D38",
+  "qualification": "Local build, ABI, package and p5 readback verified only. No D38 physical boot recorded yet.",
+  "kernel": {
+    "sha256": "b24fe8e0aff3c0d965326d8e14d6efd920a017a8d077e1b58d1be4ead6647f80",
+    "build": "26C5035r",
+    "bytes": 143065088,
+    "closure_count": 88,
+    "page_bytes": 16384,
+    "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+    "missing": 0,
+    "prelink_stubs": 0
+  },
+  "boot_tested": false,
+  "automatic_reboot": false,
+  "installed_readback": {
+    "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
+    "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
+    "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "b24fe8e0aff3c0d965326d8e14d6efd920a017a8d077e1b58d1be4ead6647f80",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "648107d1d8c3992086e516f04b2f46eff6f306d711c3971777a79efa7be5b807",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "b3eca3b0134b31b1486d4681f1e6c5875d394d4828ad9dea99dfee54dd860104"
+  },
+  "verified_files": 9,
+  "journal_after": 5799,
+  "journal_sha256_before": "3b5910e01b6e0feaa26a0143cb7ff142e1dd53a28374968821a6bf7203da1fef",
+  "selected_options": [
+    "gaokun-digitizer=1",
+    "gaokun-ec=1",
+    "gaokun-buttons=1",
+    "gaokun-parallel-present=1",
+    "gaokun-parallel-cache=1"
+  ],
+  "menu_combinations": 1024,
+  "rollback_boot": 5331,
+  "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
+  "rollback_menu": "400434f84e4eb38ceda4b4b4e577d18bd4605b10248e03789d18e85f66fec736",
+  "free_bytes_after": 186060800
+}
