@@ -29,7 +29,7 @@
 
 `GK3CoverIRQ reg=7 en=7 irq=0 inside=0 hits=0 sec=0 unhandled=0` 显示三个向量都已启用，快照没有记录回调。调用栈里没有 AppleUSBXHCI。XNU `IOFilterInterruptEventSource.h` 规定过滤器运行在一级中断上下文，`ml_at_interrupt_context()` 同时检查关中断状态和 CPU 的中断状态指针。轮询线程仅围绕回调关中断仍不能建立真实 IRQ 上下文，也不能防止另一核同时进入 IM0。本次保留驱动原样。后续若出现次级派发，再核实实际过滤器与线程同步。
 
-**仅本地准备的菜单对照。** D30 原菜单含 `ml-timeout-interrupt-masked-b=35498667000`，D31 起打包时被过滤。当前 XNU 的 `interrupt-masked` 默认值为 12,000 ticks。按 `bsd/kern/bsd_init.c:1235` 与 `osfmk/kern/machine.c:1488–1707`，后缀 `-b` 在 BSD 初始化末尾生效，单位为皮秒。24 MHz 下预期为 851,968 ticks，约 35.499 ms，与 `osfmk/arm/arm_init.c` 的 macOS 默认值一致。此设置保留 panic 检查，但放宽全系统后期关中断阈值，可能掩盖较短的延迟。它仅用于判断当前启动阻塞是否来自阈值差异。没有缩短锁等待或扫描耗时。
+**已部署、待实测的菜单对照。** D30 原菜单含 `ml-timeout-interrupt-masked-b=35498667000`，D31 起打包时被过滤。当前 XNU 的 `interrupt-masked` 默认值为 12,000 ticks。按 `bsd/kern/bsd_init.c:1235` 与 `osfmk/kern/machine.c:1488–1707`，后缀 `-b` 在 BSD 初始化末尾生效，单位为皮秒。24 MHz 下预期为 851,968 ticks，约 35.499 ms，与 `osfmk/arm/arm_init.c` 的 macOS 默认值一致。此设置保留 panic 检查，但放宽全系统后期关中断阈值，可能掩盖较短的延迟。它仅用于判断当前启动阻塞是否来自阈值差异。没有缩短锁等待或扫描耗时。
 
 ## D39 中断和显示判读
 
@@ -75,7 +75,7 @@
 
 在 Mac 仓库根目录运行。等平板回到 Ubuntu p12 并确认可以更新后再执行。首次由 D38 切到 D39 使用轮换槽，每次指定完整开关集合。不设置 BootNext，不自动重启。
 
-**当前 p5 保留 #6393 的 500 µs 设置。** 本地对照只增加 D30 的有限阈值。需要明确授权才可执行下面的菜单切换。先检查候选与已安装内核一致，任一检查失败则停止。
+**当前 p5 已在 #6393 的配置上单独追加 D30 的后期关中断超时参数。** 9 个文件回读通过，内核和槽位不变。以下为部署记录，无需重复执行。
 
 ```sh
 export HOST=192.168.26.128

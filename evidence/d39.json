@@ -1,6 +1,6 @@
 {
   "release": "D39",
-  "qualification": "D39 cd3b64e2 had one unlogged reset, then panic #6393 while restoring interrupts in the XNU scheduler. No keyboard or pointer acceptance. The current p5 menu is unchanged.",
+  "qualification": "D39 cd3b64e2 had an unlogged reset and a scheduler panic at boot #6393. The only p5 change since then is the late interrupt timeout option. Readback passed. The new menu has not been boot-tested.",
   "kernel": {
     "build": "26C5035r",
     "sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
@@ -125,16 +125,17 @@
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "e02aaa913e2bb17ca552705968384f0b627a2babdee92e4e66dfa98d357d2952"
+    "EFI/UniXNU/unixnu.toml": "45e8b2889ce09ec3b130d2b44ef810458c93f3dd7902b4846d9cd4b97d39a36e"
   },
   "selected_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-cover=1"
+    "gaokun-cover=1",
+    "ml-timeout-interrupt-masked-b=35498667000"
   ],
-  "journal_after": 6313,
-  "journal_sha256_before": "7f0d71856f17b63dda499fb57d3d228fb777d1ec445a36e6b891d99bf92b7c4c",
+  "journal_after": 6393,
+  "journal_sha256_before": "dbea93e3eaabfb28342f0442706d0039aea0f64d3b1854efe30d66bfeacd9f03",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186060800,
@@ -388,12 +389,22 @@
   ],
   "local_timeout_comparison": {
     "baseline_boot": 6393,
-    "deployed": false,
+    "deployed": true,
     "only_added_arg": "ml-timeout-interrupt-masked-b=35498667000",
     "menu_sha256": "45e8b2889ce09ec3b130d2b44ef810458c93f3dd7902b4846d9cd4b97d39a36e",
     "timebase_hz": 24000000,
     "observed_limit_ticks": 12000,
     "expected_late_limit_ticks": 851968,
-    "scope": "Post-BSD interrupt masking across the system. Does not disable panic checks or measure the cause of the long interval."
-  }
+    "scope": "Post-BSD interrupt masking across the system. Does not disable panic checks or measure the cause of the long interval.",
+    "prior_menu_sha256": "e02aaa913e2bb17ca552705968384f0b627a2babdee92e4e66dfa98d357d2952",
+    "changed_files": [
+      "EFI/UniXNU/unixnu.toml"
+    ],
+    "verified_files": 9,
+    "kernel_unchanged": true,
+    "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
+    "journal_unchanged": true,
+    "boot_tested": false
+  },
+  "current_options_boot_tested": false
 }
