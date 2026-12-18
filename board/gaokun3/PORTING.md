@@ -156,3 +156,11 @@ D35.1 的 [Linux 驱动](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c
 #4333 的 `ubc_upl_map` 返回 3，即 `KERN_NO_SPACE`。XNU 12377 的 `bsd/kern/ubc_subr.c` 经 `vm_upl_map(kernel_map, ...)` 进入 `osfmk/vm/vm_pageout.c` 的非向量 UPL 映射，使用 `VM_MAP_KERNEL_FLAGS_DATA_SHARED_ANYWHERE`。A690 预留走 `IOBufferMemoryDescriptor` → `IOKernelAllocateWithPhysicalRestrict` → `kmem_alloc_contig`，同样使用共享数据区。共享区大小是地址空间容量，不能从中直接得到剩余内存。
 
 `make local-usb-budget` 仅在 D36.1 基础上改变 [A690 启动预留](../../gpu/native/GaokunDesktop.cpp)。将原定 768 MiB 限制为共享区总量减 512 MiB，最少为零。512 MiB 是这次实验的余量目标，已存在的内核映射也占用该余量。#4333 的布局将请求 549 MiB，#4378 仍请求 768 MiB。沿用原生分散页分配，保留 36 位 DMA 和原有 CB0 空间。日志 `shared_va` 记录预留请求、实际容量、状态、池用量峰值、分散分配数和 UPL 映射错误次数。重点比较 `upl_no_space`、`first_finder_ms`、`desktop_gpu.verified` 与 GPU 分配错误。此候选未部署，不能用它判断副核启动期间的故障。
+
+### D36.1 实测与 D36.3 采集
+
+[两份实机记录](../../evidence/d36.1.json) 都包含六组顺序上线标记和 `SMP timer=7f wrong=0`。#4477 在 41.356 秒观察到 Finder，#4571 在 43.109 秒观察到 Finder。两次均无 panic、无日志断号、无 SMMU 故障。A690 分别完成 423/423 和 451/451 次提交。结果覆盖两次有日志的启动，过早复位仍可能没有记录。
+
+两次都出现了 `USB done=1 released=0`，只留下 C1 的单独记录。C1 报 `cmd=0 sts=1 iman=2 erst=1 used=e`，控制器停止，DCBAA、ERSTBA、ERDP 非零。没有足够证据接管该控制器。MP 和 C0 的寄存器值未知。旧版先派发采集线程，再写 Finder 首次出现的采样，两个线程都争用同一条持久日志队列。`beginLog()` 忙时会直接丢弃单条 USB 消息，CRC 和序号无法检测在提交前丢失的内容。
+
+`make local-usb-report` 构建 D36.3，沿用 D36.1 的内核配置和 USB 寄存器读序，未合入 D36.2 的显存池实验。先完成桌面采样，再启动采集线程。每个控制器访问前发布已收集的文本，持久日志忙时保留未写部分，在下一次发布或常规采样中写入。验收需要原始日志含三个 `survey begin`、三个 `released`、匹配的 `survey end` 且无截断。检查 `usb.controllers.mp` 的时钟、端口 3 电源、连接状态、控制器和事件环占用情况。未启动 xHCI，不能通过这版测试键盘输入。

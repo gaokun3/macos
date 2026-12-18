@@ -4,6 +4,9 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include "GaokunUsb.h"
+#if GK3_USB_REPORT
+extern "C" void gaokun_usb_checkpoint(void);
+#endif
 
 namespace gkusb {
 namespace {
@@ -67,6 +70,9 @@ void inspect(const Port &port,unsigned flag) {
     Controller hw;
     Snapshot s{};
     gaokun_usb_log("%s survey begin",port.name);
+#if GK3_USB_REPORT
+    gaokun_usb_checkpoint();
+#endif
     const bool released=hw.snapshot(port,s);
     if(released)__atomic_fetch_or(&readyMask,flag,__ATOMIC_RELEASE);
     gaokun_usb_log("%s released=%u",port.name,unsigned(released));
@@ -80,6 +86,10 @@ void worker(void *,wait_result_t) {
     inspect(c0,2);
     inspect(c1,4);
 #endif
+#if GK3_USB_REPORT
+    gaokun_usb_log("survey end released=%u",__atomic_load_n(&readyMask,__ATOMIC_ACQUIRE));
+    gaokun_usb_checkpoint();
+#endif
     __atomic_store_n(&finished,1u,__ATOMIC_RELEASE);
     thread_terminate(current_thread());
 }
@@ -91,7 +101,12 @@ extern "C" void gaokun_usb_start(void) {
        requested!=1 || __atomic_exchange_n(&gkusb::attempted,1u,__ATOMIC_ACQ_REL))return;
     thread_t task=nullptr;
     if(kernel_thread_start(gkusb::worker,nullptr,&task)==KERN_SUCCESS)thread_deallocate(task);
-    else gaokun_usb_log("worker unavailable");
+    else {
+        gaokun_usb_log("worker unavailable");
+#if GK3_USB_REPORT
+        gaokun_usb_checkpoint();
+#endif
+    }
 }
 extern "C" void gaokun_usb_sample(char *row,size_t size) {
 #if GK3_USB_HOST

@@ -1,10 +1,10 @@
 # Gaokun3 原生 macOS 27.3 移植与交接
 
-2026-12-17 · 华为 MateBook E Go（SC8280XP / Adreno 690）· 系统版本固定为 `26C5035r`。
+2026-12-18 · 华为 MateBook E Go（SC8280XP / Adreno 690）· 系统版本固定为 `26C5035r`。
 
-**当前 p5 为 [D36.1](evidence/d36.1.json)，9 个文件回读一致，尚未验证冷启动。** [D36](evidence/d36.json) 截图最后可见副核启动提示，未留下新日志头。D36.1 逐核确认上线，保留 A690、七核、横屏和 I²C 触摸。三路 USB 只在桌面和首帧就绪后读取。详见[副核上线与 USB 交接](board/gaokun3/PORTING.md#副核上线与-usb-交接)。
+**当前 p5 为 [D36.3](evidence/d36.3.json)，9 个文件回读一致，待冷启动。** [D36.1](evidence/d36.1.json) 的 #4477 和 #4571 都顺序上线六个副核，确认 Finder 和 A690 正常提交，均无 panic。两次只有 C1 的详细记录。D36.3 沿用 D36.1 的七核、A690、横屏、I²C 触摸和只读 USB 采集，独立修正[持久日志丢失](board/gaokun3/PORTING.md#d361-实测与-d363-采集)。D36.2 的显存池实验仍留在本地。
 
-**下次从 Ubuntu p12 回读。** 在 Mac 上运行 `make logs HOST=平板的IPv4地址`，核对 `boot > 4378` 和 D36.1 版本。看 `smp_online`、`startup_markers`、`usb.controllers` 和 `critical.json`。[D34.3](evidence/d34.3.json) #4378 确认进入桌面，#4333 在七核上线后发生独立的 UPL 映射失败，保留原始包作为回退。
+**下次从 Ubuntu p12 回读。** 在 Mac 上运行 `make logs HOST=平板的IPv4地址`，核对 `boot > 4571` 和 D36.3 版本。看 `smp_online`、`startup_markers`、`usb.controllers` 和 `critical.json`。[D34.3](evidence/d34.3.json) #4378 确认进入桌面，#4333 在七核上线后发生独立的 UPL 映射失败，保留原始包作为回退。
 
 **对照基准是 [D34 启动 #3378](evidence/d34.json)。** WindowServer 向 A690 提交 1,690 次任务，连同两次内核自检，1,692 次全部完成。桌面进程号连续约 152 秒没变，GOP 拷屏 1,014 次，零拒绝、零 panic。另一次早期重启没留下日志头，原因未明。
 
@@ -76,9 +76,9 @@ PY
 ## 原机短测、判读与回退
 
 1. **核对设备。** Ubuntu 根卷为 p12，p5 是未挂载的 FAT32 `MAC27EFI`，日志文件连续预分配 4 MiB，p6–p8 只读，p9 为可写 Data。[SSH 脚本](tools/probe.py) 固定了非 root 账号，需密钥登录并核验主机指纹。部署还需远端 Python 3.11+ 和 tmpfs 格式的 `/tmp`。工具要求已有单项菜单和安装清单，不支持从 D30 或空盘首次安装。换板须重新适配 GPT、卷 UUID、日志簇链、固件和设备树。
-2. **先读后写。** 设 `export HOST=平板的IPv4地址`，先 `make logs`，再 `make preflight` 核对 p5。若清单不符，停在只读步骤。默认 `make update` 选择 D34.3，切到 D36.1 用 `python3 -B tools/device_install.py "$HOST" update --variant usb-ordered`，完成后用 `make verify` 核对已装包。工具验证载荷后切换菜单，回读成功后清理旧载荷，不设置 BootNext、不重启。文件名里的 d31、d32 是轮换槽，版本看菜单、哈希和日志头。
-3. **手动冷启动。** 接好磁吸盖，关机再开机，选 D36.1。记录是否一次进 Finder 和 Dock，观察灰色窗口、边框和壁纸，轻点图标，连续拖窗约 15 秒。共享电源和带宽请求偏高，GPU 温控与撤票未完成，只做短测。遇明显发热、黑屏卡住或重启就回 Ubuntu。
-4. **回 p12 再取日志。** 运行 `make logs`。可用 `python3 -B tools/journal.py .local/journal/摘要.bin --d31 --after 4378` 排除 D34.3 及更早的样本，多次启动时追加 `--boot 启动号`。复测时把 4378 换成测试前的最新编号。若无新日志，记录最后可见画面，早于 NVMe 就绪的故障可能没有日志。原始文件留在本地。
+2. **先读后写。** 设 `export HOST=平板的IPv4地址`，先 `make logs`，再 `make preflight` 核对 p5。若清单不符，停在只读步骤。默认 `make update` 选择 D34.3，切到 D36.3 用 `python3 -B tools/device_install.py "$HOST" update --variant usb-report`，完成后用 `make verify` 核对已装包。工具验证载荷后切换菜单，回读成功后清理旧载荷，不设置 BootNext、不重启。文件名里的 d31、d32 是轮换槽，版本看菜单、哈希和日志头。
+3. **手动冷启动。** 接好磁吸盖，关机再开机，选 D36.3。记录是否一次进 Finder 和 Dock，观察灰色窗口、边框和壁纸，轻点图标，连续拖窗约 15 秒。共享电源和带宽请求偏高，GPU 温控与撤票未完成，只做短测。遇明显发热、黑屏卡住或重启就回 Ubuntu。
+4. **回 p12 再取日志。** 运行 `make logs`。可用 `python3 -B tools/journal.py .local/journal/摘要.bin --d31 --after 4571` 排除 D36.1 及更早的样本，多次启动时追加 `--boot 启动号`。复测时把 4571 换成测试前的最新编号。若无新日志，记录最后可见画面，早于 NVMe 就绪的故障可能没有日志。原始文件留在本地。
 
 | 看哪里 | 如何判断下一步 |
 | --- | --- |
@@ -87,7 +87,7 @@ PY
 | `desktop_gpu.verified` | Finder 和 Dock 已出现，同一 WindowServer 的 `images=6`、`mark=6803`（原始日志为十六进制，JSON 中为 26627）。自检后提交、完成和 GOP 拷贝须连续两个区间增长，无故障。CB0/CB1 的 `0x400` 是格式位，按 `FSR & 0xc00001fe` 判错。 |
 | `presentation`、`performance.json` | #3378 在有输入的区间内共 62.112 秒拷贝 946 帧，约 15.23 次/秒。平均每帧缓存刷新 5.03 ms、旋转 8.43 ms。按同样动作比较，60 Hz 软件节拍无法保证面板帧率。 |
 
-**回退时让平板停在 p12，在 Mac 上任选一个目标。** `make restore-d343` 恢复 #4378 用过的 D34.3，`make restore-d341` 恢复 D34.1（仍有 ASID 限制），`make restore-d34` 回到已验证的硬件桌面，`make restore-d334` 保留离屏自检和 CPU 桌面，`make restore-desktop` 回到不启动 A690 的 D31.1。后两者依赖 p9 原有的 GaokunCpuMetal26。回退只换 p5 启动项，无法还原 p9。执行后再 `make verify`。
+**回退时让平板停在 p12，在 Mac 上任选一个目标。** `make restore-d361` 恢复两次进入 Finder 的 D36.1，`make restore-d343` 恢复 #4378 用过的 D34.3，`make restore-d341` 恢复 D34.1（仍有 ASID 限制），`make restore-d34` 回到已验证的硬件桌面，`make restore-d334` 保留离屏自检和 CPU 桌面，`make restore-desktop` 回到不启动 A690 的 D31.1。后两者依赖 p9 原有的 GaokunCpuMetal26。回退只换 p5 启动项，无法还原 p9。执行后再 `make verify`。
 
 ## 接下来按什么顺序做
 

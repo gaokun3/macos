@@ -283,13 +283,28 @@ def shared_va_evidence(console, events, samples):
     }
 
 
-def usb_evidence(console, hud):
+def usb_evidence(console, hud, *, batched=False):
     # A successful Apple start() is not enumeration. Never export reports.
+    # D36.3 groups multiple lines into one CRC-protected record. For this
+    # profile, evaluate completeness on the persistent batches themselves.
+    persisted = [
+        line
+        for _, body in hud
+        if body.startswith("GK3USB ")
+        for line in body.splitlines()
+        if line.startswith("GK3USB ")
+    ]
     trace = list(
         dict.fromkeys(
             [
-                *re.findall(r"GK3USB [^\r\n]+", console.decode(errors="replace")),
-                *(s.strip() for _, s in hud if s.startswith("GK3USB ")),
+                *persisted,
+                *(
+                    []
+                    if batched
+                    else re.findall(
+                        r"GK3USB [^\r\n]+", console.decode(errors="replace")
+                    )
+                ),
             ]
         )
     )
@@ -299,6 +314,8 @@ def usb_evidence(console, hud):
         if not m:
             continue
         dev = controllers.setdefault(m[1], {"ports": {}})
+        if caps := re.search(r"\bhcs=([0-9a-f]+)/([0-9a-f]+)\b", m[2]):
+            dev["hcs"] = [int(v, 16) for v in caps.groups()]
         fields = dict(re.findall(r"(\w+)=([0-9a-f]+)(?= |$)", m[2]))
         if "port" in fields:
             dev["ports"][fields["port"]] = {
@@ -335,13 +352,27 @@ def usb_evidence(console, hud):
                     "retained",
                 }:
                     dev[k] = int(v)
+    names = ("mp", "c0", "c1")
+    missing = [k for k in names if "released" not in controllers.get(k, {})]
+    mask = sum(
+        1 << i
+        for i, k in enumerate(names)
+        if controllers.get(k, {}).get("released") == 1
+    )
+    complete = not missing
+    if batched:
+        complete = (
+            complete
+            and "GK3USB report truncated" not in persisted
+            and f"GK3USB survey end released={mask}" in persisted
+            and all(f"GK3USB {name} survey begin" in persisted for name in names)
+        )
     return {
         "events": trace,
         "controllers": controllers,
         "entered": bool(trace),
-        "complete": all(
-            "released" in controllers.get(k, {}) for k in ("mp", "c0", "c1")
-        ),
+        "missing_controllers": missing,
+        "complete": complete,
     }
 
 
@@ -600,7 +631,9 @@ def decode(path, after=0, d31=False, selected=None):
         summary["presentation"] = presentation_summary(summary, perf)
         summary["shared_va"] = shared_va_evidence(console, events, samples)
     if release.startswith("D36"):
-        summary["usb"] = usb_evidence(console, hud)
+        summary["usb"] = usb_evidence(
+            console, hud, batched=release == VARIANTS["usb-report"]
+        )
         summary["smp_online"] = [
             int(n)
             for n in re.findall(rb"GK3SMP: cpu=(\d+) online step=7 psci=0\b", console)

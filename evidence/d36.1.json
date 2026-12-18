@@ -24,8 +24,220 @@
   "previous": "b8c82cfe84d963f69f0372cc9042c4fa95843c8bf4ede90e9e6c5f75e70424ae",
   "rollback": "bf481f15fdf24f23d4df4b3f72acd943e76aa17783d52bf895a8b316994a957a",
   "free_bytes_after": 186142720,
-  "boot_tested": false,
+  "boot_tested": true,
   "automatic_reboot": false,
   "usb_mode": "Read-only survey after desktop. No xHCI start or DMA.",
-  "acceptance": "Six ordered AP online markers, scheduler ready, Finder, Dock, first copied frame, USB survey and no panic."
+  "acceptance": "Six ordered AP online markers, scheduler ready, Finder, Dock, first copied frame, USB survey and no panic.",
+  "physical": [
+    {
+      "boot": 4477,
+      "records": 94,
+      "missing_records": 0,
+      "last_ms": 83626,
+      "panics": 0,
+      "resets": 0,
+      "smp_online": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "all_secondaries_observed": true,
+      "first_finder_ms": 41356,
+      "first_dock_ms": 41356,
+      "same_desktop_pids_observed_ms": 42270,
+      "gpu_asids": [
+        1,
+        2
+      ],
+      "gpu_asid_readback": [
+        1,
+        2
+      ],
+      "last_completed_cpu_copies": 229,
+      "last_swap_rejected": 0,
+      "shared_va": {
+        "range_mib": 1158,
+        "non_pool_target_mib": null,
+        "pool_requested_mib": null,
+        "pool_mib": 768,
+        "pool_status": 0,
+        "pool_peak_mib": null,
+        "scattered_allocations": null,
+        "upl_no_space": 0
+      },
+      "timer": "7f",
+      "timer_wrong": 0,
+      "desktop_gpu_verified": true,
+      "usb": {
+        "c1": {
+          "ports": {
+            "1": {
+              "portsc": 33555104,
+              "pp": 1,
+              "ccs": 0,
+              "ped": 0,
+              "pls": 5
+            },
+            "2": {
+              "portsc": 33555104,
+              "pp": 1,
+              "ccs": 0,
+              "ped": 0,
+              "pls": 5
+            }
+          },
+          "clocks": 1023,
+          "irq": 842,
+          "sid": 2144,
+          "dwc": 858861872,
+          "ctl": 1052677,
+          "role": 1,
+          "hcs": [
+            33555264,
+            335544561
+          ],
+          "cap": 17825824,
+          "hcc": 17891269,
+          "db": 8192,
+          "rt": 4096,
+          "cmd": 0,
+          "sts": 1,
+          "iman": 2,
+          "erst": 1,
+          "used": 14,
+          "legacy": 16778241,
+          "released": 0
+        }
+      },
+      "missing_usb": [
+        "mp",
+        "c0"
+      ],
+      "last": {
+        "GPU.submitted": 423,
+        "GPU.completed": 423,
+        "GPU.submit": [
+          421,
+          0
+        ],
+        "GPU.irq": 0,
+        "TP.down": 14,
+        "TP.up": 14,
+        "CONTACT.tap": 6,
+        "CONTACT.drag": 8,
+        "USB.done": 1,
+        "USB.released": 0
+      },
+      "active_copies_per_second": 7.71
+    },
+    {
+      "boot": 4571,
+      "records": 108,
+      "missing_records": 0,
+      "last_ms": 111005,
+      "panics": 0,
+      "resets": 0,
+      "smp_online": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "all_secondaries_observed": true,
+      "first_finder_ms": 43109,
+      "first_dock_ms": 43109,
+      "same_desktop_pids_observed_ms": 67896,
+      "gpu_asids": [
+        1,
+        2
+      ],
+      "gpu_asid_readback": [
+        1,
+        2
+      ],
+      "last_completed_cpu_copies": 279,
+      "last_swap_rejected": 0,
+      "shared_va": {
+        "range_mib": 1287,
+        "non_pool_target_mib": null,
+        "pool_requested_mib": null,
+        "pool_mib": 768,
+        "pool_status": 0,
+        "pool_peak_mib": null,
+        "scattered_allocations": null,
+        "upl_no_space": 0
+      },
+      "timer": "7f",
+      "timer_wrong": 0,
+      "desktop_gpu_verified": true,
+      "usb": {
+        "c1": {
+          "ports": {
+            "1": {
+              "portsc": 33555104,
+              "pp": 1,
+              "ccs": 0,
+              "ped": 0,
+              "pls": 5
+            },
+            "2": {
+              "portsc": 33555104,
+              "pp": 1,
+              "ccs": 0,
+              "ped": 0,
+              "pls": 5
+            }
+          },
+          "clocks": 1023,
+          "irq": 842,
+          "sid": 2144,
+          "dwc": 858861872,
+          "ctl": 1052677,
+          "role": 1,
+          "hcs": [
+            33555264,
+            335544561
+          ],
+          "cap": 17825824,
+          "hcc": 17891269,
+          "db": 8192,
+          "rt": 4096,
+          "cmd": 0,
+          "sts": 1,
+          "iman": 2,
+          "erst": 1,
+          "used": 14,
+          "legacy": 16778241,
+          "released": 0
+        }
+      },
+      "missing_usb": [
+        "mp",
+        "c0"
+      ],
+      "last": {
+        "GPU.submitted": 451,
+        "GPU.completed": 451,
+        "GPU.submit": [
+          449,
+          0
+        ],
+        "GPU.irq": 0,
+        "TP.down": 29,
+        "TP.up": 29,
+        "CONTACT.tap": 15,
+        "CONTACT.drag": 14,
+        "USB.done": 1,
+        "USB.released": 0
+      },
+      "active_copies_per_second": 9.74
+    }
+  ],
+  "journal_sha256_after": "5fb18cf42793c61bda5e15d9bac53ca4a6142428de1d99acf04793c0aa9c9e6b",
+  "usb_finding": "Both records contain the C1 controller only. The session recorded USB done=1 released=0. An unacquired log queue drops individual records in D36.1."
 }

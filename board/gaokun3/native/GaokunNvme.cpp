@@ -198,6 +198,35 @@ void endLog(bool ok) {
     __atomic_clear(&recording, __ATOMIC_RELEASE);
 }
 
+#if GK3_USB_REPORT
+// One survey worker, no wrapping. A checkpoint publishes immutable bytes.
+// Only the current owner of the journal can advance usbSaved. A busy
+// journal defers a batch to the next checkpoint or regular session sample.
+char usbReport[sizeof(Log::Record::text)];
+unsigned usbUsed,usbPublished,usbSaved;
+bool usbOverflow;
+void appendUsb(const char *text) {
+    if(usbOverflow)return;
+    constexpr char overflow[]="GK3USB report truncated\n";
+    const size_t room=sizeof(usbReport)-usbUsed;
+    const int n=snprintf(usbReport+usbUsed,room,"GK3USB %s\n",text);
+    if(n<0 || size_t(n)>room-sizeof(overflow)) {
+        memcpy(usbReport+usbUsed,overflow,sizeof(overflow)-1);
+        usbUsed+=sizeof(overflow)-1;
+        usbOverflow=true;
+    } else usbUsed+=unsigned(n);
+}
+bool flushUsb(LogIO &io) {
+    const unsigned end=__atomic_load_n(&usbPublished,__ATOMIC_ACQUIRE);
+    if(end==usbSaved || !io.live())return true;
+    if(end<usbSaved || end>sizeof(usbReport))return false;
+    memcpy(journal.out->text,usbReport+usbSaved,end-usbSaved);
+    if(!journal.commit(io,Log::Hud,end-usbSaved))return false;
+    usbSaved=end;
+    return true;
+}
+#endif
+
 const char *startLog(GaokunNvme::Queue<Bus> &q) {
     if (!q.r.logRequested) return nullptr;
     const char *state = "init";
@@ -256,6 +285,9 @@ extern "C" void gaokun_log_tick(char (*rows)[96], unsigned count) {
         length+=static_cast<unsigned>(strlen(journal.out->text+length));
         ok = journal.commit(io, Log::Hud, length);
     }
+#if GK3_USB_REPORT
+    if(ok)ok=flushUsb(io);
+#endif
     endLog(ok);
 }
 
@@ -312,12 +344,25 @@ extern "C" void gaokun_usb_log(const char *format,...) {
     vsnprintf(text,sizeof(text),format,args);
     va_end(args);
     IOLog("GK3USB %s\n",text);
+#if GK3_USB_REPORT
+    appendUsb(text);
+#else
     if(!beginLog())return;
     LogIO io{LogIO::ms()+150};
     auto *line=journal.out->text;
     snprintf(line,sizeof(journal.out->text),"GK3USB %s\n",text);
     endLog(journal.commit(io,Log::Hud,static_cast<unsigned>(strlen(line))));
+#endif
 }
+#if GK3_USB_REPORT
+extern "C" void gaokun_usb_checkpoint(void);
+extern "C" void gaokun_usb_checkpoint(void) {
+    __atomic_store_n(&usbPublished,usbUsed,__ATOMIC_RELEASE);
+    if(!beginLog())return;
+    LogIO io{LogIO::ms()+150};
+    endLog(flushUsb(io));
+}
+#endif
 #endif
 
 // A marker describes the requested transition. Only firmware can confirm

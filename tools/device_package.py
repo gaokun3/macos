@@ -267,6 +267,13 @@ def abi(folder):
             and b"GK3SMP: cpu=%u online" in contents,
             "ordered startup not linked",
         )
+    if release == VARIANTS["usb-report"]:
+        require(
+            "_gaokun_usb_checkpoint" in nm
+            and b"survey end released=%u" in contents
+            and b"WC budget sharedMiB=" not in contents,
+            "D36.3 must only add buffered USB reporting to D36.1",
+        )
     if release == VARIANTS["usb-budget"]:
         require(
             b"WC budget sharedMiB=" in contents and b"poolPeak=" in contents,

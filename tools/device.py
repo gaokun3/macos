@@ -31,6 +31,7 @@ def modules(tree, out, cc):
     usb = kind in USB_SURVEYS
     includes = [
         f"-DGK3_USB={int(usb)}",
+        f"-DGK3_USB_REPORT={int(kind == 'usb-report')}",
         "-DGK3_USB_HOST=0",
         f'-DGK3_RELEASE="{VARIANTS[kind]}"',
         f"-DGK3_NATIVE_TOUCH={int(digitizer)}",

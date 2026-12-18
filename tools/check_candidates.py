@@ -44,6 +44,7 @@ def check():
             (b"GK3USB ", name in USB_SURVEYS),
             (b"GK3SMP: cpu=%u online", name in ORDERED_SMP),
             (b"WC budget sharedMiB=", name == "usb-budget"),
+            (b"survey end released=%u", name == "usb-report"),
         ]:
             require(
                 (marker in contents) == present, "unexpected kernel feature " + name

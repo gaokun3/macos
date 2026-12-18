@@ -124,11 +124,19 @@ void run(void *,wait_result_t) {
         gaokun_perf_sample(rows+6);
         gaokun_gpu_sample(rows+12);
 #if GK3_USB
+#if GK3_USB_REPORT
+        // Finish the sample which first saw Finder before dispatching the
+        // survey worker. No USB write competes with this initial log page.
+        gaokun_usb_sample(rows[19],96);
+        gaokun_log_tick(rows,20);
+#endif
         // Wait for actual desktop presentation before touching USB registers.
         if(p[0] && p[2] && p[3] && native_owner_data_stage==5 &&
            __atomic_load_n(&gk_scaled_frames,__ATOMIC_ACQUIRE))gaokun_usb_start();
+#if !GK3_USB_REPORT
         gaokun_usb_sample(rows[19],96);
         gaokun_log_tick(rows,20);
+#endif
 #elif GK3_NATIVE_TOUCH
         const auto get=GaokunTouchStats::get;
         snprintf(rows[19],96,"DIGIT bus=%u bound=%u peak=%u palm=%u raw=%u bad=%u us=%u fw=%u",

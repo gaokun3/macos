@@ -277,6 +277,11 @@ def main():
         help="Restore the D34.3 package from boot 4378, without the USB survey",
     )
     restore.add_argument(
+        "--restore-d361",
+        action="store_true",
+        help="Restore the exact D36.1 kernel used on boots 4477 and 4571",
+    )
+    restore.add_argument(
         "--variant",
         choices=tuple(VARIANTS),
         help="Select one already-built local kernel profile for update",
@@ -292,6 +297,7 @@ def main():
             or args.restore_d341
             or args.restore_d342
             or args.restore_d343
+            or args.restore_d361
         )
         or args.mode == "update",
         "restoration requires update mode",
@@ -342,6 +348,10 @@ def main():
                 "candidate" if args.variant == "stable" else "candidate-" + args.variant
             )
             ref = (OUT / marker).read_text().strip()
+        if args.restore_d361:
+            ref = json.loads((R / "evidence/d36.1.json").read_text())[
+                "installed_readback"
+            ][ALT]
         if args.restore_d343:
             ref = json.loads((R / "evidence/d34.3.json").read_text())[
                 "installed_readback"
