@@ -4,21 +4,21 @@ Multi-agent shared status board for **Gaokun3 native macOS 27.3 (`26C5035r`)**.
 Keep this file **short (<150 lines), factual, and current**. Never write passwords, secrets, or raw logs here.
 
 ## 1. Live Snapshot
-- **Branch / code checkpoint** dev @ 3721e54 (driver, #7499 and local candidate evidence)
-- **Installed on p5** D39 6bf34178… sole kernel-d31.macho. gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-audit=1 gaokun-usb-pool=1. Approved preflight/update/verify 9/9. #7499 journal unchanged. Unmounted, no reboot.
+- **Branch / code checkpoint** dev @ dc4c6f0 (driver, boot #7607, evidence and build-only candidate).
+- **Installed on p5** D39 6bf34178… sole kernel-d31.macho. gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-audit=1 gaokun-usb-pool=1. Read-only verification after #7607 passed 9/9. Both FAT chains and journal checked, p5 unmounted. No writes or reboot this turn.
 - **Rollback** D37 #5331 via make restore-d37. D36.3 via make restore-d363.
-- **Last recorded boot** D39 #7499 on 119d0d2f, SHA-256 `1b8bf75ce85d463b4c930388b7aa4401fbb470f77b40d7dad5d7c0d4cceb354d`. 108 records to 66.519 s, no panic or losses. Finder and Dock first seen at 43.299 s.
-- **Pending** Manual cold boot of 6bf34178. Only the installation is verified. Check the next journal above #7499 for a stable candidate. No DMA or ownership test.
+- **Last recorded boot** D39 #7607 on 6bf34178, SHA-256 `b1a5f1bdc0b1c3ed9a4a61e0bb82af01ccd7d61cc46d9b8558e29a96b8288712`. 106 records to 64.925 s, no panic or losses. Seven cores. Finder and Dock at 42.404 s.
+- **Pending** D39 fe3821a1 is build/host verified only. No new deployment. Resolve platform DMA ownership before another trial. Do not repeat the descriptor filter.
 
 ## 2. Subsystem Status Matrix
 | Subsystem | State | Evidence / Notes |
 | --- | --- | --- |
 | SMP (7 cores) + PSCI | HW-verified | Six APs and restart notification sequence at #4804. |
 | NVMe + Verified Root + p9 Data | ✅ HW-verified | Stable since D31.1 |
-| A690 Desktop | #7499 verified | 533 user submissions, zero submit errors, 416 copies and no sampled GPU faults. |
+| A690 Desktop | #7607 verified | 513 user submits, 0 submit errors, 395 copies. Last hardware count 515 submitted / 513 completed, no sampled GPU faults. |
 | Display / Scanout | #6822 background flashes black, foreground stays visible | blank=0, badFmt=0, rejected=0, wallpaper family denies=2. Causality unknown. Owner prioritizes cover. |
 | Touch (HX83121A) | #5331 two contacts observed | 7523 HID reports, 107 multi-touch, 398/398 down/up. Gesture fluidity pending. GENI SPI/GPI later. |
-| Keyboard Cover | #7499 inactive tables verified, refs -246 | MP and both USB-C ports share CB6. CB123/122/121 enabled. CB16–120 read-only filter installed, untested. Host remains stopped. |
+| Keyboard Cover | #7607 isolated | Port 3 connected, controller halted in all 13 samples. -251 before candidate SCTLR. CB6 shared, CB126 active. No command or HID. |
 | Backlight / EC Battery / Buttons | EC + buttons hardware-verified #5331 | Lid detection only. BL off until cover passes, then test BL.stage=4, req/ok increasing, failed=0. |
 | Wi-Fi (`QCNFA765` / `ath11k`) | 📋 Planned (Stage 2) | Combine `UniXNU/Ath12kWifi` + `GaokunAth11k.c` + `UniXNU-sheng/WifiNet.cpp` |
 | Audio / BT / USB-C / Iris | 📋 Planned (Stage 3–4) | `GaokunAdsp/Audio` + `NativeIOA2Audio`; `GaokunBluetooth` + `QcaBluetooth`; `QcomDwc3`; `QcomIris` |
@@ -54,10 +54,12 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 
 - **#7499**: MPPEER c0=1 c1=1 other=0. All three inspected candidates (123, 122, 121) enabled, skip each. Do not assume all remaining candidates are enabled or free. No repeated three-at-a-time trials.
 
+- **#7607**: MPREF unref=98 highest=123 covers 16..125. MPPOOL excludes all 105 in 16..120 by reference or CBAR policy. No MPBAND, no candidate SCTLR checked. CBAR cannot prove a free bank or ownership. -237 stopped before DMA. Do not repeat or widen the scan blindly.
+
 ## 3b. External USB/xHCI References (online leads, not verified on this board)
-- **Same OS (`26C5035r`) non-coherent DWC3 + `AppleUSBXHCI` + HID**: [DevEslam1/UniXNU-pipa-macos27](https://github.com/DevEslam1/UniXNU-pipa-macos27) (`package/PipaUsbHost.cpp`, `scripts/patch-xhci-single-ir.py`, 2026-12-16; host/build-verified only, not HW-proven on macOS 27). Key macOS 27.3 items currently missing in our `GaokunCover`:
-  1. Caller transfer buffers need `"dma-noncoherent"=true` on nub+host + `getDMACommand()` (slot 336) `forceNonCoherent()` (`PipaUsbHost.cpp:822,836-842,935`); `[+0x5ac]/[+0x5b0]` WC only covers internal rings.
-  2. Disable LPM: `UsbHostControllerUSB2LPMPolicy=false`, `UsbHostControllerUSB3LPMPolicy=false` (`PipaUsbHost.cpp:823-824`).
+- **Same OS (`26C5035r`) non-coherent DWC3 + `AppleUSBXHCI` + HID**: [DevEslam1/UniXNU-pipa-macos27](https://github.com/DevEslam1/UniXNU-pipa-macos27) (`package/PipaUsbHost.cpp`, `scripts/patch-xhci-single-ir.py`, 2026-12-16; host/build-verified only, not HW-proven on macOS 27). macOS 27.3 comparison against our `GaokunCover`:
+  1. fe3821a1 checks slot 336 and configures kNonCoherent for fresh unbound DMA commands only. Caller-buffer policy is independent of ring allocation and address ownership. Host-verified only.
+  2. fe3821a1 sets both USB LPM policy properties to false on the MP host. Effect untested.
   3. **Possible later lock-screen USB HID issue (`HIDRM`)**: without SEP, our `#6646`/`#6738` logs show `ACMTRM: HIDRM state changed (1) while LOCKED(1)`; `PipaUsbHost.cpp:1120-1148` watches `IOHIDEventService` and sets `HIDRMDeviceState="Allowed"`.
   4. **11-site `IR[1]/IR[2] -> IR[0]` patch** (`scripts/patch-xhci-single-ir.py`): rewrites hardcoded Transfer TRB target `0x400000`/`0x800000` in `26C5035r AppleUSBXHCI` to `IR[0]`, routing completions directly to wired SPI 165 (addresses OnePlus `#378` `filterOccurred()` context issue).
   5. **SMMU CB check & high-CB Normal-NC fallback** (`PipaUsbHost.cpp:300-410`): checks `s2crType==0 && SCTLR.M==0 && CBA2R.VA64==1 && CBAR.TYPE==1`; fallback binds SID to a free high CB with 4 KiB L1 identity map (2..64 GiB) + `MAIR0=0x44`.
@@ -73,13 +75,14 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 *(Claim a task + file scope before editing; clear it when done.)*
 
 ## 5. Next Priority Queue
-1. **Stage 1B**: Inspect MPPOOL, MPBAND, MPRESULT, MPLOOK and MPBANK on the next new boot. -237 remains expected. No MPTEST or controller activation. No further p5 writes without approval.
-2. **Stage 1B**: Confirm platform mapping authority and an exclusive domain lease before activation. Do not modify CB6/CB126, use enabled banks, relax timeouts, or walk firmware tables. Backlight after input passes.
+1. **Stage 1B**: Establish a supported MP device address for the owned 16 KiB page. No more candidate-only boots. No SMMU writes or p5 changes without separate approval.
+2. **Stage 1B**: Once ownership is proven, verify one bounded No-Op and reset before AppleUSBXHCI and HID. Preserve CB6/CB126, guard timeouts, no firmware table walk. Backlight after input passes.
 3. **Stage 2**: Port QCNFA765 Wi-Fi (`ath11k` + `UniXNU/Ath12kWifi` + `WifiNet`).
 4. **Stage 3**: Measure GX, implement DCVS/thermal retire, address lock contention and imported BO maintenance with surface ownership and multi-client isolation. Then GaokunRotate / DPU 8.0 VBlank flips.
 5. **Stage 4**: Audio (`NativeIOA2Audio`), Bluetooth (`QcaBluetooth`), USB-C (`c0`/`c1`), sleep/lid, `QcomIris`.
 
 ## 6. Recent Handoff Log (Keep Last 8 Entries)
+- **2026-12-19 (Codex)**: dc4c6f0 recorded #7607, p5 read-only 9/9. Local fe3821a1 slot 336 and host guards passed four gates, 15 journal replays and both #5331 slots. No reboot.
 - **2026-12-19 (Codex)**: 3721e54 archived #7499. Deployed authorized 6bf34178 pool inspection after four gates, 10 replays and #5331 checks. Independent readback 9/9. No reboot.
 - **2026-12-18 (Codex)**: Archived #7393 and deployed approved 119d0d2f isolation check. Four gates, 9 replays, p5 9/9 and #5331 recovery verified. Driver snapshot 39ecb5f on dev. No reboot.
 - **2026-12-18 (Codex)**: fbf126b verified p12 MP DMA and deployed approved 21f69417 isolation audit. Four gates, 8 replays, #5331 rollback and 9/9 files verified. No reboot.
@@ -87,4 +90,3 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 - **2026-12-18 (Codex)**: 7e55ab2 audited §3b, archived #7194 and built S2 guard. f980f89 recorded approved 83fbf0ef mode 1 deployment to 6.188, verified 9/9 and recovery. No reboot.
 - **2026-12-18 (Antigravity)**: Merged `PipaUsbHost.cpp` (`26C5035r` `dma-noncoherent`/`getDMACommand`/LPM/`HIDRM`/`patch-xhci-single-ir.py`), `gaokun3-dev/linux` `arm-smmu-qcom.c`, and post-`bf9b5055` decision split into §3b. Read-only; no code/p5 changes.
 - **2026-12-18 (Review)**: Added §3b online USB/xHCI references (QcomDwc3 coherence, tb710fu 3-interrupter single-SPI, OnePlus #378, TRB target-0, diagnostics). Read-only; no code/p5 changes.
-- **2026-12-18 (Codex)**: e95e7e8 archived #7094, deployed approved bf9b5055 guarded CB6 test after all four gates. p5 9/9 and local rollback checked. No reboot.
