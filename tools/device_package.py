@@ -27,7 +27,7 @@ SURVEY_RELEASES = {VARIANTS[k] for k in USB_SURVEYS}
 ORDERED_RELEASES = {VARIANTS[k] for k in ORDERED_SMP}
 
 
-SWITCHES = (
+KERNEL_SWITCHES = (
     "gaokun-wc-budget",
     "legacy-hw-color",
     "gaokun-digitizer",
@@ -36,6 +36,9 @@ SWITCHES = (
     "gaokun-buttons",
     "gaokun-cover",
 )
+# This option is read from kern.bootargs by the signed WindowServer plugin.
+# It is not a kernel feature and must not be looked up in the XNU image.
+SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer")
 
 
 def options(raw):
@@ -278,7 +281,7 @@ def abi(folder):
             "__ZTV15GaokunCoverHost",
         ):
             require(symbol in nm, "unlinked hardware module " + symbol)
-        for key in SWITCHES:
+        for key in KERNEL_SWITCHES:
             require(key.encode() + b"\0" in contents, "missing board switch " + key)
         require(
             b"survey end released=%u" in contents and b"FENCE waits=" in contents,

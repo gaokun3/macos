@@ -1,8 +1,12 @@
 # Gaokun3 阶段 1 · D37 统一内核
 
-**当前 p5 仍是 [D36.3](../../evidence/d36.3.json)。[D37](../../evidence/d37.json) 仅完成本地编译、静态 ABI 与打包校验。** 未启动 D37，未验证物理外设。macOS 27.3 26C5035r，七核，16 KiB CPU 页，4 KiB GPU 映射，2560×1600 横屏，2 倍缩放。
+**[D37](../../evidence/d37.json) 原生 I²C 触控、EC 和按键已在 #5331 实测。** 菜单保留 `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1`，新增 `ca-triple-buffer=1`，9 个文件回读通过。SPI 后续走 GENI SPI + GPI DMA，保留现有 HID 层。
 
 ## 回读与对照
+
+**本轮只测 Core Animation 三缓冲。** 连续滚动同一个列表和拖动同一个窗口各约 10 秒，观察停手延迟、闪烁和撕裂。插件在 WindowServer 加载时按名称查找 `CA_FORCE_TRIPLE_BUFFERED_LATENCY`，设置是否生效需复核。保留单缓冲 GOP 和 CPU 旋转。需回到 Ubuntu p12 读取启动号大于 5331 的记录，不必重跑上一轮。
+
+#5331 记录 7523 份 HID 报告，按下、抬起各 398 次，107 份多触点，峰值两指。用户未能判断缩放手感。EC 读取 158 次，零错误，电源 0→1→0，盖子三次关闭和打开。显示 6145 次拷屏中 6052 次进入等待，峰值 331.317 ms。每帧平均缓存刷新与旋转合计 13.50 ms。含输入的采样段每秒完成 9.22 次拷屏，不能当作面板帧率。另有 72 次 BO 分配失败，首次在 260.237 秒的采样中看到。短测无错误不足以排除长时分配压力。401 个采样中有 24 个温度无效，保持短测。
 
 [实机 #4679](../../evidence/d36.3.json) 在 43.138 秒首次观测到 Finder。窗口服务连续观测 89.973 秒。A690 离屏自检通过，桌面 1142 次用户态提交加 2 次自检全部完成，854 次拷屏，零拒绝，末尾记录了主动重启通知、通知完成和固件复位调用。#4477 和 #4571 同样完成有序 SMP 上线并进入桌面。三份样本不能排除更早发生且不留日志的故障。
 
@@ -16,7 +20,7 @@
 export HOST=192.168.26.128
 make preflight
 make verify
-make update BOOT_ARGS='gaokun-digitizer=1'
+make update BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 ca-triple-buffer=1'
 make verify
 ```
 
@@ -26,7 +30,7 @@ make verify
 | --- | --- |
 | 空 | 核对 `all_secondaries_observed`、`desktop_gpu.verified`、`usb.complete`、无 panic。共享 VA 总量减 512 MiB 后限制在 0 到 768 MiB，检查 `shared_va` 中的预留量、分散分配数和 UPL 失败数。512 MiB 是实验余量目标。 |
 | `gaokun-digitizer=1` | 用单指点图标，滑动列表，双指缩放并抬手。应有 `DIGIT bus=1 bound=1 peak>=2`、`TP.match=1`、`TPERR.hid=0`，核对操作结果与抬手。面板 UUID 绑定失败时保留原指针路径。I²C 仍为五触点，未启用软件 SPI。 |
-| `gaokun-ec=1 gaokun-buttons=1` | 查看电量、拔插充电器、开合盖、分别轻按音量键。期望 `EC.stage=4`、`read` 增长、`err=0`、`ac` 和 `lid` 随操作变化、`BTN.stage=2`、`HID.btn` 增长。合盖只报告状态，不注入电源键，不启用睡眠。若有异常，将两个开关拆开定位。 |
+| `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1` | 查看电量、拔插充电器、开合盖、分别轻按音量键。期望 `EC.stage=4`、`read` 增长、`err=0`、`ac` 和 `lid` 随操作变化、`BTN.stage=2`、`HID.btn` 增长。合盖只报告状态，不注入电源键，不启用睡眠。若有异常，将两个开关拆开定位。 |
 | `gaokun-bl=1` | 先在中等亮度附近小幅调节，确认两侧一致、无闪屏，`BL.stage=4`、`req` 和 `ok` 增长、`failed=0`。若只有 stage=3，未获得 AppleARMBacklight 类匹配。若 req=0，查 macOS CoreBrightness 路由和权限。 |
 | `gaokun-cover=1` | 单独测试。接好磁吸盖，进桌面后试打字、移动、点按、双指滚动。检查 `cover_steps`、`COVER.stage=5`、`irq` 增长、`HID.reg=1`，`ifs` 的 0x4 位表示接口 2 读线程，0x1 位表示辅助接口。需要 `kb` 和 `pad` 都有增长、`err=0` 和真实交互。没有记录按键内容或触点坐标。 |
 

@@ -4,7 +4,7 @@
 
 华为 MateBook E Go，SC8280XP，Adreno 690，26C5035r。[D34 实机启动 #3378](evidence/d34.json) 已确认 WindowServer 使用物理 A690 渲染，1,690 次用户态提交，连同两次内核自检共 1,692 次提交和完成。GOP 实际呈现 1,014 帧。首次早期重启没有留下日志头。
 
-**实机仍为 [D36.3](evidence/d36.3.json)，本地主干为 [D37](evidence/d37.json)。** #4679 的六个副核按序上线，A690 完成 1144/1144 次提交，GOP 拷屏 854 次，采集齐三路 USB，末尾记录正常重启流程。D37 只通过本地编译和打包验证，尚未上机。
+**p5 为 [D37](evidence/d37.json)，已在 #5331 的触控、EC 和按键配置上追加 `ca-triple-buffer=1`，待实测。** #5331 记录双指接触、六次开合变化、充电状态切换和 13 份按键报告。A690 完成 11955/11955 次提交，另有 72 次缓冲对象分配失败。
 
 D37 使用同一个内核和单项菜单，按需启用原生触摸、背光、电池与合盖、实体键、磁吸盖。详见[阶段 1 开关、短测判据与回退](board/gaokun3/STAGE1.md)。默认保留 D36.3 的七核、Turnip、横屏、I²C 指针和持久日志，新增动态共享 VA 预算，外设开关默认关闭。
 
@@ -12,7 +12,7 @@ D37 使用同一个内核和单项菜单，按需启用原生触摸、背光、�
 
 ## 实机短测
 
-仅在明确要求更新时从 Ubuntu p12 部署。用 `make update HOST=平板地址 BOOT_ARGS='gaokun-digitizer=1'` 选择本次完整开关集合。返回 Ubuntu 后用 `make logs HOST=平板地址` 读取新记录。主动 USB 接管有重启风险，应单独测试。所有命令均不自动重启。
+仅在明确要求更新时从 Ubuntu p12 部署。用 `make update HOST=平板地址 BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 ca-triple-buffer=1'` 选择本次完整开关集合。返回 Ubuntu 后用 `make logs HOST=平板地址` 读取新记录。主动 USB 接管有重启风险，应单独测试。所有命令均不自动重启。
 
 [实机记录和日志判读](board/gaokun3/PORTING.md) 区分 `a690_verified` 离屏自检和 `desktop_gpu.verified` 桌面提交。桌面流畅度还要结合触摸期间的出帧间隔和实机操作体验。
 

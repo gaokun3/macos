@@ -3,6 +3,7 @@
 import json
 import tomllib
 
+import desktop_addon
 from d30 import MENU, R, digest, require
 from device import OUT
 from device_package import D31, SWITCHES, menu, package
@@ -26,6 +27,20 @@ def check():
         boot = entries[0]["args"].split()
         metadata = json.loads((OUT / ref / "device.json").read_text())
         if name == "stable":
+            # package() checked that these signed bytes match the embedded
+            # addon. Only advertise the option for a bridge that consumes it.
+            plugin = (
+                desktop_addon.PLUGIN
+                / desktop_addon.NAME
+                / "Contents/MacOS/NativeAdrenoMetal"
+            ).read_bytes()
+            for tag in (
+                b"ca-triple-buffer=1",
+                b"CA_FORCE_TRIPLE_BUFFERED_LATENCY",
+                b"CASetDebugOption",
+                b"CAGetDebugOptionEnvVariableName",
+            ):
+                require(tag + b"\0" in plugin, "missing plugin token " + tag.decode())
             args = tomllib.loads(menu("D34.3", single=True).decode())["entry"][0][
                 "args"
             ].split()

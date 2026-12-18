@@ -1,7 +1,7 @@
 {
   "release": "D37",
-  "qualification": "Local build, prelink, ABI and package checks only. Not deployed or hardware tested.",
-  "boot_tested": false,
+  "qualification": "D37 I2C digitizer, EC and buttons boot #5331 verified. Same kernel, new menu enabling ca-triple-buffer=1, runtime effect not yet tested.",
+  "boot_tested": true,
   "automatic_reboot": false,
   "kernel": {
     "build": "26C5035r",
@@ -36,7 +36,7 @@
     "gaokun-wc-budget",
     "legacy-hw-color"
   ],
-  "menu_combinations": 128,
+  "menu_combinations": 256,
   "checks": {
     "xhci_slots": 427,
     "xhci_imports": 180,
@@ -46,5 +46,361 @@
     "menu_only_diffs_checked": true,
     "reference": "D36.3 #4679"
   },
-  "usb_c_host_enabled": false
+  "usb_c_host_enabled": false,
+  "installed_readback": {
+    "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
+    "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
+    "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
+    "EFI/UniXNU/Payloads/kernel-d32.macho": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "9cff3564ae98fae9051be8c5869af48c266356e01c46f28f8931ff7b294112fe",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "6279bae3c783201c98aef4184c557b30e94bbbca1a03f0cb1ed2a41ac5209e14"
+  },
+  "verified_files": 9,
+  "journal_after": 5331,
+  "journal_sha256_before": "fb4e18dbdd0276fd440b3d47ffd6149974292a83f6fd8b12c26739c64cd00de7",
+  "selected_options": [
+    "gaokun-digitizer=1",
+    "gaokun-ec=1",
+    "gaokun-buttons=1",
+    "ca-triple-buffer=1"
+  ],
+  "free_bytes_after": 186060800,
+  "physical": [
+    {
+      "boot": 4804,
+      "last_ms": 632041,
+      "panics": 0,
+      "resets": 0,
+      "records": 371,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "all_secondaries_observed": true,
+      "smp_online": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "power_transitions": [
+        {
+          "ms": 632029,
+          "phase": "notify-restart"
+        },
+        {
+          "ms": 632040,
+          "phase": "notify-complete"
+        },
+        {
+          "ms": 632041,
+          "phase": "system-reset"
+        }
+      ],
+      "shutdown_timeout_ms": null,
+      "first_finder_ms": 41959,
+      "first_dock_ms": 41959,
+      "a690_verified": true,
+      "gpu_asids": [
+        1,
+        2
+      ],
+      "last_completed_cpu_copies": 4699,
+      "last_swap_rejected": 0,
+      "shared_va": {
+        "range_mib": 1361,
+        "non_pool_target_mib": 512,
+        "pool_requested_mib": 768,
+        "pool_mib": 768,
+        "pool_status": 0,
+        "pool_peak_mib": 619,
+        "scattered_allocations": 0,
+        "upl_no_space": 0
+      },
+      "presentation": {
+        "active_intervals": 143,
+        "active_ms": 286978,
+        "active_copies": 3350,
+        "active_copies_per_second": 11.67,
+        "mean_flush_us": 5009.5,
+        "mean_rotate_us": 8208.7,
+        "half_frames": 4699,
+        "gate_ready": true,
+        "gate_checked": 4699,
+        "gate_waited": 4622,
+        "gate_peak_us": 136064,
+        "display_fence_waits": 4622,
+        "display_fence_sum_us_u32": 85228949,
+        "display_waits_at_least_8ms": 3736,
+        "gate_slow": 0,
+        "panel_armed": null,
+        "panel_irqs": null,
+        "panel_arm_races": null,
+        "panel_wakes": null,
+        "panel_timer_fallbacks": null,
+        "irq332_flush": 6952,
+        "wait_requests": 30914,
+        "polls": 96098,
+        "polls_incomplete_or_error": 82903,
+        "polls_per_request": 3.11,
+        "wakeups": 4732,
+        "deadline_wakes": 60450,
+        "race_avoided": 2
+      },
+      "touch_digitizer": {
+        "transport": "I2C",
+        "display_bound": true,
+        "peak_fingers": 1,
+        "multiple_contacts_observed": false,
+        "valid_scans": 0,
+        "rejected_scans": 0,
+        "last_scan_us": 0,
+        "firmware_resets": 0
+      },
+      "peripherals": {
+        "BL": {
+          "stage": 0,
+          "req": 0,
+          "level": 0,
+          "ok": 0,
+          "failed": 0
+        },
+        "EC": {
+          "stage": 0,
+          "read": 0,
+          "err": 0,
+          "pct": 0,
+          "ac": 0,
+          "lid": 1,
+          "edges": 0
+        },
+        "BTN": {
+          "stage": 0,
+          "pon": -1,
+          "up": -1,
+          "events": 0
+        },
+        "COVER": {
+          "stage": 0,
+          "rc": 0,
+          "irq": 0
+        },
+        "HID": {
+          "reg": 0,
+          "ifs": 0,
+          "kb": 0,
+          "pad": 0,
+          "err": 0,
+          "blocked": 0,
+          "btn": 0
+        }
+      },
+      "sha256": "dd47508d00eb0263d4fca28acee490457c28fa8ec719905572ebcbb3907be14b",
+      "selected_options": [
+        "gaokun-digitizer=1"
+      ],
+      "menu_sha256": "9f9c6e3fb908b0806164b9c04d249b3acf159d67404dbe397b1b415b47775bb1",
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "last": {
+        "GPU.submitted": 6952,
+        "GPU.completed": 6952,
+        "GPU.submit": [
+          6950,
+          0
+        ],
+        "TP.down": 237,
+        "TP.up": 237,
+        "TP.hid": 6892,
+        "TPERR.hid": 0,
+        "TPERR.bus": 0,
+        "TPERR.id": 0,
+        "TPERR.len": 0,
+        "DIGIT.peak": 1
+      },
+      "owner_report": "Native touch gestures usable. I2C responsiveness still below expectations. No two simultaneous contacts recorded."
+    },
+    {
+      "boot": 5331,
+      "last_ms": 828734,
+      "panics": 0,
+      "resets": 0,
+      "records": 468,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "all_secondaries_observed": true,
+      "smp_online": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "power_transitions": [],
+      "shutdown_timeout_ms": null,
+      "first_finder_ms": 39837,
+      "first_dock_ms": 37836,
+      "same_desktop_pids_observed_ms": 788897,
+      "a690_verified": true,
+      "gpu_asids": [
+        2,
+        3
+      ],
+      "last_completed_cpu_copies": 6145,
+      "last_swap_rejected": 0,
+      "shared_va": {
+        "range_mib": 1115,
+        "non_pool_target_mib": 512,
+        "pool_requested_mib": 603,
+        "pool_mib": 603,
+        "pool_status": 0,
+        "pool_peak_mib": 586,
+        "scattered_allocations": 20,
+        "upl_no_space": 0
+      },
+      "presentation": {
+        "active_intervals": 195,
+        "active_ms": 390409,
+        "active_copies": 3600,
+        "active_copies_per_second": 9.22,
+        "mean_flush_us": 5026.0,
+        "mean_rotate_us": 8476.3,
+        "half_frames": 6145,
+        "gate_ready": true,
+        "gate_checked": 6145,
+        "gate_waited": 6052,
+        "gate_peak_us": 331317,
+        "display_fence_waits": 6052,
+        "display_fence_sum_us_u32": 138656852,
+        "display_waits_at_least_8ms": 4949,
+        "gate_slow": 4,
+        "panel_armed": null,
+        "panel_irqs": null,
+        "panel_arm_races": null,
+        "panel_wakes": null,
+        "panel_timer_fallbacks": null,
+        "irq332_flush": 11955,
+        "wait_requests": 65685,
+        "polls": 174619,
+        "polls_incomplete_or_error": 151683,
+        "polls_per_request": 2.66,
+        "wakeups": 8879,
+        "deadline_wakes": 100052,
+        "race_avoided": 3
+      },
+      "touch_digitizer": {
+        "transport": "I2C",
+        "display_bound": true,
+        "peak_fingers": 2,
+        "multiple_contacts_observed": true,
+        "valid_scans": 0,
+        "rejected_scans": 0,
+        "last_scan_us": 0,
+        "firmware_resets": 0
+      },
+      "peripherals": {
+        "BL": {
+          "stage": 0,
+          "req": 0,
+          "level": 0,
+          "ok": 0,
+          "failed": 0
+        },
+        "EC": {
+          "stage": 4,
+          "read": 158,
+          "err": 0,
+          "pct": 64,
+          "ac": 0,
+          "lid": 1,
+          "edges": 6
+        },
+        "BTN": {
+          "stage": 2,
+          "pon": 389,
+          "up": 423,
+          "events": 13
+        },
+        "COVER": {
+          "stage": 0,
+          "rc": 0,
+          "irq": 0
+        },
+        "HID": {
+          "reg": 0,
+          "ifs": 0,
+          "kb": 0,
+          "pad": 0,
+          "err": 0,
+          "blocked": 0,
+          "btn": 13
+        }
+      },
+      "sha256": "fb4e18dbdd0276fd440b3d47ffd6149974292a83f6fd8b12c26739c64cd00de7",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1"
+      ],
+      "menu_sha256": "400434f84e4eb38ceda4b4b4e577d18bd4605b10248e03789d18e85f66fec736",
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "last": {
+        "GPU.submitted": 11955,
+        "GPU.completed": 11955,
+        "GPU.submit": [
+          11953,
+          0
+        ],
+        "GPU.alloc": [
+          750,
+          72
+        ],
+        "GPU.map": [
+          816,
+          0
+        ],
+        "GPU.import": [
+          138,
+          0
+        ],
+        "TP.down": 398,
+        "TP.up": 398,
+        "TP.hid": 7523,
+        "TPERR.hid": 0,
+        "TPERR.bus": 0,
+        "TPERR.id": 0,
+        "TPERR.len": 0,
+        "CONTACT.two": 107,
+        "DIGIT.peak": 2
+      },
+      "owner_report": "Battery display and charging changes visible. Volume bar and long-press power prompt appeared. Gestures difficult to assess due to lag.",
+      "ec_ac_states": [
+        0,
+        1,
+        0
+      ],
+      "ec_lid_states": [
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1
+      ],
+      "invalid_temp_samples": 24,
+      "samples": 401,
+      "first_bo_alloc_failure_observed_ms": 260237,
+      "usb_pre_activation_complete": true
+    }
+  ],
+  "current_options_boot_tested": false,
+  "plugin_switches": [
+    "ca-triple-buffer"
+  ]
 }
