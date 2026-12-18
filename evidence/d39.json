@@ -1,6 +1,6 @@
 {
   "release": "D39",
-  "qualification": "Guarded mode 1 with linked stage 2 inspection installed and independently verified after #7194. No new boot observed at deployment. No physical evidence yet for S2 state, No-Op or keyboard input on 83fbf0ef.",
+  "qualification": "D39 #7290 verified a clean desktop boot and a guarded stop on enabled stage 2 CB126. No USB command submitted. Device addressing still unresolved.",
   "kernel": {
     "build": "26C5035r",
     "sha256": "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676",
@@ -19,7 +19,7 @@
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": false,
+  "boot_tested": true,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -1783,6 +1783,125 @@
         0
       ],
       "note": "SID 0x800 matched slot 8 to CB6, M=0, FSR=0x400, CBAR.TYPE=3. Stage 2 link not sampled. Guard -232 before No-Op, USB IRQ or AppleUSBXHCI start. HIDRM policy logged disabled. No evidence of DMA trial failure or HID rejection on this boot."
+    },
+    {
+      "boot": 7290,
+      "sha256": "1b5d4465c2956542e70423d8edf3695892354c85d91f6cea03ac2746c0f8be3b",
+      "records": 103,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 73554,
+      "panics": 0,
+      "resets": 0,
+      "first_windowserver_ms": 26637,
+      "first_login_ms": 26637,
+      "first_finder_ms": 41679,
+      "first_dock_ms": 41679,
+      "pm4_observed": true,
+      "a690_verified": true,
+      "last_completed_cpu_copies": 514,
+      "cover_input": {
+        "host_started_ms": null,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "power_transitions": [],
+      "mp_qualification": {
+        "MPFW.used": 14,
+        "MPFW.high": 0,
+        "MPFW.aw": 64,
+        "MPFW.ac64": 1,
+        "MPFW.gsts": 2122317825,
+        "MPAUDIT.active": 1,
+        "MPAUDIT.lowBase": 0,
+        "MPAUDIT.aw": 64,
+        "MPAUDIT.gsts": 2122317825,
+        "MPAUDIT.sid": 2048,
+        "MPID.cr0": 2163718,
+        "MPID.id0": 2080472788,
+        "MPID.id1": 1610612863,
+        "MPID.id2": 20753,
+        "MPID.gfsr": 0,
+        "MPPATH.sid": 2048,
+        "MPPATH.groups": 212,
+        "MPPATH.hits": 1,
+        "MPPATH.slot": 8,
+        "MPPATH.type": 0,
+        "MPPATH.cb": 6,
+        "MPPATH.ext": 0,
+        "MPCB.cb": 6,
+        "MPCB.valid": 1,
+        "MPCB.enabled": 0,
+        "MPCB.stall": 1,
+        "MPCB.fsr": 1024,
+        "MPCB.fault": 0,
+        "MPCBA.cb": 6,
+        "MPCBA.valid": 1,
+        "MPCBA.type": 3,
+        "MPCBA.stallMode": 1,
+        "MPCBA.stalled": 0,
+        "MPCBA.eligible": 0,
+        "MPS2LINK.index": 126,
+        "MPS2LINK.valid": 1,
+        "MPS2LINK.vmid16": 0,
+        "MPS2ATTR.valid": 1,
+        "MPS2ATTR.type": 0,
+        "MPS2ATTR.sameTag": 1,
+        "MPS2ATTR.va64": 1,
+        "MPS2ATTR.s2va64": 1,
+        "MPS2.valid": 1,
+        "MPS2.enabled": 1,
+        "MPS2.stallMode": 1,
+        "MPS2.stalled": 0,
+        "MPS2.fsr": 1024,
+        "MPS2.fault": 0,
+        "MPGATE.host": 1,
+        "MPGATE.rc": -237,
+        "route": "nested",
+        "gate_passed": false,
+        "s2_translation_enabled": true,
+        "s2_fault_seen": false,
+        "atos_supported": false,
+        "stopped_before_dma": true
+      },
+      "kernel_sha256": "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676",
+      "menu_sha256": "3f9d71a854c99e746085d9c559c84470f58f5b111e4d5eb46a61ffb25a19e8ac",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1",
+        "gaokun-usb-wc=1",
+        "gaokun-usb-gfsr=1",
+        "gaokun-usb-check=1",
+        "gaokun-usb-cb=1",
+        "gaokun-usb-s2=1"
+      ],
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "cover": {
+        "stage": -5,
+        "rc": -237,
+        "irq": 0
+      },
+      "gate_ms": 30205,
+      "last_gpu_submit": [
+        728,
+        0
+      ],
+      "atos_supported": false,
+      "note": "CB6 points to CB126. Stage 2 translation enabled with matching VMID and both contexts VA64, clean FSRs and no stalled transaction observed. Active S2 is not evidence of a bad mapping. -237 before DMA, no No-Op, Apple host start or HID. No evidence that XNU physical pages are valid device addresses.",
+      "post_boot_readback": {
+        "verified_files": 9,
+        "journal_identical": true,
+        "p5_unmounted": true,
+        "automatic_reboot": false
+      }
     }
   ],
   "local_timeout_comparison": {
@@ -1808,7 +1927,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": false,
+  "current_options_boot_tested": true,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -2157,7 +2276,8 @@
           "gaokun-usb-s2=1"
         ],
         "menu_sha256": "3f9d71a854c99e746085d9c559c84470f58f5b111e4d5eb46a61ffb25a19e8ac",
-        "boot_tested": false
+        "boot_tested": true,
+        "observed_boot": 7290
       },
       "2": {
         "options": [
@@ -2179,7 +2299,7 @@
     "rollback_boot": 5331,
     "rollback_verified_both_slots": true,
     "deployed": true,
-    "boot_tested": false,
+    "boot_tested": true,
     "checks": {
       "missing": 0,
       "prelink_stubs": 0,
@@ -2220,10 +2340,11 @@
         "scope": "Local static comparison only. No instruction rewrites, policy changes or HID acceptance. No effect on #7194, which never started AppleUSBXHCI."
       }
     },
-    "qualification": "Guarded mode 1 with linked stage 2 inspection installed and independently verified after #7194. No new boot observed at deployment. No physical evidence yet for S2 state, No-Op or keyboard input on 83fbf0ef.",
+    "qualification": "D39 #7290 verified a clean desktop boot and a guarded stop on enabled stage 2 CB126. No USB command submitted. Device addressing still unresolved.",
     "active_mode": 1,
     "verified_files": 9,
     "journal_unchanged": true,
-    "journal_after": 7194
+    "journal_after": 7194,
+    "observed_boot": 7290
   }
 }

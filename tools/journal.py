@@ -705,6 +705,22 @@ def mp_qualification(events):
         and fields.get("MPSTOP.pinned") == 0
         and fields.get("MPSTOP.gfsr") == 0
     )
+    # -237 is shared by an enabled second-stage MMU and context faults.
+    # Report these independently. An enabled MMU does not tell us where
+    # it maps the host page, and a clean pre-DMA FSR is not a DMA test.
+    if fields.get("MPGATE.rc") == -237 and fields.get("route") == "nested":
+        if fields.get("MPS2.valid") == 1:
+            if fields.get("MPS2.enabled") in (0, 1):
+                fields["s2_translation_enabled"] = bool(fields["MPS2.enabled"])
+            fsr = fields.get("MPS2.fsr")
+            if fsr is not None and 0 <= fsr < 0xFFFFFFFF:
+                fields["s2_fault_seen"] = bool(fsr & 0xC00001FE)
+        id0 = fields.get("MPID.id0")
+        if id0 is not None and 0 < id0 < 0xFFFFFFFF and id0 & (1 << 30):
+            # IHI 0062D.c 4.1.1: ATOSNS is a negative capability.
+            fields["atos_supported"] = not bool(id0 & (1 << 26))
+        if not any(k.startswith(("MPTEST.", "MPPROBE.", "MPSTOP.")) for k in fields):
+            fields["stopped_before_dma"] = True
     return fields
 
 
@@ -1316,7 +1332,18 @@ def main():
     if "cover_input" in summary:
         print("Cover input observations", summary["cover_input"])
     if "mp_qualification" in summary:
-        print("MP route and first command", summary["mp_qualification"])
+        mp = summary["mp_qualification"]
+        print("MP route and first command", mp)
+        if mp.get("stopped_before_dma"):
+            print(
+                "MP guard stopped before DMA, no command attempted.",
+                "S2 enabled",
+                mp.get("s2_translation_enabled"),
+                "S2 fault",
+                mp.get("s2_fault_seen"),
+                "ATOS supported",
+                mp.get("atos_supported"),
+            )
     if summary.get("cover_runtime"):
         print(
             "MP isolated at ms",

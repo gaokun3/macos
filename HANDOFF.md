@@ -2,9 +2,9 @@
 
 2026-12-18 · 华为 MateBook E Go（SC8280XP / Adreno 690）· 系统版本固定为 `26C5035r`。
 
-**最近实机记录是 [D39 #7194](evidence/d39.json)。** `bf9b5055` 跑到桌面，未记录 panic。MP 命中槽 8、CB6，CBAR.TYPE=3，检查返回 -232。未执行 No-Op，不能把这一轮算作命令失败，尚无磁吸键盘或触控板输入。
+**最近实机记录是 [D39 #7290](evidence/d39.json)。** p5 仍为 `83fbf0ef`。Finder 与 Dock 41.679 秒首次出现，零 panic。MP 流 0x800 经槽 8、CB6 指向已启用的 CB126，检查返回 -237，空命令和 AppleUSBXHCI 均未启动。
 
-**下一步看[阶段 1 短测判据](board/gaokun3/STAGE1.md)。** 先核对 `.build/native/installed` 与 `installed-options.json`，只判读大于 #7194 的新日志。新增选项 `gaokun-usb-s2=1` 用于核对嵌套上下文，不能凭 CB6.M=0 或 GFSR=0 放行。保留 #5331 回退，在 p12 联网时可用 `make restore-d37 HOST=192.168.6.188`。只在明确授权后改 p5，禁止自动重启。
+**下一步看[阶段 1 实机判读](board/gaokun3/STAGE1.md)。** 先确认设备地址如何映射到 XNU 所有的专用页。不得把 CB126 当作空闲上下文。不要重复启动当前版本。保留 #5331 回退，仅在明确授权后使用 `make restore-d37 HOST=192.168.6.188`。禁止自动重启。
 
 **对照基准是 [D34 启动 #3378](evidence/d34.json)。** WindowServer 向 A690 提交 1,690 次任务，连同两次内核自检，1,692 次全部完成。桌面进程号连续约 152 秒没变，GOP 拷屏 1,014 次，零拒绝、零 panic。另一次早期重启没留下日志头，原因未明。
 

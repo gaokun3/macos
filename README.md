@@ -4,7 +4,7 @@
 
 华为 MateBook E Go，SC8280XP，Adreno 690，26C5035r。[D34 实机启动 #3378](evidence/d34.json) 已确认 WindowServer 使用物理 A690 渲染，1,690 次用户态提交，连同两次内核自检共 1,692 次提交和完成。GOP 实际呈现 1,014 帧。首次早期重启没有留下日志头。
 
-**[D39 #7194](evidence/d39.json) 已进入桌面。** 44.253 秒首次采到 Finder 和 Dock。磁吸盖的 SID 0x800 命中槽 8、CB6，CBAR.TYPE=3。驱动以 -232 停在 USB 空命令之前，键盘与触控板尚未验收。读最新部署状态请看[阶段 1 记录](board/gaokun3/STAGE1.md)和 `evidence/d39.json` 的 `installed_readback`。
+**[D39 #7290](evidence/d39.json) 在 41.679 秒进入 Finder 和 Dock。** 七核和物理 A690 桌面渲染已验证。磁吸盖在 DMA 前停止，CB6 指向已启用地址转换的 CB126，`-237`，尚未枚举。请看[实机判读](board/gaokun3/STAGE1.md)，无需重复启动同一版本。
 
 D39 使用同一个内核和单项菜单，按需启用原生触摸、背光、电池与合盖、实体键、磁吸盖。详见[阶段 1 开关、短测判据与回退](board/gaokun3/STAGE1.md)。默认保留 D36.3 的七核、Turnip、横屏、I²C 指针和持久日志，新增动态共享 VA 预算，外设开关默认关闭。
 

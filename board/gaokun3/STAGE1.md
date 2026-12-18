@@ -2,7 +2,29 @@
 
 [D39 实机记录](../../evidence/d39.json) 的 #6738、#6822 共用 `2f1af431`。保留原生触控、EC 和按键。菜单不带 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`。不改 XNU 超时、调度、页表、壁纸和登录策略。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
 
-当前 p5 唯一启动项 D39 `83fbf0ef` 相比 #7194 只新增 `gaokun-usb-s2=1`。完整主控模式已本地编译、核验并回读 9 个文件，尚未实机验收。保留 #5331 回退。
+## #7290 实机结果
+
+[D39 #7290](../../evidence/d39.json) 来自 p5 的唯一启动项 `83fbf0ef`。日志 SHA-256 为 `1b5d4465c2956542e70423d8edf3695892354c85d91f6cea03ac2746c0f8be3b`，103 条记录至 73.554 秒，无缺失、CRC 错误或 panic。41.679 秒首次观测到 Finder 和 Dock。七核在线，A690 离屏校验和持续桌面渲染均通过，用户提交 728 次、提交错误 0、完成拷屏 514 次。
+
+30.205 秒磁吸盖在 `stage=-5 rc=-237` 主动停下。没有申请测试环、敲门铃或启动 AppleUSBXHCI，接口 2 未枚举。不要让机主再用相同镜像和参数重跑。
+
+| 核对项 | #7290 结果 | 可以确认的事实 |
+|---|---|---|
+| 流匹配 | SID 0x800 唯一命中槽 8 → CB6 | 匹配掩码和是否有其他流共用 CB6 尚未核验 |
+| 第一级 | TYPE=3，M=0，指向 CB126 | 启用了嵌套配置，第一级不执行地址翻译 |
+| 第二级 | TYPE=0，标识匹配，两级 VA64=1，CB126.M=1 | 第二级执行地址翻译。映射覆盖范围和读写权限未知 |
+| 故障 | 两级 FSR=0x400，GFSR=0，SS=0 | 采样时无故障或暂停，CFCFG=1 只描述故障策略。没有产生测试 DMA |
+| 地址 | AWIDTH=64，AC64=1，lowBase=0 | 控制器能表达高地址。没有可直接复用的低地址页或等址映射证明 |
+| 翻译查询 | ID0=0x7c017ed4，ATOSNS=1 | 不能使用 SMMUv2 的标准寄存器翻译查询 |
+
+[Arm IHI 0062D.c 第 49 页](https://documentation-service.arm.com/static/5f900d34f86e16515cdc08fb#page=49) 说明第一级关闭且第二级开启时仍要查第二级翻译表。[第 126 页](https://documentation-service.arm.com/static/5f900d34f86e16515cdc08fb#page=126) 和 [Gaokun Linux 的能力判断](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/arm/arm-smmu/arm-smmu.c#L1779-L1786) 说明为何不能尝试 ATOS。#7290 没有证明之前的重启由 CB126 引起，也不能用本次结果为 #7010 的地址背书。
+
+### 下一步与已排除路径
+
+- 保持 `-237` 检查。先确认设备地址来源，不能直接把 XNU 的物理页地址写进环。当前内核未实现对活动第二级的 DMA 映射。需要平台提供可核验的映射，或经单独审计取得 USB 专属 DMA 域。第一个验收目标只是一页归 XNU 所有的 WC 内存和一条有界 No-Op。USB 传输、中断和键盘验收仍在其后。
+- [Gaokun Linux 控制器接管](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/arm/arm-smmu/arm-smmu.c#L1146-L1210) 会安装新的 DMA 域和流路由。p12 的组号、设备地址或上下文编号不能直接用于 XNU。[EL2 设备树覆盖](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/arch/arm64/boot/dts/qcom/sc8280xp-el2.dtso) 改的是 PCIe SMMUv3。MP 连接独立的 APPS MMU-500。
+- [高通 Linux 的绕行兼容处理](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/arm/arm-smmu/arm-smmu-qcom.c#L819-L853) 在特定条件下选最后一个上下文。#7290 的最后一个上下文恰为在用的 CB126。不能复用它、跳过验证、假定 CB125 空闲，或照搬全内存恒等映射。还需排除保留 CB15，并核对包含嵌套引用在内的域所有权。现有 XNU 路径保持 APPS SMMU 只读。
+- `tools/journal.py` 单独报告第二级是否开启、故障掩码、是否在 DMA 前停止及 ATOS 能力。不要根据 `gate_passed=false` 单独判断命令执行失败。
 
 ## #7194 实机与下一轮
 
@@ -227,7 +249,7 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 
 在 Mac 仓库根目录运行。等平板回到 Ubuntu p12 并确认可以更新后再执行。首次由 D38 切到 D39 使用轮换槽，每次指定完整开关集合。不设置 BootNext，不自动重启。
 
-以下是新内核的两种互斥菜单。只有获得对应授权后才能选择其中一种。沿用 D37 #5331 的独立回退包。
+以下两种菜单仅供回查，#7290 已测完整模式。不要为重复采集而改 p5。沿用 D37 #5331 的独立回退包。
 
 ```sh
 export HOST=192.168.6.188
@@ -238,7 +260,7 @@ base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
 # make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1" && make verify
 ```
 
-新日志须大于 #7194。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
+以下步骤仅适用于后续已核验的新方案。新日志须大于 #7290。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
 
