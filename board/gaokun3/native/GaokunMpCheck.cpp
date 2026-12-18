@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// SC8280XP internal MP only. Based on GaokunUsbXhci.cpp probeSmmuInfo,
+// gaokun3-dev/linux arm-smmu.h, dwc3/{host.c,core.h}, xhci{,-mem}.c,
+// and the local Piano-derived one-command diagnostic. Never program an
+// SMMU register or use a firmware pointer. No USB requests or input data.
+#include "GaokunUsb.h"
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <kern/task.h>
+#include <kern/clock.h>
+#include <mach/mach_time.h>
+#include <mach/vm_param.h>
+#include <vm/memory_types.h>
+#include <pexpert/pexpert.h>
+#include <machine/machine_routines.h>
+extern "C" {
+void gaokun_usb_checkpoint(void);
+unsigned int pmap_cache_attributes(ppnum_t);
+extern uint64_t vm_first_phys;
+}
+
+namespace gkusb {
+bool checkRequested() {
+    unsigned requested=0;
+    return PE_parse_boot_argn("gaokun-usb-check",&requested,sizeof(requested)) && requested==1;
+}
+
+namespace {
+constexpr unsigned apps=0x15000000,aperture=0x100000;
+constexpr unsigned gsts=0xc118,hwparams0=0xc140,mfindex=0x1000;
+constexpr unsigned busErrors=(1u<<4)|(1u<<5); // address valid, CSR timeout
+constexpr unsigned bypass=1,translate=0,fault=2;
+
+// No write method. Every mapping of the APPS SMMU is read-only.
+struct Route {
+    Window global,bank;
+    unsigned control=0,id0=0,id1=0,id2=0;
+    unsigned matches=0,kind=3,cb=0,slot=0,smr=0,s2cr=0;
+
+    bool stable() const {
+        return global.read(0)==control && !global.read(0x48) &&
+            (!matches || (global.read(0x800+4*slot)==smr && global.read(0xc00+4*slot)==s2cr));
+    }
+    int inspect() {
+        if(!global.open(apps,0x1000,true))return -210;
+        control=global.read(0);
+        id0=global.read(0x20);
+        id1=global.read(0x24);
+        id2=global.read(0x28);
+        const unsigned gfsr=global.read(0x48);
+        gaokun_usb_log("MPID cr0=%x id0=%x id1=%x id2=%x gfsr=%x",control,id0,id1,id2,gfsr);
+        gaokun_usb_checkpoint();
+        // Only a v2 stream matching layout with the advertised 1 MiB
+        // register geometry is understood. EXIDS support and enable are
+        // different bits. The latter selects where the valid bit lives.
+        const bool extended=control&(1u<<3);
+        const unsigned bits=extended?16u:((id0>>9)&15u);
+        const unsigned groups=id0&255, banks=id1&255;
+        const unsigned stride=(id1>>31)?65536u:4096u;
+        const unsigned pages=1u<<(((id1>>28)&7u)+1);
+        if(control==UINT32_MAX || (control&1) || id0==UINT32_MAX ||
+           id1==UINT32_MAX || id2==UINT32_MAX || !(id0&(1u<<27)) ||
+           !groups || !banks || banks>pages || 2*pages*stride!=aperture ||
+           (extended && !(id0&(1u<<8))) || bits<12)return -211;
+        const unsigned sidMask=(1u<<bits)-1;
+        kind=(control&(1u<<10))?fault:bypass;
+        for(unsigned i=0;i<groups;++i) {
+            const unsigned m=global.read(0x800+4*i);
+            if(m==UINT32_MAX)return -212;
+            if(!extended && !(m>>31))continue;
+            if((m^mp.sid)&sidMask&~(m>>16))continue;
+            const unsigned r=global.read(0xc00+4*i);
+            if(r==UINT32_MAX)return -212;
+            if(extended && !(r&(1u<<10)))continue;
+            ++matches;
+            slot=i;smr=m;s2cr=r;
+            kind=(r>>16)&3;
+            cb=r&255;
+        }
+        gaokun_usb_log("MPPATH sid=%x groups=%u hits=%u slot=%u type=%u cb=%u ext=%u",
+                       mp.sid,groups,matches,slot,kind,cb,unsigned(extended));
+        gaokun_usb_checkpoint();
+        if(matches>1 || kind>fault)return -213;
+        if(kind==translate) {
+            // A translation rule can also be Qualcomm's emulated bypass.
+            // Only inspect the matched bank. Never read TTBR, FAR, page
+            // tables or unrelated banks, never acknowledge a fault.
+            if(cb>=banks || !bank.open(apps+aperture/2+cb*stride,0x5c,true))return -214;
+            const unsigned sctlr=bank.read(0),fsr=bank.read(0x58);
+            gaokun_usb_log("MPCB cb=%u valid=%u enabled=%u stall=%u fsr=%x fault=%u",
+                cb,unsigned(sctlr!=UINT32_MAX && fsr!=UINT32_MAX),sctlr&1,(sctlr>>7)&1,
+                fsr,unsigned((fsr&0xc00001feu)!=0));
+            // Even M=0 doesn't prove that the firmware maps this bus address.
+            return -215;
+        }
+        if(kind!=bypass)return -216;
+        if(gfsr || !stable() || ((id2>>4)&15)<1 || ((id2>>4)&15)>6)return -217;
+        return 0;
+    }
+};
+
+// One owned 16 KiB CPU page. MP HCSPARAMS2=0x140000f1 specifies two
+// 4 KiB scratchpads. All segment starts are 64-byte aligned. No ring can
+// cross a 64 KiB boundary. No device slot is enabled by a command.
+constexpr unsigned page=16384,cmdRing=0,events=4096,dcbaaOff=5120;
+constexpr unsigned arrayOff=6144,tableOff=6400,pad0=8192,pad1=12288;
+constexpr unsigned eventCount=64,link=4096-16;
+static_assert(events+16*eventCount<=dcbaaOff && dcbaaOff+65*8<=arrayOff &&
+              arrayOff+16<=tableOff && tableOff+16<=pad0 && pad1+4096==page);
+struct ProbePage {
+    IOBufferMemoryDescriptor *mem=nullptr;
+    volatile uint32_t *p=nullptr;
+    uint64_t bus=0;
+    bool pinned=false;
+    ~ProbePage(){if(mem && !pinned)mem->release();}
+    void put(unsigned off,uint64_t value) {
+        p[off/4]=uint32_t(value);
+        p[off/4+1]=uint32_t(value>>32);
+    }
+    bool allocate() {
+        if(PAGE_SIZE!=page)return false;
+        const IOOptionBits options=IOOptionBits(kIODirectionInOut)|kIOMemoryMapperNone|
+            kIOMemoryHostPhysicallyContiguous|kIOMapWriteCombineCache;
+        // Wired non-pageable IOBMDs are auto-prepared. No map of reserved RAM.
+        mem=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,options,page,0xfffffc000ULL);
+        if(!mem || mem->getLength()!=page)return false;
+        IOByteCount length=0;
+        bus=mem->getPhysicalSegment(0,&length,kIOMemoryMapperNone);
+        p=static_cast<volatile uint32_t *>(mem->getBytesNoCopy());
+        if(!p || length<page || bus<vm_first_phys || bus>((1ull<<36)-page) ||
+           ((bus|uintptr_t(p))&(page-1)) ||
+           (pmap_cache_attributes(ppnum_t(atop(bus)))&VM_WIMG_MASK)!=VM_WIMG_WCOMB)return false;
+        for(unsigned i=0;i<page/4;++i)p[i]=0;
+        put(dcbaaOff,bus+arrayOff);
+        put(arrayOff,bus+pad0);
+        put(arrayOff+8,bus+pad1);
+        put(tableOff,bus+events);
+        p[tableOff/4+2]=eventCount;
+        put(link,bus+cmdRing);
+        p[link/4+3]=(6u<<10)|3; // Link, Toggle Cycle and Cycle
+        __asm__ volatile("dsb sy":::"memory");
+        return true;
+    }
+};
+
+uint64_t usec() {
+    uint64_t ns=0;
+    absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+    return ns/1000;
+}
+
+// Write access exists only on the dedicated MP aperture. One DB0 store,
+// interrupt delivery disabled. All deadlines run with IRQs enabled.
+struct Trial {
+    Window core;
+    ProbePage arena;
+    unsigned consumed=0,type=0,code=0;
+    bool sent=false,matched=false;
+    void write(unsigned off,uint32_t value) {
+        core.ptr[off/4]=value;
+        __asm__ volatile("dsb sy":::"memory");
+    }
+    void pair(unsigned off,uint64_t value) {
+        write(off+4,uint32_t(value>>32));
+        write(off,uint32_t(value));
+    }
+    bool wait(unsigned off,unsigned mask,unsigned expected) const {
+        const uint64_t until=usec()+100000;
+        do {
+            const auto v=core.read(off);
+            if(v==UINT32_MAX)return false;
+            if((v&mask)==expected)return true;
+            IOSleep(1);
+        } while(usec()<until);
+        return false;
+    }
+    bool idle() const {
+        if((core.read(cmd)&15) || (core.read(sts)&(1|fatal))!=1 ||
+            (core.readPair(crcr)&~1ull) || core.readPair(dcbaa))return false;
+        for(unsigned i=0;i<3;++i) {
+            const unsigned d=32*i;
+            if((core.read(iman+d)&3) || (core.read(erstsz+d)&65535) ||
+               core.readPair(erstba+d) || (core.readPair(erdp+d)&~15ull))return false;
+        }
+        return true;
+    }
+    int run() {
+        const uint64_t base=arena.bus;
+        arena.pinned=true;
+        write(config,1);
+        pair(dcbaa,base+dcbaaOff);
+        pair(crcr,(base+cmdRing)|1ull);
+        write(erstsz,1);
+        pair(erdp,base+events);
+        pair(erstba,base+tableOff);
+        if(core.readPair(dcbaa)!=base+dcbaaOff || core.readPair(erstba)!=base+tableOff ||
+            (core.readPair(erdp)&~15ull)!=base+events || (core.read(erstsz)&65535)!=1 ||
+            (core.read(config)&255)!=1 || (core.read(iman)&2))return -222;
+        write(cmd,1);
+        if(!wait(sts,1|fatal,0))return -223;
+        arena.p[cmdRing/4+3]=(23u<<10)|1; // No Op Command, cycle 1
+        __asm__ volatile("dsb sy":::"memory");
+        sent=true;
+        const auto until=usec()+25000;
+        write(db,0);
+        while(usec()<until && consumed<eventCount) {
+            if((core.read(sts)&(fatal|1)) || (core.read(gsts)&busErrors))return -224;
+            auto *e=arena.p+events/4+4*consumed;
+            const uint32_t ctrl=e[3];
+            if(!(ctrl&1)) {IOSleep(1);continue;}
+            __asm__ volatile("dmb oshld":::"memory");
+            const uint64_t ptr=uint64_t(e[0])|(uint64_t(e[1])<<32);
+            type=(ctrl>>10)&63;
+            code=e[2]>>24;
+            ++consumed;
+            if(type==34)continue; // port status change, never a completion
+            matched=type==33 && code==1 && ptr==base+cmdRing;
+            return matched?0:-225;
+        }
+        return -226;
+    }
+    bool stop() {
+        write(cmd,0);
+        if(!wait(sts,1,1))return false;
+        write(cmd,2);
+        if(!wait(cmd,2,0) || !wait(sts,1|fatal,1) || !idle())return false;
+        arena.pinned=false;
+        return true;
+    }
+};
+}
+
+int qualifyMP(bool runCommand) {
+    if(!ml_get_interrupts_enabled())return -218;
+    Controller clocks;
+    Trial test;
+    Route route;
+    unsigned mask=0;
+    if(!clocks.gcc.open(0x100000,0xac000) || !clocks.clocked(mp,mask) ||
+       !test.core.open(mp.base,0xd000,!runCommand) || !test.idle())return -218;
+    const unsigned width=test.core.read(hwparams0)>>24,initial=test.core.read(gsts);
+    gaokun_usb_log("MPAUDIT active=%u lowBase=%u aw=%u gsts=%x sid=%x",
+        unsigned(runCommand),unsigned(vm_first_phys<(1ull<<32)),width,initial,mp.sid);
+    gaokun_usb_checkpoint();
+    const int path=route.inspect();
+    if(path || !runCommand)return path;
+    if(width<36 || width>64 || (initial&busErrors) ||
+       test.core.read(8)!=0x140000f1 || test.core.read(0x28)!=1)return -219;
+    if(!test.arena.allocate())return -220;
+    gaokun_usb_log("MPPROBE page=1 wc=1 high=%u",unsigned(test.arena.bus>>32!=0));
+    gaokun_usb_checkpoint();
+    if(!clocks.clocked(mp,mask) || !test.idle() || !route.stable() ||
+       (test.core.read((mp.hcc>>16)*4)&0x010100ff)!=0x01000001)return -221;
+    const auto start=usec();
+    const unsigned first=test.core.read(mfindex)&0x3fff;
+    int rc=test.run();
+    const unsigned status=test.core.read(sts),gs=test.core.read(gsts);
+    const unsigned ticks=((test.core.read(mfindex)&0x3fff)-first)&0x3fff;
+    const unsigned ring=test.core.read(crcr)&15;
+    const auto elapsed=usec()-start;
+    const bool stopped=test.stop();
+    const unsigned fsr=route.global.read(0x48);
+    if(!stopped)rc=-227; // Keep the page wired on an uncertain halt.
+    else if((status&(fatal|1)) || (gs&busErrors) || fsr || !route.stable()) {
+        if(!rc)rc=-228;
+    }
+    gaokun_usb_log("MPTEST db=%u events=%u type=%u code=%u match=%u us=%llu mf=%u",
+        unsigned(test.sent),test.consumed,test.type,test.code,unsigned(test.matched),
+        (unsigned long long)elapsed,ticks);
+    gaokun_usb_log("MPSTOP stopped=%u pinned=%u sts=%x crcr=%x gsts=%x gfsr=%x",
+        unsigned(stopped),unsigned(test.arena.pinned),status,ring,gs,fsr);
+    return rc;
+}
+}

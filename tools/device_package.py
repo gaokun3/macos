@@ -50,6 +50,7 @@ PARALLEL_SWITCHES = ("gaokun-parallel-present", "gaokun-parallel-cache")
 PMAP_SLICE = "gaokun-pmap-slice"
 SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer", *PARALLEL_SWITCHES, PMAP_SLICE)
 MP_SWITCHES = ("gaokun-usb-wc", "gaokun-usb-32bit", "gaokun-usb-gfsr")
+MP_CHECK = "gaokun-usb-check"
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -63,7 +64,7 @@ def options(raw):
         require(
             key not in values
             and (
-                (key in (*SWITCHES, *MP_SWITCHES) and v in ("0", "1"))
+                (key in (*SWITCHES, *MP_SWITCHES, MP_CHECK) and v in ("0", "1"))
                 or token == "gaokun-cover=2"
                 or token == D30_MASKED_BSD
             ),
@@ -71,6 +72,14 @@ def options(raw):
         )
         values[key] = v
     mode = values.get("gaokun-cover")
+    if MP_CHECK in values:
+        require(
+            mode in ("1", "2")
+            and values.get("gaokun-usb-gfsr") == "1"
+            and values.get("gaokun-usb-32bit") != "1"
+            and (mode == "2" or values.get("gaokun-usb-wc") == "1"),
+            "MP route check needs RO fault access and native-width WC for host mode",
+        )
     if set(values).intersection(MP_SWITCHES):
         require(mode in ("1", "2"), "MP options require the internal cover")
         require(
@@ -79,7 +88,7 @@ def options(raw):
         )
     return {
         key: values[key]
-        for key in (*SWITCHES, MASKED_BSD, *MP_SWITCHES)
+        for key in (*SWITCHES, MASKED_BSD, *MP_SWITCHES, MP_CHECK)
         if key in values
     }
 

@@ -31,6 +31,7 @@ bool gaokun_cover_bind(void);
 uint64_t armcpu_spi_count(uint32_t);
 void gaokun_usb_checkpoint(void);
 unsigned int pmap_cache_attributes(ppnum_t);
+extern uint64_t vm_first_phys;
 }
 extern "C" unsigned gaokun_cover_mode(void) {
     unsigned mode=0;
@@ -602,6 +603,17 @@ bool publish() {
     faultRequested=option("gaokun-usb-gfsr",0);
     gaokun_usb_log("cover mode=%u wc=%u low=%u faultRead=%u",coverMode,wcRequested,lowRequested,faultRequested);
     stage(1);
+    const bool check=gkusb::checkRequested();
+    // The ordinary XNU allocator cannot create a low DMA pool below
+    // the managed aperture. Never truncate a high bus address.
+    if(lowRequested && vm_first_phys>=0xff000000ULL) {
+        stage(-1,-208);
+        return false;
+    }
+    if(check && (!faultRequested || lowRequested || (host && !wcRequested))) {
+        stage(-1,-209);
+        return false;
+    }
     (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOUSBHostFamily");
 
     auto *query=IOService::serviceMatching("AppleUSBHostResources");
@@ -662,6 +674,14 @@ bool publish() {
     // Recheck immediately before handing over. Keep the owner pinned
     // after starting the host even if the controller reports failure.
     if(!checkHost() || !nub->openView()) {stage(-4,-204);return false;}
+    if(check) {
+        // No attachment of interrupts, IM1/2 scanning or Apple start()
+        // until the MP-only probe has stopped and relinquished every ring.
+        const int rc=gkusb::qualifyMP(host);
+        gaokun_usb_log("MPGATE host=%u rc=%d",unsigned(host),rc);
+        gaokun_usb_checkpoint();
+        if(host && (rc || !checkHost())) {stage(-5,rc?rc:-229);return false;}
+    }
     if(!host) {
         // HCRST completed and no inherited DMA ring is active. Do not
         // attach SPI 165, start the poller or let Apple install DMA rings.

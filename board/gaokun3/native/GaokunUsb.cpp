@@ -50,6 +50,17 @@ bool Controller::snapshot(const Port &port,Snapshot &s) {
                   (s.eventTable?4u:0u)|(s.eventDequeue?8u:0u);
     gaokun_usb_log("%s cmd=%x sts=%x iman=%x erst=%x used=%x legacy=%x",port.name,
                    s.command,s.status,s.interrupt,s.ringSize,used,legacy);
+#if GK3_USB_HOST
+    if(port.base==mp.base && checkRequested()) {
+        // Summarize the inherited registers before the MP BCR clears them.
+        // Never read firmware buffers, and never treat CRCR read-as-zero
+        // as evidence that the command ring was below 4 GiB.
+        const unsigned high=(s.commandRing>>32?1u:0u)|(s.contexts>>32?2u:0u)|
+            (s.eventTable>>32?4u:0u)|(s.eventDequeue>>32?8u:0u);
+        gaokun_usb_log("MPFW used=%x high=%x aw=%u ac64=%u gsts=%x",used,high,
+                       core.read(0xc140)>>24,hcc&1u,core.read(0xc118));
+    }
+#endif
     for(unsigned i=1;i<=port.ports;++i){
         const uint32_t ps=core.read(portsc(i));
         gaokun_usb_log("%s port=%u portsc=%x pp=%u ccs=%u ped=%u pls=%u",port.name,i,

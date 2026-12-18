@@ -1,6 +1,6 @@
 {
   "release": "D39",
-  "qualification": "D39 full-host ring policy built, deployed and independently verified on p5. Same boot arguments as #6929. Actual WC coverage, command completion, port reset, keyboard and touchpad still require a new boot.",
+  "qualification": "D39 #7010 verified WC on all eight sampled DMA register targets. The host still stalled with no IRQ delivery. Panic in pmap_remove_options_internal during task exit. No keyboard or touchpad acceptance.",
   "kernel": {
     "build": "26C5035r",
     "sha256": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
@@ -19,7 +19,7 @@
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": false,
+  "boot_tested": true,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -1421,6 +1421,183 @@
         "ms_after_host_start": 676
       },
       "note": "Five ring register classes programmed above 4 GiB. The slot 335 WC allocator was not called. Last complete hardware sample 5 ms before panic had RUN=1 HCH=0 CRR=1 IMAN0=2 HSE=0. One command doorbell, no port 3 reset write, no device doorbell and zero delivered IRQs through panic. A high address alone is not a fault. No post-start frame timing available."
+    },
+    {
+      "boot": 7010,
+      "sha256": "7115e94fff472d5d228d935095a6739fa495bd5e0499ae5d06e682d9bac488f0",
+      "records": 84,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 36853,
+      "panics": 1,
+      "resets": 0,
+      "first_windowserver_ms": 30406,
+      "first_login_ms": 30406,
+      "first_finder_ms": null,
+      "pm4_observed": true,
+      "a690_verified": false,
+      "last_completed_cpu_copies": 30,
+      "cover_input": {
+        "host_started_ms": 34968,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "power_transitions": [
+        {
+          "ms": 36853,
+          "phase": "system-reset"
+        }
+      ],
+      "kernel_sha256": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
+      "menu_sha256": "a45e4fcb7192194fc079c044354b728747513af72b1c26f65a6b48f7b0b300ed",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1",
+        "gaokun-usb-wc=1",
+        "gaokun-usb-gfsr=1"
+      ],
+      "desktop_gpu_verified": false,
+      "gpu_fault_ms": [],
+      "last_periodic_sample_ms": 34892,
+      "cover_checkpoints_ms": [
+        34967,
+        34968
+      ],
+      "owner_report": "Grey screen and reset.",
+      "panic": {
+        "seq": 7092,
+        "ms": 36846,
+        "caller": "0xfffffff00c297f18",
+        "return_addresses": [
+          "0xfffffff00bb85ef8",
+          "0xfffffff00bb57ad0",
+          "0xfffffff00bb577dc",
+          "0xfffffff00ba88340",
+          "0xfffffff00ba9c1dc",
+          "0xfffffff00ba88c8c",
+          "0xfffffff00b9c7a10",
+          "0xfffffff00bec829c"
+        ],
+        "cover_irq": {
+          "irq": 0,
+          "reg": 7,
+          "en": 7,
+          "inside": 0,
+          "hits": 0,
+          "sec": 0,
+          "unhandled": 0
+        },
+        "cover_activation": {
+          "MPDMA.wc": 1,
+          "MPDMA.low": 0,
+          "MPDMA.n": 0,
+          "MPDMA.wcOK": 0,
+          "MPDMA.lowOK": 0,
+          "MPDMA.fail": 0,
+          "MPDMA.attr": 0,
+          "MPDMA.rx": 0,
+          "MPIO.base": 1,
+          "MPIO.rings": 31,
+          "MPIO.high": 31,
+          "MPIO.runWr": 1,
+          "MPIO.reset3": 0,
+          "MPIO.db0": 1,
+          "MPIO.dbN": 0,
+          "MPBUF.orig": 3,
+          "MPBUF.opts": 1027,
+          "MPBUF.seen": 255,
+          "MPBUF.wcMask": 255,
+          "MPBUF.other": 0,
+          "MPBUF.hi": 255,
+          "MPBUF.unk": 0,
+          "MPBUF.ac32": 0,
+          "MPBOOT.n": 9,
+          "MPBOOT.ms": 35648,
+          "MPBOOT.cmd": 1037,
+          "MPBOOT.sts": 16,
+          "MPBOOT.crcr": 8,
+          "MPBOOT.iman": 2,
+          "MPBOOT.port": 132833,
+          "MPBOOT.valid": 1,
+          "MPBOOT.gfsr": 0,
+          "MPBOOT.synr1": 29780,
+          "run": true,
+          "halted": false,
+          "hse": false,
+          "crr": true,
+          "ip": false,
+          "ie": true,
+          "ccs": true,
+          "sample_age_ms": 1198
+        },
+        "kernel_sha256": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
+        "call_sites": [
+          {
+            "pc": "0xfffffff00c297f14",
+            "nearest_symbol": "_kern_timeout_try_panic",
+            "offset": "0x294"
+          },
+          {
+            "pc": "0xfffffff00bb85ef4",
+            "nearest_symbol": "__collect_preemption_disable_measurement",
+            "offset": "0x1ac"
+          },
+          {
+            "pc": "0xfffffff00bb57acc",
+            "nearest_symbol": "_pmap_remove_options_internal",
+            "offset": "0x28c"
+          },
+          {
+            "pc": "0xfffffff00bb577d8",
+            "nearest_symbol": "_pmap_remove_options",
+            "offset": "0xc0"
+          },
+          {
+            "pc": "0xfffffff00ba8833c",
+            "nearest_symbol": "_vm_map_delete_handle_entry",
+            "offset": "0x3f0"
+          },
+          {
+            "pc": "0xfffffff00ba9c1d8",
+            "nearest_symbol": "_vm_map_delete_and_iunlock_internal",
+            "offset": "0x2d8"
+          },
+          {
+            "pc": "0xfffffff00ba88c88",
+            "nearest_symbol": "_vm_map_terminate",
+            "offset": "0x68"
+          },
+          {
+            "pc": "0xfffffff00b9c7a0c",
+            "nearest_symbol": "_task_terminate_internal",
+            "offset": "0x408"
+          },
+          {
+            "pc": "0xfffffff00bec8298",
+            "nearest_symbol": "_exit_with_reason",
+            "offset": "0x1d4"
+          }
+        ],
+        "reason": "preemption disable timeout exceeded",
+        "cpu": 6,
+        "gross_us": 8550,
+        "net_us": 8386,
+        "threshold_us": 5000,
+        "ms_after_host_start": 1878
+      },
+      "memory": {
+        "pas_low": 0,
+        "pas_dma32": 0,
+        "vm_first_phys_lower_bound": "0xff000000"
+      },
+      "note": "All eight observed DMA register targets had WC pages and high addresses. One command doorbell. Zero observed interrupts, port 3 reset writes or device doorbells. Last MPBOOT readback precedes the panic by 1198 ms. No frame sample after host start. No proof of a 32-bit limit or an SMMU bypass route. Do not force low physical memory without an allocator that can supply it."
     }
   ],
   "local_timeout_comparison": {
@@ -1446,7 +1623,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": false,
+  "current_options_boot_tested": true,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -1627,7 +1804,7 @@
     "rollback_boot": 5331,
     "rollback_verified_both_slots": true,
     "deployed": true,
-    "boot_tested": false,
+    "boot_tested": true,
     "checks": {
       "missing": 0,
       "prelink_stubs": 0,
@@ -1647,9 +1824,65 @@
         6929
       ]
     },
-    "qualification": "D39 full-host ring policy built, deployed and independently verified on p5. Same boot arguments as #6929. Actual WC coverage, command completion, port reset, keyboard and touchpad still require a new boot.",
+    "qualification": "D39 #7010 verified WC on all eight sampled DMA register targets. The host still stalled with no IRQ delivery. Panic in pmap_remove_options_internal during task exit. No keyboard or touchpad acceptance.",
     "verified_files": 9,
     "journal_unchanged": true,
-    "journal_after": 6929
+    "journal_after": 6929,
+    "observed_boot": 7010
+  },
+  "mp_guard": {
+    "kernel": "36af41bd556f051ea7c5e19fc855ff08919852cab34a4520dc22adc930f9c95f",
+    "slot": "EFI/UniXNU/Payloads/kernel-d32.macho",
+    "menus": {
+      "1": {
+        "options": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=1",
+          "gaokun-usb-wc=1",
+          "gaokun-usb-gfsr=1",
+          "gaokun-usb-check=1"
+        ],
+        "menu_sha256": "068728a96f1a3d08cafa93a238b69ddb2d482bccc5c1760da922e024b2776037",
+        "boot_tested": false
+      },
+      "2": {
+        "options": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=2",
+          "gaokun-usb-gfsr=1",
+          "gaokun-usb-check=1"
+        ],
+        "menu_sha256": "3f14dcc73c25f7200d7afa7cdd8c2aeb708353b440e2b23502ef21231ac84624",
+        "boot_tested": false
+      }
+    },
+    "previous_boot": 7010,
+    "verified_local_files": 9,
+    "rollback_boot": 5331,
+    "rollback_verified_both_slots": true,
+    "deployed": false,
+    "boot_tested": false,
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "candidate_packages": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 177,
+      "native_imports": 304,
+      "usb_pipe_methods": 4,
+      "journal_replay": [
+        6646,
+        6738,
+        6822,
+        6929,
+        7010
+      ]
+    },
+    "qualification": "Local build and host checks only. Read-only MP routing checks in both guarded modes. In guarded mode 1 only, one conditional polled No-Op before xHCI. No protected writes, low address forcing or timeout overrides."
   }
 }

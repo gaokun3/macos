@@ -71,7 +71,11 @@ struct Controller {
 };
 }
 #if GK3_USB_HOST
-namespace gkusb { int prepareCoverHost(); }
+namespace gkusb {
+int prepareCoverHost();
+bool checkRequested();
+int qualifyMP(bool runCommand);
+}
 extern "C" unsigned gaokun_cover_mode(void);
 extern "C" void gaokun_cover_start(void);
 extern "C" unsigned gaokun_cover_sample(char (*)[96]);

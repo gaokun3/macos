@@ -20,6 +20,7 @@ from device import OUT
 from device_package import (
     BACKUP,
     D31,
+    MP_CHECK,
     MP_SWITCHES,
     PMAP_SLICE,
     menu,
@@ -228,6 +229,15 @@ def deployment(slot, *, installed, reference=None, flags=""):
             and all(x.encode() + b"\0" in image for x in MP_SWITCHES),
             "selected image predates isolated MP and WC allocation",
         )
+        if MP_CHECK in options(flags):
+            require(
+                MP_CHECK.encode() + b"\0" in image
+                and all(
+                    marker in image
+                    for marker in (b"MPAUDIT active=", b"MPTEST db=", b"MPGATE host=")
+                ),
+                "selected image lacks the MP route and No-Op guard",
+            )
     if PMAP_SLICE in options(flags):
         image = (root / D31).read_bytes()
         require(

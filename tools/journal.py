@@ -562,6 +562,69 @@ def usb_evidence(console, hud, *, batched=False):
     }
 
 
+def mp_qualification(events):
+    """Keep partial breadcrumbs. A passed command never implies a working HID."""
+    groups = {
+        "MPFW",
+        "MPAUDIT",
+        "MPID",
+        "MPPATH",
+        "MPCB",
+        "MPPROBE",
+        "MPTEST",
+        "MPSTOP",
+        "MPGATE",
+    }
+    fields = {}
+    for line in events:
+        name, _, data = line.removeprefix("GK3USB ").partition(" ")
+        if name not in groups:
+            continue
+        for key, raw in re.findall(r"\b(\w+)=(-?[0-9a-f]{1,16})(?= |$)", data):
+            if key in {
+                "used",
+                "high",
+                "sid",
+                "cr0",
+                "id0",
+                "id1",
+                "id2",
+                "fsr",
+                "gsts",
+                "sts",
+                "crcr",
+                "gfsr",
+            }:
+                value = int(raw, 16)
+            elif raw.removeprefix("-").isdecimal():
+                value = int(raw)
+            else:
+                continue
+            fields[f"{name}.{key}"] = value
+    if not fields:
+        return None
+    route = fields.get("MPPATH.type")
+    if route is not None and fields.get("MPPATH.hits", 2) <= 1:
+        fields["route"] = {0: "translation", 1: "bypass", 2: "fault"}.get(
+            route, "unknown"
+        )
+    if "MPTEST.match" in fields:
+        fields["command_completed"] = all(
+            fields.get("MPTEST." + k) == v
+            for k, v in (("db", 1), ("type", 33), ("code", 1), ("match", 1))
+        )
+    fields["gate_passed"] = (
+        fields.get("MPGATE.host") == 1
+        and fields.get("MPGATE.rc") == 0
+        and fields.get("route") == "bypass"
+        and fields.get("command_completed") is True
+        and fields.get("MPSTOP.stopped") == 1
+        and fields.get("MPSTOP.pinned") == 0
+        and fields.get("MPSTOP.gfsr") == 0
+    )
+    return fields
+
+
 def panic_reports(critical):
     """Preserve the original caller even when the FP chain is absent or short."""
     reports = []
@@ -958,6 +1021,8 @@ def decode(path, after=0, d31=False, selected=None):
         ]
     if release == "D39":
         summary["panic_reports"] = panic_reports(critical)
+        if qualification := mp_qualification(summary["usb"]["events"]):
+            summary["mp_qualification"] = qualification
         runtime = cover_runtime(hud, samples)
         if runtime:
             summary["cover_runtime"] = runtime
@@ -1167,6 +1232,8 @@ def main():
             print(line)
     if "cover_input" in summary:
         print("Cover input observations", summary["cover_input"])
+    if "mp_qualification" in summary:
+        print("MP route and first command", summary["mp_qualification"])
     if summary.get("cover_runtime"):
         print(
             "MP isolated at ms",

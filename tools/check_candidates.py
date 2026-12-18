@@ -10,6 +10,7 @@ from device_package import (
     D30_MASKED_BSD,
     D31,
     MASKED_BSD,
+    MP_CHECK,
     MP_SWITCHES,
     PMAP_SLICE,
     SWITCHES,
@@ -91,7 +92,27 @@ def check_mp_menus():
         flags=base + " gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-32bit=1",
     )
     require(b"gaokun-usb-32bit=1" in low32, "missing low-DMA option")
+    for mode in (1, 2):
+        flags = f"{base} gaokun-cover={mode} gaokun-usb-gfsr=1"
+        if mode == 1:
+            flags += " gaokun-usb-wc=1"
+        before = tomllib.loads(menu("D39", single=True, flags=flags).decode())
+        after = tomllib.loads(
+            menu("D39", single=True, flags=flags + f" {MP_CHECK}=1").decode()
+        )
+        before["entry"][0]["args"] += f" {MP_CHECK}=1"
+        require(
+            before == after and len(after["entry"][0]["args"]) < 1000,
+            "MP gate changed other arguments",
+        )
     for release, flags in (
+        ("D39", f"gaokun-cover=1 {MP_CHECK}=1"),
+        ("D39", f"gaokun-cover=1 gaokun-usb-gfsr=1 {MP_CHECK}=1"),
+        (
+            "D39",
+            f"gaokun-cover=1 gaokun-usb-gfsr=1 gaokun-usb-wc=1 gaokun-usb-32bit=1 {MP_CHECK}=1",
+        ),
+        ("D39", f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {D30_MASKED_BSD}"),
         ("D38", "gaokun-cover=2"),
         ("D39", "gaokun-cover=3"),
         ("D39", "gaokun-usb-gfsr=1"),
@@ -183,6 +204,12 @@ def check():
                         b"MPBOOT n=",
                         b"MPIO base=",
                         b"MPBUF orig=",
+                        b"MPFW used=",
+                        b"MPPATH sid=",
+                        b"MPGATE host=",
+                        b"MPTEST db=",
+                        b"MPSTOP stopped=",
+                        MP_CHECK.encode() + b"\0",
                         b"cover ring policy=",
                         b"attr=%u rx=%u",
                     )

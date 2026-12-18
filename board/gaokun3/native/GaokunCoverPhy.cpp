@@ -129,7 +129,7 @@ int prepareCoverHost() {
     gaokun_usb_log("cover busDiff=%x gctl=%x qscratch=%x clocks=%x",
                    diff,core.read(0xc110),qsc.read(8),mask);
     if((core.read(legacy)&0x100ff)!=1 || !core.change(legacy,1u<<24,1u<<24))return -128;
-    // No RUN/doorbell here. Only the Apple host may install new DMA rings.
+    // No RUN/doorbell here. Return halted, without any inherited DMA rings.
     gaokun_usb_log("cover host halted, issuing HCRST");
     gaokun_usb_checkpoint();
     core.write(cmd,2);

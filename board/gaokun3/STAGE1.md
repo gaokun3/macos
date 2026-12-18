@@ -2,7 +2,34 @@
 
 [D39 实机记录](../../evidence/d39.json) 的 #6738、#6822 共用 `2f1af431`。保留原生触控、EC 和按键。菜单不带 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`。不改 XNU 超时、调度、页表、壁纸和登录策略。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
 
-当前 p5 唯一启动项为 D39 `317b234e`，保留 #5331 本地回退包。新内核已通过本地编译、ABI、打包和 9 个文件的独立回读校验，尚待实机冷启动。
+## #7010 实机结果
+
+[实机记录](../../evidence/d39.json) 来自 D39 `317b234e`。完整记录 84 条，校验通过。34.968 秒 AppleUSBXHCI 返回启动成功，36.846 秒 CPU6 在进程退出清理映射时因禁止抢占净耗时 8.386 ms 超过 5 ms 触发 panic。八个返回地址已按本次内核的 LR−4 解析。最后一个周期帧采样在 34.892 秒，不能由它计算启动主控后的内存带宽。
+
+`MPBUF orig=3 opts=403 seen=ff wcMask=ff other=0 hi=ff unk=0` 确认八个目标寄存器首次指向的页面都有 WC 属性，地址均高于 4 GiB。到 panic 时仅观察到一次命令门铃，零端口 3 复位、设备门铃和 IRQ。MPBOOT 快照早于 panic 1198 ms，RUN=1、HCH=0、CRR=1、GFSR=0。全局故障为零无法排除上下文故障。没有证明重启由高地址、SMMU 或 pmap 本身引起。
+
+暂不切 `gaokun-usb-32bit=1`。[GaokunEntry](package/GaokunEntry.cpp) 的 `low=0` 说明 `vm_first_phys >= 0xff000000`。即使按最小起点计算，到 4 GiB 也仅剩 16 MiB。XNU 12377 的 `osfmk/arm/pmap/pmap.c` 和 `arm64/arm_vm_init.c` 分别以 gPhysBase 和 topOfKernelData 确定起点及初始分配位置。内核映像已远超 16 MiB。ARM64 的 `osfmk/vm/vm_page.h` 也没有 x86 的低页队列。不能靠改变 AC64 给当前内存布局增加低页。新内核遇到此组合以 -208 停止，保持固件保留区不变。
+
+## 可选 MP 启动检查
+
+[GaokunMpCheck.cpp](native/GaokunMpCheck.cpp) 和 [日志解码器](../../tools/journal.py) 用 `gaokun-usb-check=1` 独立控制，不改关中断或抢占阈值。需要 `gaokun-usb-gfsr=1`。两个模式都只读 APPS SMMU，访问本身仍有 EL2 复位风险。不得改流表、清故障或解引用固件 DMA 地址。
+
+1. 检查复位前 `MPFW` 与复位后 `MPAUDIT`。只记录固件指针非零及高位掩码、DWC3 总线地址宽度和状态。CRCR 读零不说明地址低。
+2. `MPID` 和 `MPPATH` 只读 GR0 标识、匹配及 SID 0x800 路由。位宽、寄存器页数和掩码按照 [Linux arm-smmu.c](https://github.com/torvalds/linux/blob/master/drivers/iommu/arm/arm-smmu/arm-smmu.c#L1681-L1735) 和 [Gaokun Linux arm-smmu.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/iommu/arm/arm-smmu/arm-smmu.h)。单一转换路由只读该上下文 SCTLR 和 FSR 并停止。即使 SCTLR.M 为零也不假定直通。未匹配流按 USFCFG 判读。模式 2 到此结束，不分配 DMA 或启动主控。
+3. 模式 1 要求 WC、可判定的直通路由、无故障、总线地址宽度至少 36 位，并核实 MP 时钟、所有权和寄存器状态。只使用一页 16 KiB 专用 WC 内存、两个 4 KiB scratchpad、单段事件环。关闭中断，提交一次 No-Op，限时 25 ms 检查命令完成事件的类型 33、成功码 1 和原命令指针。端口变化事件不算成功。参照 [DWC3 host.c](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/usb/dwc3/host.c)、[core.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/usb/dwc3/core.h)、[xhci.h](https://github.com/gaokun3-dev/linux/blob/linux-7.4.y-gaokun-android/drivers/usb/host/xhci.h) 和 [Linux xhci-mem.c](https://github.com/torvalds/linux/blob/master/drivers/usb/host/xhci-mem.c#L2191-L2209)。
+4. `MPTEST` 记录完成码和微帧计数变化，`MPSTOP` 的 sts、crcr、gsts 取自停机前。停止、HCRST 及所有环清空通过后才释放专用页。停机无法确认时保留页，禁止 Apple 接管。只有 `mp_qualification.gate_passed=true` 且交接前复查通过才会尝试 Apple 驱动。键盘与指针仍须实测。
+
+| 返回码 | 含义 |
+|---|---|
+| -209 | 选项冲突 |
+| -210…-214 | 映射、路由几何、匹配或上下文检查失败 |
+| -215、-216、-217 | 转换路由、故障路由、全局状态或地址宽度不合格 |
+| -218…-221 | MP 时钟、能力、页或交接检查不通过 |
+| -222、-223、-224 | 环寄存器回读失败、主控未运行、运行中异常 |
+| -225、-226 | 完成事件不匹配、超时或事件段耗尽 |
+| -227、-228、-229 | 未确认停机、状态异常、Apple 交接前复查失败 |
+
+若门铃后无完成且微帧计数不动，核对 UTMI/PIPE 及主控时钟。计数推进但完成缺失时，结合路由、总线错误与地址宽度排查。空命令成功而 Apple 启动仍失败，改查 Apple 与受控环的配置差异及 IRQ 投递。
 
 ## #6929 实机结果和下一次判据
 
@@ -25,7 +52,7 @@
 - 首轮只改变实际环分配的缓存策略，沿用 #6929 的参数，默认地址宽度。新启动号应大于 6929。
 - `MPBUF` 中 `orig` 和 `opts` 为分配选项。位 0、1 分别为 CRCR 和 DCBAAP，2–4 为三路 ERSTBA，5–7 为三路 ERDP。按寄存器第一次非零写入所指页记录 `seen`、`wcMask`、`other`、`hi`、`unk`。只读 CPU 页属性，不解引用 DMA 指针，不记物理地址。存在 IOMapper 或超出总线地址范围时标记未知。只覆盖观察到的首个页，不代表全部传输已验证。
 - 完整主控期望 `opts=403 seen=ff wcMask=ff other=0 unk=0`。若没有这些证据，不能以菜单开关或 `MPDMA.wc=1` 认定环页已通过。再检查是否出现 IRQ、端口复位、设备门铃与接口 2 的输入报告。
-- 若所有观察页均已是 WC，仍停在单次命令门铃且 `hi` 非零，才考虑单独加 `gaokun-usb-32bit=1`。该开关只对 MP 驱动读取的 HCCPARAMS1 限制 AC64，不写硬件能力寄存器。检查 `ac32=1 hi=0` 和 `MPIO.high=0`，不能只凭槽 335 的 `lowOK` 下结论。
+- 历史的 `gaokun-usb-32bit=1` 比较还要求可用的低地址内存。#7010 未满足。该开关只对 MP 驱动读取的 HCCPARAMS1 限制 AC64，不写硬件能力寄存器。检查 `ac32=1 hi=0` 和 `MPIO.high=0`，不能只凭槽 335 的 `lowOK` 下结论。
 
 ## 为什么引导菜单能用键盘
 
@@ -160,18 +187,18 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 
 在 Mac 仓库根目录运行。等平板回到 Ubuntu p12 并确认可以更新后再执行。首次由 D38 切到 D39 使用轮换槽，每次指定完整开关集合。不设置 BootNext，不自动重启。
 
-**隔离已验证，不必重跑。** 已获授权并切到完整主控模式，保留只读 SMMU 采样。无需重复更新。
+以下是新内核的两种互斥菜单。只有获得对应授权后才能选择其中一种。沿用 D37 #5331 的独立回退包。
 
 ```sh
 export HOST=192.168.26.128
 base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
-# 仅供回查隔离设置
-# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1" && make verify
-# 与 #6929 相同的主控选项，配合新内核
-# make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1" && make verify
+# 仅检查路由，在 HCRST 后停机
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1" && make verify
+# 在 #7010 的选项上增加一次有条件的命令检查
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1" && make verify
 ```
 
-新日志须大于 #6929。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。出现早期复位时可单独去除 `gaokun-usb-gfsr=1`，不更改其他参数。只有 WC 分配正常且需要验证地址宽度时才加 `gaokun-usb-32bit=1`。
+新日志须大于 #7010。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
 
