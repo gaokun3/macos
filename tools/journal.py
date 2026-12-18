@@ -589,7 +589,10 @@ def mp_qualification(events):
         "MPS2POST",
         "MPDOMAIN",
         "MPSTREAM",
+        "MPPEER",
         "MPREF",
+        "MPLOOK",
+        "MPSKIP",
         "MPBANK",
         "MPPT",
         "MPPLAN",
@@ -599,10 +602,12 @@ def mp_qualification(events):
         "MPGATE",
     }
     fields = {}
+    bank_checks = []
     for line in events:
         name, _, data = line.removeprefix("GK3USB ").partition(" ")
         if name not in groups:
             continue
+        row = {}
         for key, raw in re.findall(r"\b(\w+)=(-?[0-9a-f]{1,16})(?= |$)", data):
             if key in {
                 "used",
@@ -625,6 +630,15 @@ def mp_qualification(events):
             else:
                 continue
             fields[f"{name}.{key}"] = value
+            row[key] = value
+        if name == "MPLOOK":
+            bank_checks.append({"look": row})
+        elif (
+            name in ("MPBANK", "MPSKIP")
+            and bank_checks
+            and row.get("cb") == bank_checks[-1]["look"].get("cb")
+        ):
+            bank_checks[-1]["state" if name == "MPBANK" else "skipped"] = row
     if not fields:
         return None
     # This run can qualify an inactive CPU-built graph. It never leases
@@ -646,18 +660,67 @@ def mp_qualification(events):
                 "MPPT.active": 0,
             }.items()
         )
-        fields["unclaimed_candidate_observed"] = (
-            fields.get("MPPLAN.refs") == 0
-            and fields.get("MPBANK.claimed") == 0
+        # #7393 had just one exact MP slot but three streams used the same
+        # old CB. No MPBANK was recorded. Distinguish those three facts.
+        exact = (
+            fields.get("MPPATH.sid") == 0x800
+            and fields.get("MPPATH.hits") == 1
+            and fields.get("MPPATH.slot") == 8
+            and fields.get("MPPATH.cb") == 6
             and fields.get("MPSTREAM.exact") == 1
-            and fields.get("MPSTREAM.cb6refs") == 1
+            and fields.get("MPSTREAM.mask") == 0
+        )
+        fields["mp_selector_exact"] = exact
+        refs = fields.get("MPSTREAM.cb6refs")
+        if refs is not None:
+            fields["source_shared"] = refs > 1
+        if bank_checks:
+            fields["bank_checks"] = bank_checks
+        candidate = fields.get("MPBANK.cb")
+        if "MPPEER.matches" in fields:
+            last = bank_checks[-1] if bank_checks else {}
+            look = last.get("look", {})
+            source_ok = (
+                fields.get("MPPEER.matches") == 1
+                and refs is not None
+                and all(
+                    fields.get("MPPEER." + k, -1) >= 0 for k in ("c0", "c1", "other")
+                )
+                and refs
+                == 1 + sum(fields["MPPEER." + k] for k in ("c0", "c1", "other"))
+                and fields.get("MPPEER.shared") == int(refs > 1)
+            )
+            target_ok = (
+                look.get("cb") == candidate == last.get("state", {}).get("cb")
+                and look.get("refs") == look.get("links") == 0
+                and look.get("rank") == len(bank_checks)
+                and 1 <= len(bank_checks) <= 3
+                and candidate is not None
+                and candidate <= fields.get("MPREF.highest", -1)
+            )
+        else:
+            source_ok = refs == 1
+            target_ok = candidate == fields.get("MPREF.highest")
+        fields["unclaimed_candidate_observed"] = (
+            exact
+            and source_ok
+            and target_ok
+            and fields.get("MPPLAN.refs") == 0
+            and fields.get("MPPLAN.attached") == 0
+            and fields.get("MPBANK.claimed") == 0
             and fields.get("MPREF.cb6links") == 0
             and fields.get("MPBANK.valid") == 1
             and fields.get("MPBANK.enabled") == 0
             and fields.get("MPBANK.fault") == 0
+            and fields.get("MPBANK.type") in (0, 1, 2)
             and 16 <= fields.get("MPBANK.cb", -1) < 126
-            and fields.get("MPBANK.cb") == fields.get("MPREF.highest")
         )
+        if (
+            fields.get("MPPLAN.refs") == -244
+            and "MPBANK.cb" not in fields
+            and not bank_checks
+        ):
+            fields["stopped_before_bank_check"] = True
     route = fields.get("MPPATH.type")
     if route is not None and fields.get("MPPATH.hits", 2) <= 1:
         fields["route"] = {0: "translation", 1: "bypass", 2: "fault"}.get(

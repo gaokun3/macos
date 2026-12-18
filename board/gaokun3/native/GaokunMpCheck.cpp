@@ -269,12 +269,22 @@ struct DomainView {
     static constexpr unsigned slots=212,banks=127;
     unsigned smr[slots],s2cr[slots],attr[banks];
     unsigned direct[banks],linked[banks];
+    // These are independent questions. Only the MP selector must be exact.
+    // Other clients on the *old* bank prevent changing it in place, but
+    // cannot grant or deny read-only inspection of a different bank.
+    static constexpr bool exactSid(unsigned m,unsigned sid) {
+        return m==(0x80000000u|sid);
+    }
+    static constexpr bool candidateIndex(unsigned i,unsigned refs,unsigned links) {
+        return i>=16 && i<126 && !refs && !links;
+    }
     bool unchanged(const Route &r) const {
         if(r.global.read(0)!=r.control || r.global.read(0x48) ||
            r.bank.read(0)!=r.sctlr || r.second.read(0)!=r.secondCtl ||
            (r.bank.read(0x58)&cbFaultBits) || (r.second.read(0x58)&cbFaultBits) ||
            r.global.read(r.cbarOff+0x800)!=r.firstFormat ||
-           r.global.read(r.secondOff+0x800)!=r.secondFormat)return false;
+            r.global.read(r.secondOff+0x800)!=r.secondFormat ||
+            r.global.read(r.cbarOff)!=r.cbar || r.global.read(r.secondOff)!=r.secondAttr)return false;
         for(unsigned i=0;i<slots;++i)
             if(r.global.read(0x800+4*i)!=smr[i] ||
                ((smr[i]>>31) && r.global.read(0xc00+4*i)!=s2cr[i]))return false;
@@ -294,21 +304,31 @@ struct DomainView {
            (r.second.read(0x58)&cbFaultBits))return -240;
         gaokun_usb_log("MPDOMAIN begin=1 slots=%u banks=%u live=0",slots,banks);
         gaokun_usb_checkpoint();
-        unsigned active=0;
+        unsigned active=0,peerC0=0,peerC1=0,other=0,mpMatches=0;
         for(unsigned i=0;i<slots;++i) {
             const unsigned m=smr[i]=r.global.read(0x800+4*i);
             if(m==UINT32_MAX)return -241;
             if(!(m>>31))continue;
             ++active;
+            if(!((m^mp.sid)&0x7fffu&~(m>>16)))++mpMatches;
             const unsigned sc=s2cr[i]=r.global.read(0xc00+4*i);
             const unsigned type=(sc>>16)&3,bank=sc&255;
             if(type==3 || (type==translate && bank>=banks))return -241;
-            if(type==translate)++direct[bank];
+            if(type!=translate)continue;
+            ++direct[bank];
+            if(bank!=r.cb || i==r.slot)continue;
+            // sc8280xp.dtsi: USB0 and USB1 are distinct from USB2 MP.
+            // Count only exact, valid selectors. Never infer peers by count.
+            if(exactSid(m,c0.sid))++peerC0;
+            else if(exactSid(m,c1.sid))++peerC1;
+            else ++other;
         }
         if(smr[r.slot]!=r.smr || s2cr[r.slot]!=r.s2cr)return -242;
-        const bool exact=r.smr==(0x80000000u|mp.sid);
+        const bool exact=exactSid(r.smr,mp.sid);
         gaokun_usb_log("MPSTREAM active=%u exact=%u mask=%x cb6refs=%u cb126refs=%u",
             active,unsigned(exact),(r.smr>>16)&0x7fff,direct[6],direct[126]);
+        gaokun_usb_log("MPPEER matches=%u c0=%u c1=%u other=%u shared=%u",
+            mpMatches,peerC0,peerC1,other,unsigned(direct[6]>1));
         gaokun_usb_checkpoint();
         // GR1.CBAR only. Include even dormant links when excluding targets.
         for(unsigned i=0;i<banks;++i) {
@@ -324,27 +344,51 @@ struct DomainView {
         // Only count unreferenced banks above reserved CB15, excluding
         // the last bank. These observations confer no ownership.
         unsigned unreferenced=0,highest=banks;
-        for(unsigned i=16;i<126;++i)if(!direct[i] && !linked[i]) {
+        for(unsigned i=16;i<126;++i)if(candidateIndex(i,direct[i],linked[i])) {
             ++unreferenced;
             highest=i;
         }
         gaokun_usb_log("MPREF cb6links=%u cb126links=%u unref=%u highest=%u",
             linked[6],linked[126],unreferenced,highest);
         gaokun_usb_checkpoint();
-        if(!exact || direct[6]!=1 || linked[6])return -244;
+        if(!exact || mpMatches!=1 || r.kind!=translate ||
+           direct[6]!=1+peerC0+peerC1+other || linked[6])return -244;
         if(!unreferenced)return -245;
-        // Only the one shortlisted bank. No writes, no clearing faults.
-        Window candidate;
-        if(!candidate.open(apps+aperture/2+highest*4096,0x5c,true))return -246;
-        const unsigned ctl=candidate.read(0),fsr=candidate.read(0x58);
-        const bool valid=ctl!=UINT32_MAX && fsr!=UINT32_MAX && (ctl || fsr || attr[highest]);
-        gaokun_usb_log("MPBANK cb=%u valid=%u type=%u enabled=%u fault=%u claimed=0",
-            highest,unsigned(valid),contextType(attr[highest]),ctl&1,unsigned((fsr&cbFaultBits)!=0));
-        if(!valid || !disabled(ctl,fsr) || contextType(attr[highest])==3)return -246;
-        if(!unchanged(r) || ctl!=candidate.read(0) || fsr!=candidate.read(0x58))return -242;
-        return 0;
+        // Bound new reads to the three highest non-referenced candidates.
+        // Do not access enabled or nested banks further. A zero window
+        // may be RAZ/WI, never count it as a successful observation.
+        unsigned examined=0;
+        for(unsigned i=highest;i>=16 && examined<3;--i) {
+            if(!candidateIndex(i,direct[i],linked[i]) || contextType(attr[i])==3)continue;
+            if(!unchanged(r))return -242;
+            ++examined;
+            gaokun_usb_log("MPLOOK cb=%u rank=%u refs=%u links=%u",i,examined,direct[i],linked[i]);
+            gaokun_usb_checkpoint();
+            Window candidate;
+            if(!candidate.open(apps+aperture/2+i*4096,0x5c,true))return -246;
+            const unsigned ctl=candidate.read(0);
+            if(ctl==UINT32_MAX)return -246;
+            if(ctl&1) {
+                gaokun_usb_log("MPSKIP cb=%u enabled=1",i);
+                continue;
+            }
+            const unsigned fsr=candidate.read(0x58);
+            const unsigned fmt=r.global.read(0x1800+4*i);
+            if(fsr==UINT32_MAX || fmt==UINT32_MAX)return -246;
+            const bool valid=ctl || fsr || attr[i] || fmt;
+            if(!unchanged(r) || ctl!=candidate.read(0) || fsr!=candidate.read(0x58) ||
+               fmt!=r.global.read(0x1800+4*i))return -242;
+            gaokun_usb_log("MPBANK cb=%u valid=%u type=%u enabled=0 fault=%u claimed=0 va64=%u",
+                i,unsigned(valid),contextType(attr[i]),unsigned((fsr&cbFaultBits)!=0),fmt&1);
+            if(valid && disabled(ctl,fsr))return 0;
+        }
+        return -246;
     }
 };
+static_assert(DomainView::exactSid(0x80000800u,mp.sid));
+static_assert(!DomainView::exactSid(0x80200800u,mp.sid));
+static_assert(DomainView::candidateIndex(123,0,0) && !DomainView::candidateIndex(123,1,0));
+static_assert(!DomainView::candidateIndex(123,0,1) && !DomainView::candidateIndex(126,0,0));
 
 // Inactive, XNU-owned tables only. Never give this graph to the live
 // firmware route. The SMMU, xHCI and IRQ state are not programmed here.
