@@ -4,6 +4,7 @@
 // and the local Piano-derived one-command diagnostic. Never program an
 // SMMU register or use a firmware pointer. No USB requests or input data.
 #include "GaokunUsb.h"
+#include "ArmSmmu4KTableMemory.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/task.h>
 #include <kern/clock.h>
@@ -30,6 +31,10 @@ bool contextCheckRequested() {
 bool nestedCheckRequested() {
     unsigned requested=0;
     return PE_parse_boot_argn("gaokun-usb-s2",&requested,sizeof(requested)) && requested==1;
+}
+bool domainAuditRequested() {
+    unsigned requested=0;
+    return PE_parse_boot_argn("gaokun-usb-audit",&requested,sizeof(requested)) && requested==1;
 }
 
 namespace {
@@ -229,7 +234,7 @@ struct ProbePage {
         p[off/4]=uint32_t(value);
         p[off/4+1]=uint32_t(value>>32);
     }
-    bool allocate() {
+    bool allocate(bool ring=true) {
         if(PAGE_SIZE!=page)return false;
         const IOOptionBits options=IOOptionBits(kIODirectionInOut)|kIOMemoryMapperNone|
             kIOMemoryHostPhysicallyContiguous|kIOMapWriteCombineCache;
@@ -243,6 +248,7 @@ struct ProbePage {
            ((bus|uintptr_t(p))&(page-1)) ||
            (pmap_cache_attributes(ppnum_t(atop(bus)))&VM_WIMG_MASK)!=VM_WIMG_WCOMB)return false;
         for(unsigned i=0;i<page/4;++i)p[i]=0;
+        if(!ring)return true;
         put(dcbaaOff,bus+arrayOff);
         put(arrayOff,bus+pad0);
         put(arrayOff+8,bus+pad1);
@@ -254,6 +260,132 @@ struct ProbePage {
         return true;
     }
 };
+
+// The #7290 route is still live in firmware. Do not label a disabled
+// context as free: a CBAR link can refer to it without a direct S2CR.
+// Keep the global descriptor snapshot off the kernel stack. The USB
+// worker runs exactly once. No addresses or VM identifiers are logged.
+struct DomainView {
+    static constexpr unsigned slots=212,banks=127;
+    unsigned smr[slots],s2cr[slots],attr[banks];
+    unsigned direct[banks],linked[banks];
+    bool unchanged(const Route &r) const {
+        if(r.global.read(0)!=r.control || r.global.read(0x48) ||
+           r.bank.read(0)!=r.sctlr || r.second.read(0)!=r.secondCtl ||
+           (r.bank.read(0x58)&cbFaultBits) || (r.second.read(0x58)&cbFaultBits) ||
+           r.global.read(r.cbarOff+0x800)!=r.firstFormat ||
+           r.global.read(r.secondOff+0x800)!=r.secondFormat)return false;
+        for(unsigned i=0;i<slots;++i)
+            if(r.global.read(0x800+4*i)!=smr[i] ||
+               ((smr[i]>>31) && r.global.read(0xc00+4*i)!=s2cr[i]))return false;
+        for(unsigned i=0;i<banks;++i)
+            if(r.global.read(0x1000+4*i)!=attr[i])return false;
+        return r.global.read(0)==r.control && !r.global.read(0x48);
+    }
+    int capture(const Route &r) {
+        // Only the observed legacy 15-bit SMR geometry and clean nested
+        // CB6 -> CB126 route. Never inspect TTBRs, fault addresses or
+        // contents of any firmware mapping.
+        if(!r.secondOff || !r.second.mapping || r.matches!=1 || r.slot!=8 || r.cb!=6 ||
+           nextContext(r.cbar)!=126 || r.id0!=0x7c017ed4u || r.id1!=0x6000007fu ||
+           r.id2!=0x5111 || r.control!=0x210406 || !(r.secondCtl&1) ||
+           !(r.firstFormat&1) || !(r.secondFormat&1) ||
+           r.global.read(0x48) || (r.bank.read(0x58)&cbFaultBits) ||
+           (r.second.read(0x58)&cbFaultBits))return -240;
+        gaokun_usb_log("MPDOMAIN begin=1 slots=%u banks=%u live=0",slots,banks);
+        gaokun_usb_checkpoint();
+        unsigned active=0;
+        for(unsigned i=0;i<slots;++i) {
+            const unsigned m=smr[i]=r.global.read(0x800+4*i);
+            if(m==UINT32_MAX)return -241;
+            if(!(m>>31))continue;
+            ++active;
+            const unsigned sc=s2cr[i]=r.global.read(0xc00+4*i);
+            const unsigned type=(sc>>16)&3,bank=sc&255;
+            if(type==3 || (type==translate && bank>=banks))return -241;
+            if(type==translate)++direct[bank];
+        }
+        if(smr[r.slot]!=r.smr || s2cr[r.slot]!=r.s2cr)return -242;
+        const bool exact=r.smr==(0x80000000u|mp.sid);
+        gaokun_usb_log("MPSTREAM active=%u exact=%u mask=%x cb6refs=%u cb126refs=%u",
+            active,unsigned(exact),(r.smr>>16)&0x7fff,direct[6],direct[126]);
+        gaokun_usb_checkpoint();
+        // GR1.CBAR only. Include even dormant links when excluding targets.
+        for(unsigned i=0;i<banks;++i) {
+            const unsigned v=attr[i]=r.global.read(0x1000+4*i);
+            if(v==UINT32_MAX)return -243;
+            if(contextType(v)==3) {
+                const unsigned dest=nextContext(v);
+                if(dest>=banks || dest==i)return -243;
+                ++linked[dest];
+            }
+        }
+        if(attr[6]!=r.cbar || attr[126]!=r.secondAttr || !unchanged(r))return -242;
+        // Only count unreferenced banks above reserved CB15, excluding
+        // the last bank. These observations confer no ownership.
+        unsigned unreferenced=0,highest=banks;
+        for(unsigned i=16;i<126;++i)if(!direct[i] && !linked[i]) {
+            ++unreferenced;
+            highest=i;
+        }
+        gaokun_usb_log("MPREF cb6links=%u cb126links=%u unref=%u highest=%u",
+            linked[6],linked[126],unreferenced,highest);
+        gaokun_usb_checkpoint();
+        if(!exact || direct[6]!=1 || linked[6])return -244;
+        if(!unreferenced)return -245;
+        // Only the one shortlisted bank. No writes, no clearing faults.
+        Window candidate;
+        if(!candidate.open(apps+aperture/2+highest*4096,0x5c,true))return -246;
+        const unsigned ctl=candidate.read(0),fsr=candidate.read(0x58);
+        const bool valid=ctl!=UINT32_MAX && fsr!=UINT32_MAX && (ctl || fsr || attr[highest]);
+        gaokun_usb_log("MPBANK cb=%u valid=%u type=%u enabled=%u fault=%u claimed=0",
+            highest,unsigned(valid),contextType(attr[highest]),ctl&1,unsigned((fsr&cbFaultBits)!=0));
+        if(!valid || !disabled(ctl,fsr) || contextType(attr[highest])==3)return -246;
+        if(!unchanged(r) || ctl!=candidate.read(0) || fsr!=candidate.read(0x58))return -242;
+        return 0;
+    }
+};
+
+// Inactive, XNU-owned tables only. Never give this graph to the live
+// firmware route. The SMMU, xHCI and IRQ state are not programmed here.
+int auditPage() {
+    ProbePage arena,backing;
+    if(!arena.allocate() || !backing.allocate(false) ||
+       arena.bus==backing.bus || arena.p==backing.p)return -247;
+    constexpr unsigned granule=4096,capacity=page/granule;
+    static_assert(capacity==4 && cmdRing==0 && events==granule);
+    // Restrict the device address range to one 16K allocation. Command
+    // TRBs are read-only. The event page and scratchpads permit writeback.
+    // All four leaves are non-executable and Normal-NC.
+    const ArmSmmu4KRange ranges[]={
+        {arena.bus,arena.bus,granule,ArmSmmu4KRead,0,3},
+        {arena.bus+granule,arena.bus+granule,page-granule,ArmSmmu4KRead|ArmSmmu4KWrite,0,3}
+    };
+    auto *words=static_cast<uint64_t *>(backing.mem->getBytesNoCopy());
+    const ArmSmmu4KConfig config={36,36,backing.bus,capacity};
+    ArmSmmu4KResult built{};
+    const auto build=ArmSmmu4KBuild(&config,ranges,2,words,capacity,&built);
+    __asm__ volatile("dsb sy":::"memory");
+    if(build || built.table_pages!=3 || built.leaf_pages!=capacity ||
+       built.start_level!=1 || built.root_physical!=backing.bus)return -248;
+    ArmSmmu4KTableMemory tables{};
+    tables.count=1;
+    tables.pools[0]={words,backing.bus,capacity};
+    ArmSmmu4KTableIo io{};
+    if(ArmSmmu4KBindTableMemory(&tables,&io))return -249;
+    uint8_t seen[capacity]={};
+    const ArmSmmu4KAuditRegion expected={ranges,2,capacity,capacity*512,seen,sizeof seen};
+    ArmSmmu4KTableAuditResult result{};
+    const auto audit=ArmSmmu4KAuditTables(&io,&config,&built,&expected,backing.bus,&result);
+    gaokun_usb_log("MPPT rc=%u complete=%u tables=%u leaves=%u reads=%u high=%u active=0",
+        unsigned(audit),result.complete,unsigned(result.table_pages),unsigned(result.leaf_pages),
+        unsigned(result.descriptor_reads),unsigned(arena.bus>>32!=0));
+    if(audit || !result.complete || result.table_pages!=3 || result.leaf_pages!=capacity ||
+       result.descriptor_reads!=3*512)return -250;
+    // Verify the unused part of the table allocation is still empty.
+    for(unsigned i=3*512;i<capacity*512;++i)if(words[i])return -250;
+    return 0;
+}
 
 uint64_t usec() {
     uint64_t ns=0;
@@ -344,6 +476,8 @@ struct Trial {
 
 int qualifyMP(bool runCommand,Window &context,Window &stage2) {
     if(!ml_get_interrupts_enabled())return -218;
+    const bool audit=domainAuditRequested();
+    if(audit && runCommand)return -209;
     Controller clocks;
     Trial test;
     Route route(context,stage2);
@@ -355,6 +489,16 @@ int qualifyMP(bool runCommand,Window &context,Window &stage2) {
         unsigned(runCommand),unsigned(vm_first_phys<(1ull<<32)),width,initial,mp.sid);
     gaokun_usb_checkpoint();
     const int path=route.inspect();
+    if(audit) {
+        static DomainView snapshot{};
+        const int refs=path==-237?snapshot.capture(route):-240;
+        gaokun_usb_checkpoint();
+        const int tables=auditPage();
+        gaokun_usb_log("MPPLAN refs=%d tables=%d attached=0",refs,tables);
+        gaokun_usb_checkpoint();
+        // An audit result never authorizes a hardware handoff.
+        return path?path:-240;
+    }
     if(path || !runCommand)return path;
     if(width<36 || width>64 || (initial&busErrors) ||
        test.core.read(8)!=0x140000f1 || test.core.read(0x28)!=1)return -219;

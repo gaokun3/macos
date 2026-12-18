@@ -20,6 +20,7 @@ from device import OUT
 from device_package import (
     BACKUP,
     D31,
+    MP_AUDIT,
     MP_CB,
     MP_CHECK,
     MP_S2,
@@ -263,6 +264,22 @@ def deployment(slot, *, installed, reference=None, flags=""):
                     )
                 ),
                 "selected image lacks nested MP qualification",
+            )
+        if MP_AUDIT in options(flags):
+            require(
+                MP_AUDIT.encode() + b"\0" in image
+                and all(
+                    m in image
+                    for m in (
+                        b"MPDOMAIN begin=",
+                        b"MPSTREAM active=",
+                        b"MPREF cb6links=",
+                        b"MPBANK cb=",
+                        b"MPPT rc=",
+                        b"MPPLAN refs=",
+                    )
+                ),
+                "selected image lacks isolated MP domain audit",
             )
     if PMAP_SLICE in options(flags):
         image = (root / D31).read_bytes()

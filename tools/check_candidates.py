@@ -10,6 +10,7 @@ from device_package import (
     D30_MASKED_BSD,
     D31,
     MASKED_BSD,
+    MP_AUDIT,
     MP_CB,
     MP_CHECK,
     MP_S2,
@@ -125,7 +126,32 @@ def check_mp_menus():
             nested == context and len(nested["entry"][0]["args"]) < 1000,
             "MP stage-2 option changed other arguments",
         )
+        if mode == 2:
+            audit = tomllib.loads(
+                menu(
+                    "D39",
+                    single=True,
+                    flags=flags + f" {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1 {MP_AUDIT}=1",
+                ).decode()
+            )
+            nested["entry"][0]["args"] += f" {MP_AUDIT}=1"
+            require(
+                nested == audit and len(audit["entry"][0]["args"]) < 1000,
+                "MP domain audit changed other arguments",
+            )
     for release, flags in (
+        (
+            "D39",
+            f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1 {MP_AUDIT}=1",
+        ),
+        (
+            "D39",
+            f"gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1 {MP_AUDIT}=1",
+        ),
+        (
+            "D39",
+            f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1 {MP_AUDIT}=1 {PMAP_SLICE}=1",
+        ),
         ("D39", f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_S2}=1"),
         ("D39", f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=0 {MP_S2}=1"),
         (
@@ -253,6 +279,13 @@ def check():
                         b"MPS2 valid=",
                         b"MPS2POST stable=",
                         b"MPS2LIVE enabled=",
+                        MP_AUDIT.encode() + b"\0",
+                        b"MPDOMAIN begin=",
+                        b"MPSTREAM active=",
+                        b"MPREF cb6links=",
+                        b"MPBANK cb=",
+                        b"MPPT rc=",
+                        b"MPPLAN refs=",
                         b"cover ring policy=",
                         b"attr=%u rx=%u",
                     )

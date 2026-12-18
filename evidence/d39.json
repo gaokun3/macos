@@ -1,10 +1,10 @@
 {
   "release": "D39",
-  "qualification": "D39 #7290 verified a clean desktop boot and a guarded stop on enabled stage 2 CB126. No USB command submitted. Device addressing still unresolved.",
+  "qualification": "Isolated MP audit deployed and independently verified on p5 after #7290. No physical results for the inactive table and reference audit on 21f69417 at installation. No bank is claimed or programmed.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676",
-    "bytes": 143065088,
+    "sha256": "21f69417c053c6e3159ee22435160ce5f96887bfb21f8710a9f9df3d8c5eafaf",
+    "bytes": 143081472,
     "closure_count": 88,
     "page_bytes": 16384,
     "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
@@ -12,14 +12,14 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "251f3cbb63c1db5bbcbd2194b459f8a4e1de09737265e6a443ea08f3dc29ee52",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "21f69417c053c6e3159ee22435160ce5f96887bfb21f8710a9f9df3d8c5eafaf",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "05095d34e5860b27945c60152838d91e8aa412c619525addccc018eea12064dc",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": true,
+  "boot_tested": false,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -41,7 +41,7 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
+  "previous": "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
@@ -67,12 +67,12 @@
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-cover=1",
-    "gaokun-usb-wc=1",
+    "gaokun-cover=2",
     "gaokun-usb-gfsr=1",
     "gaokun-usb-check=1",
     "gaokun-usb-cb=1",
-    "gaokun-usb-s2=1"
+    "gaokun-usb-s2=1",
+    "gaokun-usb-audit=1"
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
@@ -131,29 +131,29 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d32.macho": "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "251f3cbb63c1db5bbcbd2194b459f8a4e1de09737265e6a443ea08f3dc29ee52",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "3f9d71a854c99e746085d9c559c84470f58f5b111e4d5eb46a61ffb25a19e8ac"
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "21f69417c053c6e3159ee22435160ce5f96887bfb21f8710a9f9df3d8c5eafaf",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "05095d34e5860b27945c60152838d91e8aa412c619525addccc018eea12064dc",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "d75c2c5d5e694cd7258e8b74572a821755cbdc7b6ad0c4360e07b8d1e5e4e4b8"
   },
   "selected_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-cover=1",
-    "gaokun-usb-wc=1",
+    "gaokun-cover=2",
     "gaokun-usb-gfsr=1",
     "gaokun-usb-check=1",
     "gaokun-usb-cb=1",
-    "gaokun-usb-s2=1"
+    "gaokun-usb-s2=1",
+    "gaokun-usb-audit=1"
   ],
-  "journal_after": 7194,
-  "journal_sha256_before": "51532e1285b812c8dc39bedf3b737ab318720ce62da4f8804d1f15334bddd445",
+  "journal_after": 7290,
+  "journal_sha256_before": "1b5d4465c2956542e70423d8edf3695892354c85d91f6cea03ac2746c0f8be3b",
   "journal_unchanged": true,
   "verified_files": 9,
-  "free_bytes_after": 186060800,
+  "free_bytes_after": 186044416,
   "physical": [
     {
       "boot": 6313,
@@ -1927,7 +1927,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": true,
+  "current_options_boot_tested": false,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -2346,5 +2346,195 @@
     "journal_unchanged": true,
     "journal_after": 7194,
     "observed_boot": 7290
+  },
+  "mp_linux": {
+    "source": "Ubuntu p12, read-only sysfs, device tree, kernel log, config and xHCI debugfs; 2026-12-18, after XNU #7290",
+    "linux": "7.4.0-rc7-gaokun3-1",
+    "cpu_page_bytes": 4096,
+    "boot_el": 2,
+    "mp": {
+      "controller": "a400000.usb",
+      "driver": "dwc3",
+      "irq_intid": 165,
+      "irq_trigger": "level",
+      "irq_samples": [
+        4908,
+        5441
+      ],
+      "dma_coherent_property": [
+        false,
+        false,
+        false,
+        false
+      ],
+      "sid": 2048,
+      "group": 9,
+      "members": [
+        "a400000.usb"
+      ],
+      "domain": "DMA",
+      "reserved_region_types": [
+        "msi"
+      ],
+      "cmd_iova_bits": [
+        36,
+        36
+      ],
+      "event_iova_bits": [
+        36,
+        36
+      ],
+      "registers": {
+        "HCSPARAMS1": "0x6000340",
+        "HCSPARAMS2": "0x140000f1",
+        "HCCPARAMS1": "0x120ffe5",
+        "USBCMD": "0x5",
+        "USBSTS": "0x10",
+        "PAGESIZE": "0x1",
+        "DCBAAP_HIGH_nonzero": true,
+        "CONFIG": "0x40",
+        "IR0_IMAN": "0x2",
+        "IR0_ERSTSZ": "0x2",
+        "IR0_ERSTBA_HIGH_nonzero": true,
+        "IR0_ERDP_HIGH_nonzero": true
+      },
+      "cover": {
+        "port": 3,
+        "speed_mbps": 12,
+        "interfaces": [
+          {
+            "if": "00",
+            "class": "03",
+            "driver": "usbhid",
+            "ep": [
+              [
+                "ep_83",
+                "0040",
+                "1ms"
+              ],
+              [
+                "ep_06",
+                "0040",
+                "1ms"
+              ]
+            ]
+          },
+          {
+            "if": "01",
+            "class": "ff",
+            "driver": null,
+            "ep": [
+              [
+                "ep_02",
+                "0040",
+                "0ms"
+              ],
+              [
+                "ep_85",
+                "0040",
+                "0ms"
+              ]
+            ]
+          },
+          {
+            "if": "02",
+            "class": "03",
+            "driver": "usbhid",
+            "ep": [
+              [
+                "ep_04",
+                "0040",
+                "1ms"
+              ],
+              [
+                "ep_81",
+                "0040",
+                "1ms"
+              ]
+            ]
+          }
+        ],
+        "hid_drivers": {
+          "0": "hid-generic",
+          "2": "hid-multitouch"
+        }
+      }
+    },
+    "iommu": {
+      "model": "MMU-500 SMMUv2",
+      "aperture_base": "0x15000000",
+      "groups": 212,
+      "banks": 127,
+      "stage2_only": 0,
+      "stage1_bits": [
+        36,
+        36
+      ],
+      "stage2_bits": [
+        36,
+        36
+      ],
+      "default_domain": "Translated",
+      "invalidation": "strict",
+      "cp_nonpixel_bank": 15,
+      "disable_bypass": true,
+      "force_stage": 0,
+      "iommu_debugfs": false,
+      "rmr_entries_retained": 0
+    },
+    "reference_source": {
+      "checkout": "fc0dc32e1664ed38a7dc94921d571edeb8f6db72",
+      "source_match": "gaokun3-dev/linux linux-7.4.y-gaokun-android",
+      "arm_smmu_blob": "8d50a4ad221ddce5ddcde617b19d0eac8b8aa5e8",
+      "qcom_blob": "689039a2b74dc1c16bef7c05af28830963a054b7"
+    },
+    "scope": "Linux uses device addresses above 4 GiB in its own translated domain. This does not prove an identity mapping, ownership of any particular bank on XNU, or the cause of #7010. Linux group numbers and IRQ numbers may vary. The RMR count is not a census of active hardware routes."
+  },
+  "mp_domain_audit": {
+    "kernel": "21f69417c053c6e3159ee22435160ce5f96887bfb21f8710a9f9df3d8c5eafaf",
+    "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
+    "options": [
+      "gaokun-digitizer=1",
+      "gaokun-ec=1",
+      "gaokun-buttons=1",
+      "gaokun-cover=2",
+      "gaokun-usb-gfsr=1",
+      "gaokun-usb-check=1",
+      "gaokun-usb-cb=1",
+      "gaokun-usb-s2=1",
+      "gaokun-usb-audit=1"
+    ],
+    "menu_sha256": "d75c2c5d5e694cd7258e8b74572a821755cbdc7b6ad0c4360e07b8d1e5e4e4b8",
+    "previous_boot": 7290,
+    "verified_local_files": 9,
+    "rollback_boot": 5331,
+    "rollback_verified_both_slots": true,
+    "deployed": true,
+    "boot_tested": false,
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "candidate_packages": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 177,
+      "native_imports": 304,
+      "usb_pipe_methods": 4,
+      "journal_replay": [
+        6646,
+        6738,
+        6822,
+        6929,
+        7010,
+        7094,
+        7194,
+        7290
+      ]
+    },
+    "qualification": "Isolated MP audit deployed and independently verified on p5 after #7290. No physical results for the inactive table and reference audit on 21f69417 at installation. No bank is claimed or programmed.",
+    "active_mode": 2,
+    "verified_files": 9,
+    "journal_unchanged": true,
+    "journal_after": 7290
   }
 }

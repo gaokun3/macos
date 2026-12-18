@@ -587,6 +587,12 @@ def mp_qualification(events):
         "MPS2ATTR",
         "MPS2",
         "MPS2POST",
+        "MPDOMAIN",
+        "MPSTREAM",
+        "MPREF",
+        "MPBANK",
+        "MPPT",
+        "MPPLAN",
         "MPPROBE",
         "MPTEST",
         "MPSTOP",
@@ -602,6 +608,7 @@ def mp_qualification(events):
                 "used",
                 "high",
                 "sid",
+                "mask",
                 "cr0",
                 "id0",
                 "id1",
@@ -620,6 +627,37 @@ def mp_qualification(events):
             fields[f"{name}.{key}"] = value
     if not fields:
         return None
+    # This run can qualify an inactive CPU-built graph. It never leases
+    # a bank, submits a command or proves a live device mapping.
+    if any(k.startswith(("MPDOMAIN.", "MPPLAN.", "MPPT.")) for k in fields):
+        fields["audit_only"] = True
+        fields["inactive_tables_verified"] = all(
+            fields.get(k) == v
+            for k, v in {
+                "MPAUDIT.active": 0,
+                "MPGATE.host": 0,
+                "MPPLAN.attached": 0,
+                "MPPLAN.tables": 0,
+                "MPPT.rc": 0,
+                "MPPT.complete": 1,
+                "MPPT.tables": 3,
+                "MPPT.leaves": 4,
+                "MPPT.reads": 1536,
+                "MPPT.active": 0,
+            }.items()
+        )
+        fields["unclaimed_candidate_observed"] = (
+            fields.get("MPPLAN.refs") == 0
+            and fields.get("MPBANK.claimed") == 0
+            and fields.get("MPSTREAM.exact") == 1
+            and fields.get("MPSTREAM.cb6refs") == 1
+            and fields.get("MPREF.cb6links") == 0
+            and fields.get("MPBANK.valid") == 1
+            and fields.get("MPBANK.enabled") == 0
+            and fields.get("MPBANK.fault") == 0
+            and 16 <= fields.get("MPBANK.cb", -1) < 126
+            and fields.get("MPBANK.cb") == fields.get("MPREF.highest")
+        )
     route = fields.get("MPPATH.type")
     if route is not None and fields.get("MPPATH.hits", 2) <= 1:
         fields["route"] = {0: "translation", 1: "bypass", 2: "fault"}.get(
@@ -697,7 +735,8 @@ def mp_qualification(events):
             for k, v in (("db", 1), ("type", 33), ("code", 1), ("match", 1))
         )
     fields["gate_passed"] = (
-        fields.get("MPGATE.host") == 1
+        not fields.get("audit_only")
+        and fields.get("MPGATE.host") == 1
         and fields.get("MPGATE.rc") == 0
         and (fields.get("route") == "bypass" or context_ok)
         and fields.get("command_completed") is True
@@ -1334,6 +1373,13 @@ def main():
     if "mp_qualification" in summary:
         mp = summary["mp_qualification"]
         print("MP route and first command", mp)
+        if mp.get("audit_only"):
+            print(
+                "MP isolated audit, inactive tables verified",
+                mp["inactive_tables_verified"],
+                "unclaimed candidate observed",
+                mp["unclaimed_candidate_observed"],
+            )
         if mp.get("stopped_before_dma"):
             print(
                 "MP guard stopped before DMA, no command attempted.",

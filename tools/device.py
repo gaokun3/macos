@@ -43,6 +43,7 @@ def modules(tree, out, cc):
         f"-I{out}",
         f"-I{OUT}",
         f"-I{tree}/build/storage-abi/include",
+        f"-I{X}/kits/ArmSmmu4K",
         f"-I{M}",
         "-mgeneral-regs-only",
         "-Wframe-larger-than=4096",

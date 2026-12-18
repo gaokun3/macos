@@ -2,11 +2,37 @@
 
 [D39 实机记录](../../evidence/d39.json) 的 #6738、#6822 共用 `2f1af431`。保留原生触控、EC 和按键。菜单不带 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`。不改 XNU 超时、调度、页表、壁纸和登录策略。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
 
+## 当前部署与验证范围
+
+D39 `21f69417` 已在 #7290 后更新到 p5 唯一启动项，回读 9/9，保留 #5331 本地回退。尚无该内核的实机结果。接好磁吸盖，手动冷启动，进入登录界面或桌面后保持约 10 秒再回 p12。磁吸盖在隔离检查时没有输入，免试打字。若卡住、重启或异常发热就结束。只读取大于 #7290 的新记录。
+
+## Ubuntu p12 实机对照
+
+[本次采集](../../evidence/d39.json) 的 `mp_linux` 来自 p12 的 sysfs、设备树、内核配置、启动日志和 USB debugfs，未读写 /dev/mem，未读取任何键盘输入内容。
+
+- EL2、Linux 7.4.0-rc7-gaokun3-1、4 KiB CPU 页。MP 独占 IOMMU 组 9，类型 DMA，默认翻译和严格失效，未启用 IOMMU debugfs。流为 0x800，掩码为零。设备树从 MP 到根都未声明 dma-coherent。页表遍历的一致性与 USB 传输的一致性分开判断。
+- 鉴别驱动的地址宽度时，[命令环和事件环](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci-debugfs.c#L166-L188) 的入队和出队 DMA 地址均使用 36 位。DCBAAP、ERSTBA 和 ERDP 的高字非零。控制器支持高设备地址，不能推断相同数值的 XNU 物理页可达。参见 [Linux DMA 地址说明](https://docs.kernel.org/core-api/dma-api-howto.html#cpu-and-dma-addresses)。
+- GIC INTID 165 为电平中断，Linux IRQ 251 的两次计数为 4908 和 5441，不能由此计算帧率。华为 12d1:10b8 在 MP 端口 3，12 Mbps。接口 2 的 0x81、接口 0 的 0x83 均为 64 B、1 ms，分别绑定 hid-multitouch 与 hid-generic。
+- [Linux 的 preserved boot mappings 计数](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/arm/arm-smmu/arm-smmu.c#L2075-L2113) 在本机为 0，仅统计 IORT RMR。这不能证明固件未使用上下文。[Linux 初始化](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/arm/arm-smmu/arm-smmu.c#L1658-L1717) 会重置共享控制器并重设路由，本项目没有复刻该全局操作。
+
+## 隔离检查
+
+[GaokunMpCheck](native/GaokunMpCheck.cpp) 只允许在 `gaokun-cover=2` 下启用 `gaokun-usb-audit=1`。保留 HCRST 后停机和 -237 的保护。仅经只读映射查流表、GR1 属性和一个排除直接与嵌套引用后的候选上下文的 SCTLR/FSR。没有对 SMMU 编程，没有读取固件页表，访问受保护寄存器仍可能引起复位。
+
+| 记录 | 解释 |
+| --- | --- |
+| MPDOMAIN、MPSTREAM | 仅接受 #7290 的 212 个槽、127 个上下文及活动 CB6 → CB126 路径。核对目标是否 exact=1、mask=0、cb6refs=1。 |
+| MPREF、MPBANK | 区分直接引用与二级链接，排除低编号 0–15 和在用的 126。最高未引用候选还须关闭且无可见故障。claimed=0，不能据此认定已取得硬件所有权。 |
+| MPPT | 复用 ArmSmmu4K。仅映射一个 XNU 专用的 16 KiB WC 页。独立页存储三层 4 KiB 页表。首叶为只读命令环、其余三叶可读写，全部不可执行。期望 complete=1、tables=3、leaves=4、reads=1536、active=0。 |
+| MPPLAN | refs=0、tables=0 仅表示两项前置检查通过，attached=0。页表不生效，检查后释放两页。不会发 USB 命令、启动 AppleUSBXHCI 或触发接口枚举。 |
+
+refs=-240 至 -243 表示路径不符、寄存器不可读、状态变化或链接异常。-244 表示非精确或共享的流，-245 表示无候选，-246 表示候选不可确认。tables=-247 至 -250 分别表示分配、建表、绑定或核验失败。下次必须先确认可用映射及独立所有权，不能将检查成功作为写入授权。
+
 ## #7290 实机结果
 
 [D39 #7290](../../evidence/d39.json) 来自 p5 的唯一启动项 `83fbf0ef`。日志 SHA-256 为 `1b5d4465c2956542e70423d8edf3695892354c85d91f6cea03ac2746c0f8be3b`，103 条记录至 73.554 秒，无缺失、CRC 错误或 panic。41.679 秒首次观测到 Finder 和 Dock。七核在线，A690 离屏校验和持续桌面渲染均通过，用户提交 728 次、提交错误 0、完成拷屏 514 次。
 
-30.205 秒磁吸盖在 `stage=-5 rc=-237` 主动停下。没有申请测试环、敲门铃或启动 AppleUSBXHCI，接口 2 未枚举。不要让机主再用相同镜像和参数重跑。
+30.205 秒磁吸盖在 `stage=-5 rc=-237` 主动停下。没有申请测试环、敲门铃或启动 AppleUSBXHCI，接口 2 未枚举。无需重跑这一版本。
 
 | 核对项 | #7290 结果 | 可以确认的事实 |
 |---|---|---|
@@ -249,13 +275,13 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 
 在 Mac 仓库根目录运行。等平板回到 Ubuntu p12 并确认可以更新后再执行。首次由 D38 切到 D39 使用轮换槽，每次指定完整开关集合。不设置 BootNext，不自动重启。
 
-以下两种菜单仅供回查，#7290 已测完整模式。不要为重复采集而改 p5。沿用 D37 #5331 的独立回退包。
+以下菜单仅供回查。#7290 已测完整模式。当前已装隔离检查，无需重复写入。沿用 D37 #5331 的独立回退包。
 
 ```sh
 export HOST=192.168.6.188
 base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
-# 仅检查路由，在 HCRST 后停机
-# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1" && make verify
+# 当前已部署，检查引用及未启用的页表，HCRST 后保持停机
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-audit=1" && make verify
 # 在 #7194 的选项上增加嵌套上下文检查
 # make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1" && make verify
 ```
