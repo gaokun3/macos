@@ -54,6 +54,7 @@ MP_CHECK = "gaokun-usb-check"
 MP_CB = "gaokun-usb-cb"
 MP_S2 = "gaokun-usb-s2"
 MP_AUDIT = "gaokun-usb-audit"
+MP_POOL = "gaokun-usb-pool"
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -68,7 +69,16 @@ def options(raw):
             key not in values
             and (
                 (
-                    key in (*SWITCHES, *MP_SWITCHES, MP_CHECK, MP_CB, MP_S2, MP_AUDIT)
+                    key
+                    in (
+                        *SWITCHES,
+                        *MP_SWITCHES,
+                        MP_CHECK,
+                        MP_CB,
+                        MP_S2,
+                        MP_AUDIT,
+                        MP_POOL,
+                    )
                     and v in ("0", "1")
                 )
                 or token == "gaokun-cover=2"
@@ -78,6 +88,11 @@ def options(raw):
         )
         values[key] = v
     mode = values.get("gaokun-cover")
+    if MP_POOL in values:
+        require(
+            values.get(MP_AUDIT) == "1",
+            "MP pool inspection requires the isolated domain audit",
+        )
     if MP_AUDIT in values:
         require(
             mode == "2" and values.get(MP_S2) == "1",
@@ -113,6 +128,7 @@ def options(raw):
             MP_CB,
             MP_S2,
             MP_AUDIT,
+            MP_POOL,
         )
         if key in values
     }

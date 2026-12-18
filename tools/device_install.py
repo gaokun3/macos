@@ -23,6 +23,7 @@ from device_package import (
     MP_AUDIT,
     MP_CB,
     MP_CHECK,
+    MP_POOL,
     MP_S2,
     MP_SWITCHES,
     PMAP_SLICE,
@@ -280,6 +281,20 @@ def deployment(slot, *, installed, reference=None, flags=""):
                     )
                 ),
                 "selected image lacks isolated MP domain audit",
+            )
+        if MP_POOL in options(flags):
+            require(
+                MP_POOL.encode() + b"\0" in image
+                and all(
+                    m in image
+                    for m in (
+                        b"MPPEER matches=",
+                        b"MPPOOL s1=",
+                        b"MPBAND phase=",
+                        b"MPRESULT checked=",
+                    )
+                ),
+                "selected image lacks bounded MP pool inspection",
             )
     if PMAP_SLICE in options(flags):
         image = (root / D31).read_bytes()

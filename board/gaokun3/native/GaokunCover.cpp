@@ -643,7 +643,8 @@ bool publish() {
         stage(-1,-208);
         return false;
     }
-    if((gkusb::domainAuditRequested() && (host || !gkusb::nestedCheckRequested())) ||
+    if((gkusb::poolAuditRequested() && !gkusb::domainAuditRequested()) ||
+       (gkusb::domainAuditRequested() && (host || !gkusb::nestedCheckRequested())) ||
        (gkusb::nestedCheckRequested() && !gkusb::contextCheckRequested()) ||
        (gkusb::contextCheckRequested() && !check) ||
        (check && (!faultRequested || lowRequested || (host && !wcRequested)))) {

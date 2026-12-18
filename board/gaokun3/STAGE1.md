@@ -4,7 +4,24 @@
 
 ## 当前部署与验证范围
 
-D39 `119d0d2f` 已在 #7393 后更新到 p5 唯一启动项，回读 9/9，保留 #5331 本地回退。尚无该内核的实机结果。接好磁吸盖，手动冷启动，进入登录界面或桌面后保持约 10 秒再回 p12。磁吸盖在隔离检查时没有输入，免试打字。若卡住、重启或异常发热就结束。只读取大于 #7393 的新记录。
+D39 `119d0d2f` 已完成隔离检查。新内核 `6bf34178` 已通过本地编译、ABI、9 个候选包和 #5331 回退核验，尚未实机验证。保持隔离模式，不启用键盘和触控板。最新实机记录为 #7499，无需重跑旧镜像。
+
+## #7499 实机结果
+
+[D39 #7499](../../evidence/d39.json) 的 SHA-256 为 `1b8bf75ce85d463b4c930388b7aa4401fbb470f77b40d7dad5d7c0d4cceb354d`。共 108 条记录至 66.519 秒，零丢失、零 CRC 错误、零 panic。43.299 秒首次采到 Finder 和 Dock，A690 桌面渲染通过。13 次主控采样均为停机。
+
+- 槽 8 精确匹配 MP 的 0x800。CB6 的另外两条引用分别精确匹配 C0 的 0x820 和 C1 的 0x860，未见其余引用。保留共享 CB6 和有 7 条二级链接的 CB126。
+- 在没有直接或嵌套引用的集合中，CB123、CB122、CB121 的 SCTLR.M 全为 1，因此跳过。旧检查达到三个候选的上限，返回 `refs=-246`。这不表示其余候选也已启用。不要倒序再试下一组三个。
+- `MPPT complete=1 tables=3 leaves=4 reads=1536 active=0`。单页映射只通过未启用状态的核验。没有向硬件提交命令，不能据此认定有 DMA 权限。
+
+## 一次筛选剩余候选
+
+`gaokun-usb-pool=1` 只允许和 `gaokun-cover=2 gaokun-usb-audit=1` 及完整路由检查同时使用。参考 [Linux 的递增分配顺序](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/iommu/arm/arm-smmu/arm-smmu.h#L466-L478)。保留固件配置，不套用 Linux 重置后的空闲位图。
+
+1. 确认源槽、两个 USB-C 共用者和二级链接数仍与 #7499 相符。若不同，返回 -253。仅筛选 CB16–120，排除直接或间接被引用的项。按编号优先检查 TYPE=1，再检查 CBAR 全零项。其他属性不进入候选。
+2. `MPPOOL` 分类总数应为 105。-251 表示没有符合策略的候选。每个非空区段先存 `MPBAND`。若 EL2 复位，检查点只能定位区段，不能由此认定某一编号触发复位。
+3. `MPRESULT` 汇总已启用、全零不可判定和故障状态。遇到首个可观察且重复检查稳定的候选即停。-252 表示通过筛选的条目全部检查完，仍未发现稳定候选。访问无效、路由变化则提前退出。不会切换流、写入 SMMU 或启动 USB。
+4. 只在同一次记录完整、`selected` 与 MPBANK 相符、`claimed=0`、`attached=0` 时报告观察到候选。即使成功也仍需确认平台分配权限、ASID、故障处理和独立资源归属。
 
 ## #7393 实机结果
 
@@ -27,13 +44,13 @@ D39 `119d0d2f` 已在 #7393 后更新到 p5 唯一启动项，回读 9/9，保�
 
 ## 隔离检查
 
-[GaokunMpCheck](native/GaokunMpCheck.cpp) 只允许在 `gaokun-cover=2` 下启用 `gaokun-usb-audit=1`。保留 HCRST 后停机和 -237 的保护。仅经只读映射查流表、GR1 属性和最多三个排除直接与嵌套引用后的候选上下文的 SCTLR/FSR。没有对 SMMU 编程，没有读取固件页表，访问受保护寄存器仍可能引起复位。
+[GaokunMpCheck](native/GaokunMpCheck.cpp) 只允许在 `gaokun-cover=2` 下启用 `gaokun-usb-audit=1`。保留 HCRST 后停机和 -237 的保护。仅经只读映射查流表、GR1 属性和筛选后候选的 SCTLR/FSR。没有对 SMMU 编程，没有读取固件页表，访问受保护寄存器仍可能引起复位。
 
 | 记录 | 解释 |
 | --- | --- |
 | MPDOMAIN、MPSTREAM | 仅接受 #7290 的 212 个槽、127 个上下文及活动 CB6 → CB126 路径。核对目标是否 exact=1、mask=0。cb6refs 是原上下文的引用数。 |
 | MPPEER | matches=1 表示匹配 MP 的选择器唯一。c0、c1 只统计精确匹配的其他 USB 流。other 保留未归属和带掩码的引用。 |
-| MPREF、MPLOOK、MPSKIP、MPBANK | 排除 0–15、126、存在直接或嵌套引用及 TYPE=3 的候选。按编号从高到低最多读三个，首个可读、关闭、稳定且无可见故障的候选即结束。读取失败或路由变化即停止。claimed=0，不能据此认定已取得硬件所有权。 |
+| MPREF、MPLOOK、MPSKIP、MPBANK | 排除 0–15、126、存在直接或嵌套引用及 TYPE=3 的候选。未开 pool 时按编号从高到低最多读三个，首个可读、关闭、稳定且无可见故障的候选即结束。读取失败或路由变化即停止。claimed=0，不能据此认定已取得硬件所有权。 |
 | MPPT | 复用 ArmSmmu4K。仅映射一个 XNU 专用的 16 KiB WC 页。独立页存储三层 4 KiB 页表。首叶为只读命令环、其余三叶可读写，全部不可执行。期望 complete=1、tables=3、leaves=4、reads=1536、active=0。 |
 | MPPLAN | refs=0、tables=0 仅表示两项前置检查通过，attached=0。页表不生效，检查后释放两页。不会发 USB 命令、启动 AppleUSBXHCI 或触发接口枚举。 |
 
@@ -291,13 +308,13 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 ```sh
 export HOST=192.168.6.188
 base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
-# 当前已部署，检查引用及未启用的页表，HCRST 后保持停机
-# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-audit=1" && make verify
+# 隔离模式，按 #7499 的实机证据筛选剩余候选，HCRST 后保持停机
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-audit=1 gaokun-usb-pool=1" && make verify
 # 在 #7194 的选项上增加嵌套上下文检查
 # make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1" && make verify
 ```
 
-以下步骤仅适用于后续已核验的新方案。新日志须大于 #7393。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
+以下步骤仅适用于后续已核验的新方案。新日志须大于 #7499。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。若只读检查阶段复位，停止访问 APPS SMMU，保留最后一个检查点。不要关闭检查后继续跑同样的完整主控启动。不要在 #7010 的内存布局上强制 32 位地址。
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
 

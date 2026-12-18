@@ -591,6 +591,9 @@ def mp_qualification(events):
         "MPSTREAM",
         "MPPEER",
         "MPREF",
+        "MPPOOL",
+        "MPBAND",
+        "MPRESULT",
         "MPLOOK",
         "MPSKIP",
         "MPBANK",
@@ -674,8 +677,22 @@ def mp_qualification(events):
         refs = fields.get("MPSTREAM.cb6refs")
         if refs is not None:
             fields["source_shared"] = refs > 1
+        if "MPPEER.matches" in fields:
+            fields["shared_with_both_usb_c"] = (
+                exact
+                and refs == 3
+                and fields.get("MPPEER.matches") == 1
+                and fields.get("MPPEER.shared") == 1
+                and fields.get("MPPEER.other") == 0
+                and fields.get("MPPEER.c0") == fields.get("MPPEER.c1") == 1
+            )
         if bank_checks:
             fields["bank_checks"] = bank_checks
+            fields["skipped_enabled_banks"] = [
+                b["look"]["cb"]
+                for b in bank_checks
+                if b.get("skipped", {}).get("enabled") == 1 and "cb" in b["look"]
+            ]
         candidate = fields.get("MPBANK.cb")
         if "MPPEER.matches" in fields:
             last = bank_checks[-1] if bank_checks else {}
@@ -701,6 +718,55 @@ def mp_qualification(events):
         else:
             source_ok = refs == 1
             target_ok = candidate == fields.get("MPREF.highest")
+        if any(k.startswith(("MPPOOL.", "MPBAND.", "MPRESULT.")) for k in fields):
+            # The pooled audit logs aggregate counts. A partial band or a
+            # previously printed MPBANK cannot qualify a candidate alone.
+            selected = fields.get("MPRESULT.selected")
+            counts = [
+                fields.get(k, -1)
+                for k in ("MPPOOL.s1", "MPPOOL.zero", "MPPOOL.excluded")
+            ]
+            skipped = [
+                fields.get("MPRESULT." + k, -1)
+                for k in ("busy", "ambiguous", "faulted")
+            ]
+            checked = fields.get("MPRESULT.checked", -1)
+            complete = (
+                fields.get("MPPOOL.first") == 16
+                and fields.get("MPPOOL.last") == 120
+                and min(counts + skipped) >= 0
+                and sum(counts) == 105
+                and 0 < checked <= sum(counts[:2])
+                and fields.get("MPRESULT.claimed") == 0
+                and (
+                    (
+                        selected == 0
+                        and checked == sum(skipped) == sum(counts[:2])
+                        and fields.get("MPPLAN.refs") == -252
+                    )
+                    or (
+                        selected is not None
+                        and 16 <= selected <= 120
+                        and checked == sum(skipped) + 1
+                        and fields.get("MPPLAN.refs") == 0
+                    )
+                )
+            )
+            fields["pool_scan_complete"] = complete or (
+                fields.get("MPPLAN.refs") == -251
+                and counts == [0, 0, 105]
+                and fields.get("MPPOOL.first") == 16
+                and fields.get("MPPOOL.last") == 120
+                and selected is None
+                and not bank_checks
+            )
+            target_ok = (
+                target_ok
+                and complete
+                and selected == candidate
+                and fields.get("shared_with_both_usb_c")
+                and fields.get("MPBANK.type") in (0, 1)
+            )
         fields["unclaimed_candidate_observed"] = (
             exact
             and source_ok

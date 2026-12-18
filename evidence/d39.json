@@ -1,6 +1,6 @@
 {
   "release": "D39",
-  "qualification": "D39 MP peer and bank inspection installed and independently verified on p5 after #7393. No physical result yet for 119d0d2f. No device DMA, active mapping or ownership claim.",
+  "qualification": "D39 #7499 confirmed both USB-C peers of the internal MP stream. All three inspected banks enabled. No ownership or input qualification. No panic, GPU verified.",
   "kernel": {
     "build": "26C5035r",
     "sha256": "119d0d2fc16f9418e15503d0f9e94da722d7c4a90d58c9c690fbfcca6b045aa6",
@@ -19,7 +19,7 @@
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": false,
+  "boot_tested": true,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -2053,6 +2053,211 @@
       ],
       "halted_samples": 14,
       "note": "Exact slot 8 matched only SID 0x800. CB6 has three direct references, CB126 seven nested references. -244 stopped inspection before MPBANK, so CB123 is an index only. Three inactive table pages, four 4 KiB leaves and 1536 descriptor reads verified. No active domain or USB transfer."
+    },
+    {
+      "boot": 7499,
+      "sha256": "1b8bf75ce85d463b4c930388b7aa4401fbb470f77b40d7dad5d7c0d4cceb354d",
+      "records": 108,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 66519,
+      "panics": 0,
+      "resets": 0,
+      "first_windowserver_ms": 24631,
+      "first_login_ms": 24631,
+      "first_finder_ms": 43299,
+      "first_dock_ms": 43299,
+      "pm4_observed": true,
+      "a690_verified": true,
+      "last_completed_cpu_copies": 416,
+      "cover_input": {
+        "host_started_ms": null,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "power_transitions": [],
+      "mp_qualification": {
+        "MPFW.used": 14,
+        "MPFW.high": 0,
+        "MPFW.aw": 64,
+        "MPFW.ac64": 1,
+        "MPFW.gsts": 2122317825,
+        "MPAUDIT.active": 0,
+        "MPAUDIT.lowBase": 0,
+        "MPAUDIT.aw": 64,
+        "MPAUDIT.gsts": 2122317825,
+        "MPAUDIT.sid": 2048,
+        "MPID.cr0": 2163718,
+        "MPID.id0": 2080472788,
+        "MPID.id1": 1610612863,
+        "MPID.id2": 20753,
+        "MPID.gfsr": 0,
+        "MPPATH.sid": 2048,
+        "MPPATH.groups": 212,
+        "MPPATH.hits": 1,
+        "MPPATH.slot": 8,
+        "MPPATH.type": 0,
+        "MPPATH.cb": 6,
+        "MPPATH.ext": 0,
+        "MPCB.cb": 6,
+        "MPCB.valid": 1,
+        "MPCB.enabled": 0,
+        "MPCB.stall": 1,
+        "MPCB.fsr": 1024,
+        "MPCB.fault": 0,
+        "MPCBA.cb": 6,
+        "MPCBA.valid": 1,
+        "MPCBA.type": 3,
+        "MPCBA.stallMode": 1,
+        "MPCBA.stalled": 0,
+        "MPCBA.eligible": 0,
+        "MPS2LINK.index": 126,
+        "MPS2LINK.valid": 1,
+        "MPS2LINK.vmid16": 0,
+        "MPS2ATTR.valid": 1,
+        "MPS2ATTR.type": 0,
+        "MPS2ATTR.sameTag": 1,
+        "MPS2ATTR.va64": 1,
+        "MPS2ATTR.s2va64": 1,
+        "MPS2.valid": 1,
+        "MPS2.enabled": 1,
+        "MPS2.stallMode": 1,
+        "MPS2.stalled": 0,
+        "MPS2.fsr": 1024,
+        "MPS2.fault": 0,
+        "MPDOMAIN.begin": 1,
+        "MPDOMAIN.slots": 212,
+        "MPDOMAIN.banks": 127,
+        "MPDOMAIN.live": 0,
+        "MPSTREAM.active": 51,
+        "MPSTREAM.exact": 1,
+        "MPSTREAM.mask": 0,
+        "MPSTREAM.cb6refs": 3,
+        "MPSTREAM.cb126refs": 0,
+        "MPPEER.matches": 1,
+        "MPPEER.c0": 1,
+        "MPPEER.c1": 1,
+        "MPPEER.other": 0,
+        "MPPEER.shared": 1,
+        "MPREF.cb6links": 0,
+        "MPREF.cb126links": 7,
+        "MPREF.unref": 98,
+        "MPREF.highest": 123,
+        "MPLOOK.cb": 121,
+        "MPLOOK.rank": 3,
+        "MPLOOK.refs": 0,
+        "MPLOOK.links": 0,
+        "MPSKIP.cb": 121,
+        "MPSKIP.enabled": 1,
+        "MPPT.rc": 0,
+        "MPPT.complete": 1,
+        "MPPT.tables": 3,
+        "MPPT.leaves": 4,
+        "MPPT.reads": 1536,
+        "MPPT.high": 1,
+        "MPPT.active": 0,
+        "MPPLAN.refs": -246,
+        "MPPLAN.tables": 0,
+        "MPPLAN.attached": 0,
+        "MPGATE.host": 0,
+        "MPGATE.rc": -237,
+        "audit_only": true,
+        "inactive_tables_verified": true,
+        "mp_selector_exact": true,
+        "source_shared": true,
+        "shared_with_both_usb_c": true,
+        "bank_checks": [
+          {
+            "look": {
+              "cb": 123,
+              "rank": 1,
+              "refs": 0,
+              "links": 0
+            },
+            "skipped": {
+              "cb": 123,
+              "enabled": 1
+            }
+          },
+          {
+            "look": {
+              "cb": 122,
+              "rank": 2,
+              "refs": 0,
+              "links": 0
+            },
+            "skipped": {
+              "cb": 122,
+              "enabled": 1
+            }
+          },
+          {
+            "look": {
+              "cb": 121,
+              "rank": 3,
+              "refs": 0,
+              "links": 0
+            },
+            "skipped": {
+              "cb": 121,
+              "enabled": 1
+            }
+          }
+        ],
+        "skipped_enabled_banks": [
+          123,
+          122,
+          121
+        ],
+        "unclaimed_candidate_observed": false,
+        "route": "nested",
+        "gate_passed": false,
+        "s2_translation_enabled": true,
+        "s2_fault_seen": false,
+        "atos_supported": false,
+        "stopped_before_dma": true
+      },
+      "cover_isolated_ms": 32285,
+      "kernel_sha256": "119d0d2fc16f9418e15503d0f9e94da722d7c4a90d58c9c690fbfcca6b045aa6",
+      "menu_sha256": "44fc998d2286b285bc7b44c86fe549b6eebab4e1c4086e3210a71447de77fd42",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=2",
+        "gaokun-usb-gfsr=1",
+        "gaokun-usb-check=1",
+        "gaokun-usb-cb=1",
+        "gaokun-usb-s2=1",
+        "gaokun-usb-audit=1"
+      ],
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "cover": {
+        "stage": 4,
+        "rc": 0,
+        "irq": 0,
+        "reg": 0,
+        "en": 0,
+        "hits": 0,
+        "startPort": 132833,
+        "sec": 0,
+        "spurious": 0,
+        "fallback": 0,
+        "unhandled": 0
+      },
+      "gate_ms": 32285,
+      "last_gpu_submit": [
+        533,
+        0
+      ],
+      "halted_samples": 13,
+      "note": "MP, C0 and C1 exactly match the three streams referencing CB6. CB123, CB122 and CB121 lacked references but SCTLR.M was set in each. The three-candidate limit was reached, not proof that all banks are enabled. One inactive page graph verified. No live DMA or Apple host started."
     }
   ],
   "local_timeout_comparison": {
@@ -2078,7 +2283,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": false,
+  "current_options_boot_tested": true,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -2709,7 +2914,7 @@
     "rollback_boot": 5331,
     "rollback_verified_both_slots": true,
     "deployed": true,
-    "boot_tested": false,
+    "boot_tested": true,
     "checks": {
       "missing": 0,
       "prelink_stubs": 0,
@@ -2731,10 +2936,57 @@
         7393
       ]
     },
-    "qualification": "D39 MP peer and bank inspection installed and independently verified on p5 after #7393. No physical result yet for 119d0d2f. No device DMA, active mapping or ownership claim.",
+    "qualification": "D39 #7499 confirmed both USB-C peers of the internal MP stream. All three inspected banks enabled. No ownership or input qualification. No panic, GPU verified.",
     "active_mode": 2,
     "verified_files": 9,
     "journal_unchanged": true,
-    "journal_after": 7393
+    "journal_after": 7393,
+    "observed_boot": 7499
+  },
+  "mp_pool_audit": {
+    "kernel": "6bf341788a9bd091fa628d826c82f005404118fc1d1763b8cb40314d8426dd69",
+    "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
+    "options": [
+      "gaokun-digitizer=1",
+      "gaokun-ec=1",
+      "gaokun-buttons=1",
+      "gaokun-cover=2",
+      "gaokun-usb-gfsr=1",
+      "gaokun-usb-check=1",
+      "gaokun-usb-cb=1",
+      "gaokun-usb-s2=1",
+      "gaokun-usb-audit=1",
+      "gaokun-usb-pool=1"
+    ],
+    "menu_sha256": "6640603e715887c40d946182a747139aed0691f970f0bb9900b6ae9217deafe1",
+    "previous_boot": 7499,
+    "verified_local_files": 9,
+    "rollback_boot": 5331,
+    "rollback_verified_both_slots": true,
+    "deployed": false,
+    "boot_tested": false,
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "candidate_packages": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 177,
+      "native_imports": 304,
+      "usb_pipe_methods": 4,
+      "journal_replay": [
+        6646,
+        6738,
+        6822,
+        6929,
+        7010,
+        7094,
+        7194,
+        7290,
+        7393,
+        7499
+      ]
+    },
+    "qualification": "Build and host verification only. Isolated inspection of unreferenced S1 or unconfigured candidates 16..120 in ascending order. Excludes all known in-use banks and retains an inactive one-page mapping. It claims no bank, installs no translations, and cannot send a command."
   }
 }

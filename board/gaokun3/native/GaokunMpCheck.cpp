@@ -36,6 +36,10 @@ bool domainAuditRequested() {
     unsigned requested=0;
     return PE_parse_boot_argn("gaokun-usb-audit",&requested,sizeof(requested)) && requested==1;
 }
+bool poolAuditRequested() {
+    unsigned requested=0;
+    return PE_parse_boot_argn("gaokun-usb-pool",&requested,sizeof(requested)) && requested==1;
+}
 
 namespace {
 constexpr unsigned apps=0x15000000,aperture=0x100000;
@@ -278,6 +282,15 @@ struct DomainView {
     static constexpr bool candidateIndex(unsigned i,unsigned refs,unsigned links) {
         return i>=16 && i<126 && !refs && !links;
     }
+    // #7499: CB121..123 were enabled despite having no incoming references.
+    // Also exclude the higher firmware banks, reserved CB15 and all low CBs.
+    // Read stage-1 candidates before zero descriptors. A populated stage-2,
+    // fault or nested descriptor is not a stage-1 candidate.
+    static constexpr unsigned poolClass(unsigned i,unsigned refs,unsigned links,unsigned cbar) {
+        if(i>=121 || !candidateIndex(i,refs,links))return 0;
+        if(contextType(cbar)==1)return 1;
+        return cbar==0?2:0;
+    }
     bool unchanged(const Route &r) const {
         if(r.global.read(0)!=r.control || r.global.read(0x48) ||
            r.bank.read(0)!=r.sctlr || r.second.read(0)!=r.secondCtl ||
@@ -291,6 +304,54 @@ struct DomainView {
         for(unsigned i=0;i<banks;++i)
             if(r.global.read(0x1000+4*i)!=attr[i])return false;
         return r.global.read(0)==r.control && !r.global.read(0x48);
+    }
+    int inspectPool(const Route &r) const {
+        unsigned classes[3]={};
+        for(unsigned i=16;i<121;++i)
+            ++classes[poolClass(i,direct[i],linked[i],attr[i])];
+        gaokun_usb_log("MPPOOL s1=%u zero=%u excluded=%u first=16 last=120",classes[1],classes[2],classes[0]);
+        gaokun_usb_checkpoint();
+        if(!classes[1] && !classes[2])return -251;
+        unsigned checked=0,busy=0,ambiguous=0,faulted=0,selected=0;
+        // Ascending search as in Linux __arm_smmu_alloc_bitmap. Only
+        // inspect; we do not have Linux's reset or allocator ownership.
+        // No per-bank flash writes. Checkpoint each nonempty 16-CB band
+        // to bound the last attempted interval if EL2 rejects a read.
+        for(unsigned pass=1;pass<=2 && !selected;++pass) {
+            unsigned band=UINT32_MAX;
+            for(unsigned i=16;i<121;++i) {
+                if(poolClass(i,direct[i],linked[i],attr[i])!=pass)continue;
+                if(i/16!=band) {
+                    if(!unchanged(r))return -242;
+                    band=i/16;
+                    gaokun_usb_log("MPBAND phase=%u base=%u checked=%u",pass,band*16,checked);
+                    gaokun_usb_checkpoint();
+                }
+                if(r.global.read(0x1000+4*i)!=attr[i] || r.global.read(0x48))return -242;
+                Window cb;
+                if(!cb.open(apps+aperture/2+i*4096,0x5c,true))return -246;
+                const unsigned ctl=cb.read(0);
+                ++checked;
+                if(ctl==UINT32_MAX)return -246;
+                if(ctl&1) {++busy;continue;}
+                const unsigned fsr=cb.read(0x58),fmt=r.global.read(0x1800+4*i);
+                if(fsr==UINT32_MAX || fmt==UINT32_MAX)return -246;
+                if(fsr&cbFaultBits) {++faulted;continue;}
+                // GR1 can be readable even when the CB page reads as zero.
+                if(!(ctl || fsr)) {++ambiguous;continue;}
+                if(!unchanged(r) || ctl!=cb.read(0) || fsr!=cb.read(0x58) ||
+                   fmt!=r.global.read(0x1800+4*i))return -242;
+                selected=i;
+                gaokun_usb_log("MPLOOK cb=%u rank=1 refs=%u links=%u",i,direct[i],linked[i]);
+                gaokun_usb_log("MPBANK cb=%u valid=1 type=%u enabled=0 fault=0 claimed=0 va64=%u",
+                    i,contextType(attr[i]),fmt&1);
+                break;
+            }
+        }
+        if(!unchanged(r))return -242;
+        gaokun_usb_log("MPRESULT checked=%u busy=%u ambiguous=%u faulted=%u selected=%u claimed=0",
+            checked,busy,ambiguous,faulted,selected);
+        return selected?0:-252;
     }
     int capture(const Route &r) {
         // Only the observed legacy 15-bit SMR geometry and clean nested
@@ -354,6 +415,11 @@ struct DomainView {
         if(!exact || mpMatches!=1 || r.kind!=translate ||
            direct[6]!=1+peerC0+peerC1+other || linked[6])return -244;
         if(!unreferenced)return -245;
+        if(poolAuditRequested()) {
+            if(direct[6]!=3 || peerC0!=1 || peerC1!=1 || other || linked[126]!=7 ||
+               direct[126]!=0)return -253;
+            return inspectPool(r);
+        }
         // Bound new reads to the three highest non-referenced candidates.
         // Do not access enabled or nested banks further. A zero window
         // may be RAZ/WI, never count it as a successful observation.
@@ -389,6 +455,10 @@ static_assert(DomainView::exactSid(0x80000800u,mp.sid));
 static_assert(!DomainView::exactSid(0x80200800u,mp.sid));
 static_assert(DomainView::candidateIndex(123,0,0) && !DomainView::candidateIndex(123,1,0));
 static_assert(!DomainView::candidateIndex(123,0,1) && !DomainView::candidateIndex(126,0,0));
+static_assert(DomainView::poolClass(16,0,0,0x10000)==1 && DomainView::poolClass(120,0,0,0)==2);
+static_assert(!DomainView::poolClass(15,0,0,0) && !DomainView::poolClass(121,0,0,0x10000));
+static_assert(!DomainView::poolClass(16,0,0,0x30000) && !DomainView::poolClass(16,0,0,1));
+static_assert(!DomainView::poolClass(16,0,1,0) && !DomainView::poolClass(16,1,0,0x10000));
 
 // Inactive, XNU-owned tables only. Never give this graph to the live
 // firmware route. The SMMU, xHCI and IRQ state are not programmed here.
@@ -521,7 +591,7 @@ struct Trial {
 int qualifyMP(bool runCommand,Window &context,Window &stage2) {
     if(!ml_get_interrupts_enabled())return -218;
     const bool audit=domainAuditRequested();
-    if(audit && runCommand)return -209;
+    if((audit && runCommand) || (poolAuditRequested() && !audit))return -209;
     Controller clocks;
     Trial test;
     Route route(context,stage2);

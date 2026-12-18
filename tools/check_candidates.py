@@ -13,6 +13,7 @@ from device_package import (
     MP_AUDIT,
     MP_CB,
     MP_CHECK,
+    MP_POOL,
     MP_S2,
     MP_SWITCHES,
     PMAP_SLICE,
@@ -139,7 +140,32 @@ def check_mp_menus():
                 nested == audit and len(audit["entry"][0]["args"]) < 1000,
                 "MP domain audit changed other arguments",
             )
+            pool = tomllib.loads(
+                menu(
+                    "D39",
+                    single=True,
+                    flags=flags
+                    + f" {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1 {MP_AUDIT}=1 {MP_POOL}=1",
+                ).decode()
+            )
+            audit["entry"][0]["args"] += f" {MP_POOL}=1"
+            require(
+                audit == pool and len(pool["entry"][0]["args"]) < 1000,
+                "MP pool inspection changed other arguments",
+            )
     for release, flags in (
+        (
+            "D39",
+            f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1 {MP_POOL}=1",
+        ),
+        (
+            "D39",
+            f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1 {MP_AUDIT}=0 {MP_POOL}=1",
+        ),
+        (
+            "D39",
+            f"gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1 {MP_S2}=1 {MP_AUDIT}=1 {MP_POOL}=1",
+        ),
         (
             "D39",
             f"gaokun-cover=2 gaokun-usb-gfsr=1 {MP_CHECK}=1 {MP_CB}=1 {MP_AUDIT}=1",
@@ -283,6 +309,10 @@ def check():
                         b"MPDOMAIN begin=",
                         b"MPSTREAM active=",
                         b"MPPEER matches=",
+                        MP_POOL.encode() + b"\0",
+                        b"MPPOOL s1=",
+                        b"MPBAND phase=",
+                        b"MPRESULT checked=",
                         b"MPLOOK cb=",
                         b"MPSKIP cb=",
                         b"MPREF cb6links=",
