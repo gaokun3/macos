@@ -27,6 +27,8 @@ def check():
         boot = entries[0]["args"].split()
         metadata = json.loads((OUT / ref / "device.json").read_text())
         if name == "stable":
+            landscape = (R / "board/gaokun3/display/GaokunLandscape.h").read_text()
+            require("gaokunParallel(" not in landscape, "parallel live GOP writer")
             # package() checked that these signed bytes match the embedded
             # addon. Only advertise the option for a bridge that consumes it.
             plugin = (
@@ -75,6 +77,11 @@ def check():
             (b"panelArms=", name == "display-irq"),
             (b"gaokun-cover", name == "stable"),
             (b"PAD seen=", name == "stable"),
+            (b"spurious=%u fallback=%u unhandled=%u", name == "stable"),
+            (b"SCAN blank=", name == "stable"),
+            (b"badFmt=%u fourcc=", name == "stable"),
+            (b"afterGate=%u duringCopy=%u reuse=%u", name == "stable"),
+            (b"WALL live=", name == "stable"),
             (b"GK3USB ", name in USB_SURVEYS),
             (b"GK3SMP: cpu=%u online", name in ORDERED_SMP),
             (b"WC budget sharedMiB=", name in ("usb-budget", "stable")),

@@ -180,8 +180,13 @@ def scaled_gop():
     if color:
         parallel = Z / "display/parallel-present.patch"
         interface = Z / "display/GaokunParallel.h"
+        scanout = Z / "display/GaokunScanout.h"
         suffix += (
-            "-" + digest(color)[:10] + digest(parallel)[:10] + digest(interface)[:10]
+            "-"
+            + digest(color)[:10]
+            + digest(parallel)[:10]
+            + digest(interface)[:10]
+            + digest(scanout)[:10]
         )
     if wake:
         suffix += "-" + digest(wake)[:10]
@@ -207,6 +212,7 @@ def scaled_gop():
                 run("git", "apply", "--no-index", color, cwd=stage)
                 run("git", "apply", "--no-index", parallel, cwd=stage)
                 shutil.copyfile(interface, stage / interface.name)
+                shutil.copyfile(scanout, stage / scanout.name)
             if wake:
                 run("git", "apply", "--no-index", wake, cwd=stage)
             shutil.copyfile(extra, stage / extra.name)

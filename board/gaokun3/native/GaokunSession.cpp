@@ -8,6 +8,10 @@
 #include <sys/proc.h>
 #include <sys/systm.h>
 #include <pexpert/pexpert.h>
+#if GK3_MAIN
+#include "../display/GaokunScanout.h"
+GaokunScanout gkScanout{};
+#endif
 extern "C" {
 void gaokun_log_tick(char (*)[96],unsigned);
 void gaokun_session_start(void);
@@ -26,7 +30,12 @@ void gaokun_ec_stats(char *,size_t);
 void gaokun_btn_stats(char *,size_t);
 void gaokun_hid_stats(char *,size_t);
 void gaokun_cover_input_stats(char *,size_t);
-void gaokun_cover_sample(char *,size_t);
+void gaokun_cover_sample(char (*)[96]);
+uint32_t gk_display_submit;
+void gaokun_wallpaper_denied(const char *);
+void gaokun_wallpaper_exit(const char *,int);
+extern volatile uint32_t native_legacy_formats[10],native_legacy_swapstat[16];
+extern volatile uint32_t native_legacy_rej_reason;
 extern volatile uint32_t native_legacy_direct[14];
 void gaokun_parallel_start(void);
 void gaokun_parallel_sample(char *,size_t);
@@ -103,11 +112,37 @@ extern "C" void gaokun_preempt_summary(char *buf,size_t size) {
 namespace {
 constexpr const char *names[]={"WindowServer","loginwindow","Finder","Dock","SecurityAgent",
                                "Setup Assistant","opendirectoryd","audiomxd","authd","coreauthd"};
-struct Sample { int pid[10]; };
+struct Sample { int pid[10]; unsigned wallpaper; };
+#if GK3_MAIN
+// p_comm can be truncated. Keep only service-family counters, never
+// identifiers or image contents. The exit() hook does not see fatal signals.
+uint32_t wallExits,wallErrors,wallDenied;
+bool wallpaper(const char *name) {
+    return name && (!strncasecmp(name,"Wallpaper",9) || !strncasecmp(name,"IdleScreen",10) ||
+                    !strncasecmp(name,"ScreenSaver",11) || !strncasecmp(name,"Aerial",6));
+}
+void displayStats(char (*rows)[96],unsigned live) {
+    const auto get=[](const uint32_t &v){return __atomic_load_n(&v,__ATOMIC_RELAXED);};
+    // Pinned GopFramebuffer: stat(8) follows a successful solid fill.
+    // Keep accepted compressed &BGA separate from unsupported formats.
+    const auto *f=native_legacy_formats;
+    snprintf(rows[0],96,"SCAN blank=%u bgra=%u bga=%u half=%u",native_legacy_swapstat[8],f[0],f[1],f[2]);
+    snprintf(rows[1],96,"SCAN rejected=%u reason=%u badFmt=%u fourcc=%08x gated=%u",
+             native_legacy_swap_rejected_count,native_legacy_rej_reason,f[3],f[4],get(gkScanout.gated));
+    snprintf(rows[2],96,"SCAN ahead=%u afterGate=%u duringCopy=%u reuse=%u",
+             get(gkScanout.ahead),get(gkScanout.afterGate),
+             get(gkScanout.duringCopy),get(gkScanout.revalidated));
+    snprintf(rows[3],96,"WALL live=%u exits=%u nonzero=%u denied=%u",
+             live,get(wallExits),get(wallErrors),get(wallDenied));
+}
+#endif
 int visit(proc_t p,void *opaque) {
     char comm[32]={};
     int pid=proc_pid(p);
     proc_name(pid,comm,sizeof(comm));
+#if GK3_MAIN
+    if(wallpaper(comm))++static_cast<Sample *>(opaque)->wallpaper;
+#endif
     for (unsigned i=0;i<10;++i)
         if (!strcmp(names[i],comm)) static_cast<Sample *>(opaque)->pid[i]=pid;
     return 0;
@@ -127,7 +162,11 @@ void run(void *,wait_result_t) {
     for (;;) {
         Sample now{};
         proc_iterate(1,visit,&now,nullptr,nullptr);
-        char rows[33][96]={};
+        // This worker owns the snapshot until the synchronous journal write.
+        // Keep its growable telemetry off the kernel thread stack.
+        // 19 base, 17 mainline, and one each for digitizer, panel IRQ, USB.
+        static char rows[19+17+3][96];
+        bzero(rows,sizeof(rows));
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
             native_owner_root_accepted,gk_storage_verified,native_owner_cache_stage,native_owner_cache_status,
@@ -154,9 +193,12 @@ void run(void *,wait_result_t) {
         gaokun_bl_stats(rows[count++],96);
         gaokun_ec_stats(rows[count++],96);
         gaokun_btn_stats(rows[count++],96);
-        gaokun_cover_sample(rows[count++],96);
+        gaokun_cover_sample(rows+count);
+        count+=2;
         gaokun_hid_stats(rows[count++],96);
         gaokun_cover_input_stats(rows[count++],96);
+        displayStats(rows+count,now.wallpaper);
+        count+=4;
         // GopFramebuffer 2bb3503, gpuWrote: 32-bit cumulative wait, not GPU execution time.
         snprintf(rows[count++],96,"FENCE waits=%u sumUs=%u maxUs=%u over8=%u",
                   native_legacy_direct[9],native_legacy_direct[10],
@@ -214,6 +256,16 @@ void run(void *,wait_result_t) {
     }
 }
 }
+#if GK3_MAIN
+extern "C" void gaokun_wallpaper_exit(const char *name,int status) {
+    if(!wallpaper(name))return;
+    __atomic_fetch_add(&wallExits,1u,__ATOMIC_RELAXED);
+    if(status)__atomic_fetch_add(&wallErrors,1u,__ATOMIC_RELAXED);
+}
+extern "C" void gaokun_wallpaper_denied(const char *name) {
+    if(wallpaper(name))__atomic_fetch_add(&wallDenied,1u,__ATOMIC_RELAXED);
+}
+#endif
 extern "C" void gaokun_session_start(void) {
     unsigned enabled=0;
     if (!PE_parse_boot_argn("gaokun-log",&enabled,sizeof(enabled)) || enabled!=1) return;

@@ -60,7 +60,9 @@ extern "C" void gaokun_parallel_start(void) {
     unsigned display=0,imports=0;
     PE_parse_boot_argn("gaokun-parallel-present",&display,sizeof(display));
     PE_parse_boot_argn("gaokun-parallel-cache",&imports,sizeof(imports));
-    const unsigned mask=(display==1?3u:0u)|(imports==1?4u:0u);
+    // A stale D38 menu may still ask for parallel presentation. Only
+    // disjoint cache ranges may be processed by worker threads.
+    const unsigned mask=(display==1?(1u<<GkFlush):0u)|(imports==1?(1u<<GkImport):0u);
     if(!mask || pool.lock)return;
     pool.lock=IOLockAlloc();
     if(!pool.lock)return;

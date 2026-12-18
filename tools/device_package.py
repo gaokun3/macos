@@ -303,9 +303,20 @@ def abi(folder):
                 and b"PAD seen=" in contents
                 and b"scope=mp" in contents
                 and b"gaokun-mp-events" in contents
+                and b"spurious=%u fallback=%u unhandled=%u" in contents
                 and "_wn8030_pointer_report_at" in nm,
                 "incomplete macOS cover input",
             )
+            for symbol in (
+                "_native_legacy_swapstat",
+                "_native_legacy_formats",
+                "_native_legacy_rej_reason",
+                "_gk_display_submit",
+                "_gkScanout",
+                "_gaokun_wallpaper_denied",
+                "_gaokun_wallpaper_exit",
+            ):
+                require(symbol in nm, "missing display diagnostic " + symbol)
         if release in ("D38", "D39"):
             require(
                 "_gaokun_parallel_run" in nm

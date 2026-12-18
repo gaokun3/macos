@@ -102,6 +102,16 @@ def core(ring):
 }
 """,
     )
+    if os.environ.get("GK3_BUILD_KIND") == "stable":
+        # Mirror the single A690 FIFO's successful user submits. The display
+        # reads this for diagnostics only, without entering the global lock.
+        issue = "status=ring_->submitFramed(words,word_count,&value);"
+        require(s.count(issue) == 1, "A690 submission point changed")
+        s = 'extern "C" unsigned gk_display_submit;\n' + s.replace(
+            issue,
+            issue
+            + "\n    if(!status)__atomic_store_n(&gk_display_submit,value,__ATOMIC_RELEASE);",
+        )
     submit.write_text(s.replace("native_adreno_unstick[13]=timeout_us;", ""))
     pub = ring / "NativeAdrenoPublish.cpp"
     s = pub.read_text().replace('"backboardd"', '"WindowServer"')
@@ -117,6 +127,9 @@ extern "C" struct proc *current_proc(void);
 extern "C" const char *csproc_get_identity(struct proc *);
 extern "C" uint32_t gaokun_flush_epoch(void);
 extern "C" bool gaokun_await_flush(uint32_t,uint64_t);
+#if GK3_MAIN
+extern "C" void gaokun_wallpaper_denied(const char *);
+#endif
 static uint32_t gkPluginStep;
 static bool desktopTask() {
     char name[20]={};
@@ -138,7 +151,14 @@ static bool desktopTask() {
         return kIOReturnUnsupported;
     }
     if(type!=NativeAdrenoPluginOpenType)return kIOReturnUnsupported;
-    if(!desktopTask())return kIOReturnNotPermitted;
+    if(!desktopTask()) {
+#if GK3_MAIN
+        char name[32]={};
+        proc_selfname(name,sizeof name);
+        gaokun_wallpaper_denied(name);
+#endif
+        return kIOReturnNotPermitted;
+    }
 """,
     )
     s = edit(

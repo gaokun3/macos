@@ -306,6 +306,7 @@ def entry(tree):
         [
             "-mgeneral-regs-only",
             f"-DGK3_DEVICE={int(physical)}",
+            f"-DGK3_MAIN={int(physical and os.environ.get('GK3_BUILD_KIND') == 'stable')}",
             wake,
             "-DGK3_VERIFIED_VM="
             + str(int(physical or os.environ.get("GK3_VERIFIED_VM") == "1")),

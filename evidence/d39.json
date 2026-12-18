@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "Local build, prelink, signed ABI, descriptor and package checks only. Deployment and physical boot pending.",
+  "qualification": "Local kernel, prelink, ABI, package and boot menu checks only. No p5 update or physical D39 results.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "9f4b8f8db3be737502bb4bb0162e871690f195f4d0359dc7ca3f8c802bd376d7",
+    "sha256": "21fc65fedf28bccb0ad8ae0b697a90895eb3f6f061901c62423476c49b00d9e2",
     "bytes": 143065088,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,8 +12,8 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "9f4b8f8db3be737502bb4bb0162e871690f195f4d0359dc7ca3f8c802bd376d7",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "f5d6fc2d3becf853e285ad16e5344783ed18743e75b8ebad422208ba2017d01c",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "21fc65fedf28bccb0ad8ae0b697a90895eb3f6f061901c62423476c49b00d9e2",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "dc7ca455ae3abcd8e1fba3d78ac7df33d0635a8252e1e2091e2dbac06546c126",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
@@ -35,7 +35,9 @@
       "keyboard": 5,
       "relative_pointer": 26
     },
-    "keyboard_power_collection": false
+    "keyboard_power_collection": false,
+    "single_entry_packages": 9,
+    "rollback_menu_sha256": "400434f84e4eb38ceda4b4b4e577d18bd4605b10248e03789d18e85f66fec736"
   },
   "requested_options": [
     "gaokun-digitizer=1",
@@ -43,5 +45,43 @@
     "gaokun-buttons=1",
     "gaokun-cover=1"
   ],
-  "usb_c_host_enabled": false
+  "usb_c_host_enabled": false,
+  "local_test_menus": {
+    "slot": "EFI/UniXNU/Payloads/kernel-d32.macho",
+    "cover_sha256": "145f5cf09987a182ace7a77a6e9aeee4c20510b8dbf559b86d56e447d7267280",
+    "cover_plus_backlight_sha256": "fd4072707a8a86b200258569b3b1ea85832b14395a58e878e721940a84246374",
+    "backlight_delta": [
+      "EFI/UniXNU/unixnu.toml"
+    ]
+  },
+  "diagnostics": {
+    "live_gop_writers": 1,
+    "irq": [
+      "spurious",
+      "fallback",
+      "unhandled"
+    ],
+    "scanout": [
+      "blank",
+      "bgra",
+      "bga",
+      "half",
+      "rejected",
+      "reason",
+      "badFmt",
+      "fourcc",
+      "gated",
+      "ahead",
+      "afterGate",
+      "duringCopy",
+      "reuse"
+    ],
+    "wallpaper": [
+      "live",
+      "exits",
+      "nonzero",
+      "denied"
+    ],
+    "limits": "Global submissions do not identify a writer. Revalidation observes IOSurface identity only. The exit hook sees explicit exit calls only."
+  }
 }

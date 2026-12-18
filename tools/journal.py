@@ -64,6 +64,8 @@ def performance(hud):
             group = row.split(" ", 1)[0]
             if group not in {
                 "GOP",
+                "SCAN",
+                "WALL",
                 "EPSS",
                 "FRAME",
                 "COST",
@@ -103,6 +105,7 @@ def performance(hud):
                     "mark",
                     "pipe",
                     "port",
+                    "fourcc",
                 }:
                     data = int(value, 16)
                 elif "/" in value:
@@ -160,6 +163,29 @@ def performance(hud):
                 "MEM.MiB",
                 "PROBE.lockBusy",
                 "BO.refused",
+            ):
+                record[key] = delta(key)
+        if "SCAN.blank" in cur:
+            # Deltas over the sampling interval. Do not infer a shared
+            # allocation or a causal relationship from coincident events.
+            for key in (
+                "SCAN.blank",
+                "SCAN.rejected",
+                "SCAN.bga",
+                "SCAN.badFmt",
+                "SCAN.gated",
+                "SCAN.ahead",
+                "SCAN.afterGate",
+                "SCAN.duringCopy",
+                "SCAN.reuse",
+                "WALL.exits",
+                "WALL.nonzero",
+                "WALL.denied",
+                "GPU.opens",
+                "GPU.closes",
+                "COVER.spurious",
+                "COVER.fallback",
+                "COVER.unhandled",
             ):
                 record[key] = delta(key)
         intervals.append(record)
@@ -732,6 +758,24 @@ def decode(path, after=0, d31=False, selected=None):
         )
     if release in ("D38", "D39"):
         last = summary["last_performance_sample"] or {}
+        # Console records can stop well before the periodic HUD. Absence
+        # of a name in the remaining text cannot rule out process exits.
+        summary["wallpaper"] = {
+            "console_last_ms": max((r[1] for r in rows if r[3] == 2), default=None),
+            "console_mentions": sum(
+                bool(
+                    re.search(
+                        rb"Wallpaper|IdleScreen|Screen.?Saver|Aerial",
+                        row,
+                        re.IGNORECASE,
+                    )
+                )
+                for row in console.splitlines()
+            ),
+            "gpu_opens_global": last.get("GPU.opens"),
+            "gpu_closes_global": last.get("GPU.closes"),
+            **{k[5:]: v for k, v in last.items() if k.startswith("WALL.")},
+        }
         summary["parallel"] = {
             k: v
             for k, v in last.items()
@@ -766,6 +810,28 @@ def decode(path, after=0, d31=False, selected=None):
             "pointer_reports_ms": first_value("HID.pad", bool),
             "scroll_reports_ms": first_value("PAD.wheel", bool),
             "click_edges_ms": first_value("PAD.click", bool),
+        }
+        summary["scanout"] = {
+            k[5:]: v for k, v in last.items() if k.startswith("SCAN.")
+        }
+        summary["first_observed_ms"] = {
+            key: first_value(key, bool)
+            for key in (
+                "SCAN.blank",
+                "SCAN.rejected",
+                "SCAN.bga",
+                "SCAN.badFmt",
+                "SCAN.ahead",
+                "SCAN.afterGate",
+                "SCAN.duringCopy",
+                "SCAN.reuse",
+                "WALL.nonzero",
+                "WALL.denied",
+                "COVER.spurious",
+                "COVER.fallback",
+                "COVER.unhandled",
+            )
+            if key in last
         }
     if release.startswith(("D35", "D37", "D38", "D39")):
         last = summary["last_performance_sample"] or {}

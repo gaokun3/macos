@@ -243,7 +243,13 @@
         "GPU.submitted": 791,
         "GPU.completed": 788
       },
-      "note": "Finder and Dock are presence indicators only. The final hardware fence sample was unavailable. No authentication result inferred."
+      "note": "Finder and Dock are presence indicators only. The final hardware fence sample was unavailable. No authentication result inferred.",
+      "wallpaper": {
+        "console_last_ms": 30373,
+        "console_mentions": 0,
+        "gpu_opens_global": 2,
+        "gpu_closes_global": 1
+      }
     }
   ]
 }

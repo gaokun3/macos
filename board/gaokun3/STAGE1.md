@@ -11,13 +11,23 @@
 - [主控](native/GaokunCover.cpp) 根据 HCS1 的三个事件通道分发 IRQ 165，参考 [R35 的 IMAN 处理](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L828-L911)。`COVER.stage=5` 表示主控 start 成功。进一步看 `port`、`hits`、`sec`，`PAD.seen` 与 `HID.ifs` 位 2 表示接口 2 进入匹配或绑定，`kb` 是已送出的键盘报告数，`PAD.raw` 是触控板包数，`HID.pad` 是指针输出数，`wheel` 和 `click` 是滚动与按键变化次数。无按键内容、密码、触点坐标或原始包日志。进程存在和报告计数都不能证明用户已解锁。
 - 若磁吸盖不可用，后续可独立采用 macOS 辅助功能键盘。[一加的登录代理](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/eb01b55f4b/userland/osk/org.erhai.osk.plist) 覆盖 LoginWindow 和 Aqua 会话。此轮未安装代理或更改 Data 偏好。
 
+## D39 中断和显示判读
+
+- SPI 165 只有源 0 注册且启用时，真实中断即使读到空 IMAN 也交给源 0。IM1/2 轮询仍要求有待处理位。真实中断撞上轮询时由轮询结束处补一次硬件检查。`COVER.spurious` 记录真实中断读不到待处理位的次数，`fallback` 记录其中实际派给源 0 的次数，`unhandled` 记录没有可派发目标的真实中断。若只有源 0，观察 `reg=en=1`、`hits` 和输入报告能否持续增加。
+- D39 关闭两项并行实验。即使沿用 D38 的 `gaokun-parallel-present=1`，也只能并行刷新源缓存。正在扫描的 GOP 始终按顺序写入。此次预期 `PAR.mask=0`、`rot=0/0`。单缓冲仍有撕裂风险。
+- `summary.json` 的 `scanout` 复用帧缓冲计数。`blank` 是完成整屏填黑的次数，`bgra`、`half`、`bga` 分别是通过校验的 BGRA、RGhA 和压缩 &BGA。`rejected` 包括所有校验拒绝，`reason` 是最近拒绝原因。`badFmt` 和十六进制字段 `fourcc` 对应走到格式校验的非法格式或平面组合，解码后 fourcc 存为整数。全黑的有效像素帧不会增加 `blank`。
+- [拷屏观测](display/GaokunScanout.h) 只读单环提交序号。`gated` 为经过生产者检查的成功拷屏数。`ahead` 为放行时已出现更新提交的帧数，`afterGate` 为放行到拷贝结束间有新提交的帧数，`duringCopy` 仅覆盖像素拷贝窗口。`reuse` 单独计数拷贝期间同一 IOSurface 再次通过呈现校验的次数。全局提交可能写向另一表面，重验也不能证明物理页被改写。未添加 GPU 锁、额外刷缓存或像素采集。
+- `wallpaper` 汇总 Wallpaper、IdleScreen、ScreenSaver、Aerial 名称前缀的进程数、显式 exit() 次数、其中非零退出数和原生 GPU 插件打开遭桌面身份检查拒绝的次数。信号终止、未调用插件的回退路径及其他名称不在统计内。`first_observed_ms` 是首次采到计数时刻，`performance.json` 提供相邻采样增量。缺项代表未采到，不能当作 0。
+
 ## D38 结论与显示方向
 
 [实机 #6129](../../evidence/d38.json) 首次观测到登录进程在 26.759 秒，首个已有拷屏的日志在 30.373 秒，Finder 在 42.362 秒。用户看见锁屏、闪烁、黑屏和撕裂。相较 #5799，平均 CPU 缓存刷新与旋转用时从 13.49 ms 降至 7.36 ms，但 538 次拷屏中 509 次进入等待，峰值 183.48 ms。没有采到 SMMU 故障，不能据此排除图像内容错误。末次栅栏采样未取得，不能推断所有工作都已完成。
 
 从首次观测到 Finder 的 42.362 秒到末次采样的 77.593 秒，共 35.231 秒。硬件时间戳探测未能及时拿到驱动锁的计数增加了 39048 次，显示等待累计增加 19.57 秒，466 次拷屏的缓存刷新与旋转合计增加 2.85 秒。`MEM.MiB` 增加 539610，统计的是所有缓存维护调用中请求处理的字节数，同一片内存可能反复计入。这些计数不能当作物理带宽，也不能把并发耗时直接相加。先明确各 IOSurface 的写入归属和释放时机，再缩减整批缓存维护范围。
 
-下一步先关联每个 IOSurface 的最终写入和显示退休，再用同机型 DPU 8.0 的双 VIG 与 VBlank 锁存替代直接写 GOP。保留 60 Hz 作为第一目标，按帧内容完整、无提前复用、无下溢及无异常闪烁验收。当前帧是半浮点，需要验证格式转换和受限的双缓冲目标。仅增加并行线程、换 SPI 或提高软件 vsync 都无法保证消除撕裂。
+#6129 控制台最后写入在 30.373 秒，未匹配壁纸相关进程名。周期采样从 26.759 秒至 77.593 秒一直是 GPU 全局 opens=2、closes=1。现有记录无法判断壁纸扩展有无崩溃或渲染回退。含输入的时段平均每秒拷屏 12.95 次，每次平均等待 28.76 ms，刷新加旋转 5.74 ms。全程 `PROBE.lockBusy=39997`，`MEM.MiB=556305`（543.27 GiB），846 次提交的发布阶段平均 7.25 ms。探测计数包括所有查询方。[启动代码](../../gpu/native/GaokunStart.cpp) 请求 GX 档位 1，[p12 频表](../a690-live.json) 最低档 270 MHz，尚无运行频率采样。
+
+外设与 Wi-Fi 通过后，先加实测频率、负载、TSENS 与撤票，再处理查询锁竞争和按实际写入归属维护缓存。保留非一致性 GPU 的同步要求，关联每个 IOSurface 的最终写入和显示退休，再用同机型 DPU 8.0 的双 VIG 与 VBlank 锁存替代直接写 GOP。保留 60 Hz 作为第一目标，按帧内容完整、无提前复用、无下溢及无异常闪烁验收。当前帧是半浮点，需要验证格式转换和受限的双缓冲目标。仅增加并行线程、换 SPI 或提高软件 vsync 都无法保证消除撕裂。
 
 ## 回读与对照
 
@@ -40,14 +50,20 @@
 
 ## 单项菜单与验收
 
-在 Mac 仓库根目录运行。每次指定**完整**开关集合，省略的开关回到默认值。首次换内核使用原有轮换槽，当前 D37 内核哈希相同时只替换菜单。更换开关不需要重编。以下更新命令仅供明确授权后使用，不会设置 BootNext 或重启。
+在 Mac 仓库根目录运行。等平板回到 Ubuntu p12 并确认可以更新后再执行。首次由 D38 切到 D39 使用轮换槽，每次指定完整开关集合。不设置 BootNext，不自动重启。
+
+**第一轮只新增磁吸盖。** 接好磁吸盖再手动开机。
 
 ```sh
 export HOST=192.168.26.128
-make preflight
-make verify
-make update BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1'
-make verify
+make preflight && make update BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1' && make verify
+```
+
+**第二轮只追加背光。** 先回 Ubuntu，执行 `make logs HOST=192.168.26.128`。确认登录前输入和触控板通过后，复用同一 D39 内核，只切换菜单。
+
+```sh
+export HOST=192.168.26.128
+make preflight && make update BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1 gaokun-bl=1' && make verify
 ```
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
@@ -60,10 +76,10 @@ make verify
 | `gaokun-bl=1` | 先在中等亮度附近小幅调节，确认两侧一致、无闪屏，`BL.stage=4`、`req` 和 `ok` 增长、`failed=0`。若只有 stage=3，未获得 AppleARMBacklight 类匹配。若 req=0，查 macOS CoreBrightness 路由和权限。 |
 | `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1` | 本轮只新增磁吸盖。接好磁吸盖，进桌面后试打字、移动、点按、双指滚动。检查 `cover_steps`、`COVER.stage=5`、`irq` 增长、`HID.reg=1`，`ifs` 的 0x4 位表示接口 2 读线程，0x1 位表示辅助接口。需要 `kb` 和 `pad` 都有增长、`err=0` 和真实交互。没有记录按键内容或触点坐标。 |
 
-**一键回退至 #4679 的 D36.3**，仅从原 Ubuntu p12 执行部署。该命令会用备份对应的完整哈希选包，保留 p9 的运行数据。
+**首选回退至 D37 #5331**，保留原生触摸、电池和实体键。仅从原 Ubuntu p12 执行部署。若需更早的 D36.3 #4679，另用 `make restore-d363 HOST=192.168.26.128`。
 
 ```sh
-make restore-d363 HOST=192.168.26.128
+make restore-d37 HOST=192.168.26.128
 ```
 
 ## 驱动边界

@@ -4,12 +4,31 @@
  static inline bool nativeHalf(uint32_t format,uint32_t planes) {return format==0x52476841 && !planes;}
  static inline bool nativeScanoutFormat(uint32_t format,uint32_t planes) {return nativeBgra(format,planes) || nativeHalf(format,planes);}
  // One byte per positive half bit pattern (32768); negative values and NaNs give 0, values of 1.0 and above 255.
-+#define GK3_PARALLEL_GOP 1
++#include "GaokunScanout.h"
 +#include "GaokunParallel.h"
  #include "GaokunLandscape.h"
  static bool landscapeGop(const PE_Video &video) {
      unsigned enabled=0;
-@@ -1729,7 +1731,20 @@
+@@ -1634,6 +1636,8 @@
+         }
+         // Capture the producer's single-ring target once per validated swap,
+         // before any sampling, cache management, or CPU load of the surface.
++        bool producerChecked=false;
++        uint32_t gateSubmit=0,gateTarget=0;
+         if(landscapeGop(video) && fenceTimer && !directOn && gaokun_desktop_live()) {
+             const bool first=fenceFor!=request;
+             if(!gpuWrote(request,nullptr,&pendingE1)) {
+@@ -1641,6 +1645,9 @@
+                 transferred=true;
+                 return;
+             }
++            gateSubmit=GaokunScanout::issued();
++            gateTarget=fenceTarget;
++            producerChecked=fenceCaptured;
+             __atomic_fetch_add(&gk_present[2],1u,__ATOMIC_RELAXED);
+             if(lastFenceWaitUs>__atomic_load_n(&gk_present[4],__ATOMIC_RELAXED))
+                 __atomic_store_n(&gk_present[4],lastFenceWaitUs,__ATOMIC_RELAXED);
+@@ -1729,12 +1736,26 @@
              OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
          }
          const uint64_t flushStart=mach_absolute_time();
@@ -31,3 +50,28 @@
          if(ratio==2 || landscapeGop(video)) {
              auto dst=reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress());
              auto src=reinterpret_cast<const void *>(source->getVirtualAddress());
+             uint64_t lit=0;
+             const uint64_t before=mach_absolute_time();
++            const uint32_t copySubmit=gkScanout.begin(surface);
+             bool copied=false;
+             if(landscapeGop(video)) {
+                 const auto *lut=half?halfTable():nullptr;
+@@ -1750,8 +1771,9 @@
+                     allocation,sourceStride,width,height,halfTable(),lit) :
+                 gkpanel::reduce<uint32_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
+                     allocation,sourceStride,width,height,nullptr,lit);
++            if(copied)__asm__ volatile("dsb sy" ::: "memory");
++            gkScanout.end(copied,producerChecked,gateTarget,gateSubmit,copySubmit);
+             if(!copied){OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;}
+-            __asm__ volatile("dsb sy" ::: "memory");
+             const uint64_t copyEnd=mach_absolute_time();
+             gaokun_frame_timing(flushStart,before,copyEnd);
+             native_legacy_copy_timing_observed(copyEnd-before,length);
+@@ -2105,6 +2127,7 @@
+ #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+             handOffConsole();
+ #endif
++            gkScanout.validated(surface);
+             addValidated(request);stat(0);note(1,-1,request);const unsigned depth=validatedCount();if(depth>native_legacy_swapstat[15])native_legacy_swapstat[15]=depth;}
+         else removeValidated(request);
+         native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;

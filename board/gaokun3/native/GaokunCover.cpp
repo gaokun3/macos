@@ -30,6 +30,18 @@ void gaokun_usb_checkpoint(void);
 namespace {
 constexpr unsigned irq=165;
 constexpr unsigned mpBase=0xa400000;
+// The only registered source may be the shared primary. A real SPI
+// then justifies a call even if IMAN.IP cleared before the read.
+constexpr unsigned irqTargets(unsigned registered,unsigned enabled,unsigned pending,bool poll) {
+    const unsigned observed=pending&(poll?6u:7u);
+    if(registered==1u && (!poll || observed))return enabled&1u;
+    return registered&enabled&observed;
+}
+static_assert(irqTargets(1,1,0,false)==1 && irqTargets(1,1,0,true)==0);
+static_assert(irqTargets(1,1,2,true)==1 && irqTargets(1,1,1,true)==0);
+static_assert(irqTargets(1,0,0,false)==0 && irqTargets(7,7,0,false)==0);
+static_assert(irqTargets(7,5,7,false)==5 && irqTargets(7,7,7,true)==6);
+static_assert(irqTargets(2,2,0,false)==0 && irqTargets(2,2,2,false)==2);
 int phase,reason;
 void stage(int p,int rc=0) {
     __atomic_store_n(&reason,rc,__ATOMIC_RELEASE);
@@ -58,8 +70,7 @@ bool checkHost() {
 }
 
 // SC8280XP MP: three xHCI interrupters (#6129 HCS1=0x06000340),
-// one level SPI. Dispatch only pending IMANs, never an unconditional
-// broadcast and never an action under the registration lock.
+// one level SPI. Never broadcast or invoke an action under the lock.
 class GaokunCoverNub final:public IOService {
     OSDeclareDefaultStructors(GaokunCoverNub)
     static constexpr unsigned vectors=3;
@@ -74,25 +85,46 @@ class GaokunCoverNub final:public IOService {
     IOSimpleLock *lock=nullptr;
     gkusb::Controller view;
     unsigned enabled=0,registered=0,unhandled=0,dispatched=0,secondary=0;
+    unsigned spurious=0,fallback=0;
     uint8_t running=0,dispatching=0;
     static bool valid(int src){return src>=0 && unsigned(src)<vectors;}
     void fire(bool poll) {
-        if(!__atomic_load_n(&running,__ATOMIC_ACQUIRE) ||
-           __atomic_test_and_set(&dispatching,__ATOMIC_ACQUIRE))return;
+        if(!__atomic_load_n(&running,__ATOMIC_ACQUIRE))return;
+        // Do not lose a hardware interrupt that preempts an IM1/2 poll.
+        // The poller hands off to one coalesced real pass, without spinning.
+        constexpr uint8_t idle=0,hardware=1,polling=2;
+        if(poll) {
+            uint8_t expected=idle;
+            if(!__atomic_compare_exchange_n(&dispatching,&expected,polling,false,
+                                            __ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return;
+            dispatchPass(true);
+            expected=polling;
+            if(__atomic_compare_exchange_n(&dispatching,&expected,idle,false,
+                                            __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+        } else if(__atomic_exchange_n(&dispatching,hardware,__ATOMIC_ACQ_REL)!=idle)return;
+        if(__atomic_load_n(&running,__ATOMIC_ACQUIRE))dispatchPass(false);
+        __atomic_store_n(&dispatching,idle,__ATOMIC_RELEASE);
+    }
+    void dispatchPass(bool poll) {
         unsigned pending=0;
         for(unsigned i=poll?1:0;i<vectors;++i) {
             const auto v=view.core.read(gkusb::iman+32*i);
             if(v!=UINT32_MAX && (v&3)==3)pending|=1u<<i;
         }
-        bool delivered=false;
-        for(unsigned i=0;i<vectors && pending;i++) {
-            auto prev=IOSimpleLockLockDisableInterrupt(lock);
+        if(poll && !pending)return;
+        auto prev=IOSimpleLockLockDisableInterrupt(lock);
+        const unsigned targets=irqTargets(registered,enabled,pending,poll);
+        if(!poll && !pending)++spurious;
+        if(!poll && !targets) {
+            ++unhandled;
+            // An empty IMAN sample is not grounds to disable a live SPI.
+            if(!(registered&enabled))(void)armcpu_spi_mask(irq,true);
+        }
+        for(unsigned i=0;i<vectors;i++) {
+            if(!(targets&(1u<<i)))continue;
             Slot &slot=slots[i];
-            const bool single=registered==1u;
-            if(!slot.enabled || !slot.action || !(single || (pending&(1u<<i)))) {
-                IOSimpleLockUnlockEnableInterrupt(lock,prev);
-                continue;
-            }
+            if(!slot.enabled || !slot.action)continue;
+            if(!poll && !pending)++fallback;
             ++slot.inside;
             const Slot cb=slot;
             IOSimpleLockUnlockEnableInterrupt(lock,prev);
@@ -101,17 +133,8 @@ class GaokunCoverNub final:public IOService {
             --slot.inside;
             if(poll)++secondary;
             ++dispatched;
-            delivered=true;
-            IOSimpleLockUnlockEnableInterrupt(lock,prev);
-            if(single)break;
         }
-        if(!poll && !delivered) {
-            // A level source with no live handler must not spin in GIC.
-            auto prev=IOSimpleLockLockDisableInterrupt(lock);
-            if(!(enabled&1) || ++unhandled>=32)(void)armcpu_spi_mask(irq,true);
-            IOSimpleLockUnlockEnableInterrupt(lock,prev);
-        } else if(!poll)unhandled=0;
-        __atomic_clear(&dispatching,__ATOMIC_RELEASE);
+        IOSimpleLockUnlockEnableInterrupt(lock,prev);
     }
     static void handle(void *p){static_cast<GaokunCoverNub *>(p)->fire(false);}
     static void scanSecondaries(void *p,wait_result_t) {
@@ -183,15 +206,17 @@ public:
     IOReturn enableInterrupt(int src) override {return update(src,true,false);}
     IOReturn disableInterrupt(int src) override {return update(src,false,false);}
     IOReturn unregisterInterrupt(int src) override {return update(src,false,true);}
-    void sample(char *row,size_t length,int step) {
+    void sample(char (*rows)[96],int step) {
         unsigned clocks=0;
         const bool live=__atomic_load_n(&running,__ATOMIC_ACQUIRE) && view.clocked(gkusb::mp,clocks);
         unsigned ps=live?view.core.read(gkusb::portsc(3)):UINT32_MAX;
         auto prev=IOSimpleLockLockDisableInterrupt(lock);
         unsigned mask=registered,active=enabled,hits=dispatched,extra=secondary;
+        unsigned empty=spurious,forced=fallback,miss=unhandled;
         IOSimpleLockUnlockEnableInterrupt(lock,prev);
-        snprintf(row,length,"COVER stage=%d rc=0 irq=%llu reg=%u en=%u hits=%u sec=%u port=%x",step,
-                 (unsigned long long)armcpu_spi_count(irq),mask,active,hits,extra,ps);
+        snprintf(rows[0],96,"COVER stage=%d rc=0 irq=%llu reg=%u en=%u hits=%u port=%x",step,
+                 (unsigned long long)armcpu_spi_count(irq),mask,active,hits,ps);
+        snprintf(rows[1],96,"COVER sec=%u spurious=%u fallback=%u unhandled=%u",extra,empty,forced,miss);
     }
 };
 OSDefineMetaClassAndStructors(GaokunCoverNub,IOService)
@@ -291,10 +316,11 @@ extern "C" void gaokun_cover_start(void) {
     else stage(-1,-203);
 }
 
-extern "C" void gaokun_cover_sample(char *row,size_t length) {
+extern "C" void gaokun_cover_sample(char (*rows)[96]) {
     const int step=__atomic_load_n(&phase,__ATOMIC_ACQUIRE);
     auto *n=__atomic_load_n(&liveNub,__ATOMIC_ACQUIRE);
-    if(n && step>=4){n->sample(row,length,step);return;}
-    snprintf(row,length,"COVER stage=%d rc=%d irq=%llu",step,__atomic_load_n(&reason,__ATOMIC_ACQUIRE),
+    if(n && step>=4){n->sample(rows,step);return;}
+    rows[1][0]=0;
+    snprintf(rows[0],96,"COVER stage=%d rc=%d irq=%llu",step,__atomic_load_n(&reason,__ATOMIC_ACQUIRE),
             step>=4?(unsigned long long)armcpu_spi_count(irq):0ULL);
 }

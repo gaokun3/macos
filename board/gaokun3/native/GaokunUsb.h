@@ -72,5 +72,5 @@ struct Controller {
 #if GK3_USB_HOST
 namespace gkusb { int prepareCoverHost(); }
 extern "C" void gaokun_cover_start(void);
-extern "C" void gaokun_cover_sample(char *,size_t);
+extern "C" void gaokun_cover_sample(char (*)[96]);
 #endif

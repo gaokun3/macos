@@ -35,12 +35,8 @@ static bool gaokunLandscape(volatile void *dst, uint64_t dstLength, uint64_t dst
                 }
             }
         };
-#if defined(GK3_PARALLEL_GOP)
-        // A strip owns exactly one 64-byte span on each output scanline.
-        // All references (including the LUT) stay valid until the join.
-        if(!(dstStride&63) && !(reinterpret_cast<uintptr_t>(dst)&63) &&
-           gaokunParallel(GkRotate,height/16,band))return true;
-#endif
+        // Firmware scans this buffer live. Keep a single writer until a
+        // board backend owns a separate back buffer and a vblank flip.
         for(unsigned i=0;i<height/16;++i)band(i);
         return true;
     }
