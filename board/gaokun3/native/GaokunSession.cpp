@@ -208,8 +208,8 @@ void run(void *,wait_result_t) {
         proc_iterate(1,visit,&now,nullptr,nullptr);
         // This worker owns the snapshot until the synchronous journal write.
         // Keep its growable telemetry off the kernel thread stack.
-        // 19 base, up to 21 mainline, and one each for digitizer, panel IRQ, USB.
-        static char rows[19+21+3][96];
+        // 19 base, up to 22 mainline, and one each for digitizer, panel IRQ, USB.
+        static char rows[19+22+3][96];
         bzero(rows,sizeof(rows));
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",

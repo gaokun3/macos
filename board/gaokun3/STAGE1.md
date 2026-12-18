@@ -2,7 +2,30 @@
 
 [D39 实机记录](../../evidence/d39.json) 的 #6738、#6822 共用 `2f1af431`。保留原生触控、EC 和按键。菜单不带 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`。不改 XNU 超时、调度、页表、壁纸和登录策略。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
 
-当前唯一启动项是 D39 `cbaea463`，使用完整主控模式。已本地编译、校验、部署并回读 9 个文件，保留 #5331 回退。待实机冷启动，尚无新版键盘或触控板验收结果。
+当前 p5 唯一启动项为 D39 `317b234e`，保留 #5331 本地回退包。新内核已通过本地编译、ABI、打包和 9 个文件的独立回读校验，尚待实机冷启动。
+
+## #6929 实机结果和下一次判据
+
+[实机 #6929](../../evidence/d39.json) 的 D39 `cbaea463` 在 30.008 秒返回主控启动成功，30.684 秒在 `sched_clutch_thread_update_scan+0xfc` 恢复中断时触发 507 µs 超时。共 81 条记录，无丢失或 CRC 错误。最后的画面计时早于主控启动，无法由本次日志计算启动后的带宽。
+
+崩溃前 5 ms，主控 RUN=1、HCH=0、HSE=0，命令环 CRR=1，IMAN0=2，端口 3 有连接，GFSR=0。到 panic 时，`MPIO.rings=high=0x1f`，命令门铃 1 次，端口 3 复位、设备门铃和中断派发均为 0。不能断言芯片不支持 64 位地址或发生 SMMU 故障。关键发现是 `MPDMA.n=0`，之前给槽 335 设置的 WC 没有覆盖这些环。
+
+[26C5035r ABI 核验](../../tools/cover_abi.py) 在原始控制器及生成的内核上检查以下分配链。
+
+| 路径 | 证据 |
+|---|---|
+| `AppleUSBHostController::init` | `0xfffffff00b248790` 将 0x3 或 0x703 写入实例 +0x5ac。AppleUSBXHCI::init 在 +0x5b4 设置 USBX 标签。 |
+| `AppleUSBXHCI::start` | +0x1aec、+0x2208、+0x23e0 三处直接分配。分配选项均取自 +0x5ac。 |
+| `AppleUSBXHCIInterrupter::initWithParameters` | +0xe0 申请事件段表，+0x138 申请 16 KiB 的事件环。 |
+| `AppleUSBXHCICommandRing::initWithParameters` | +0xec 读取控制器选项并保存在环对象 +0x18，+0x198 申请 4096 字节命令环。 |
+| 六处共同分配函数 | 经 `0xfffffff00b498e6c` 转至 `AppleUSBHostDMABufferMemoryDescriptor::inTaskWithOptions`。另一路 `createIOBuffer` 使用 +0x5b0。 |
+
+[磁吸盖主控](native/GaokunCover.cpp) 在 init 成功、attach 前验证对象布局、USBX 标签和初值。仅为启用 WC 的 MP 实例把环分配选项改为 0x403，保留双向传输。校验不符以 `stage=-2 rc=-207` 停止。未改 Apple 原始代码、系统虚表、XNU 超时或 APPS SMMU。依据当前 XNU 的 `IOKit/IOMapTypes.h`、`IOBufferMemoryDescriptor.cpp`、`IOMemoryDescriptor.cpp` 和 `arm/memory_types.h` 核对缓存属性。
+
+- 首轮只改变实际环分配的缓存策略，沿用 #6929 的参数，默认地址宽度。新启动号应大于 6929。
+- `MPBUF` 中 `orig` 和 `opts` 为分配选项。位 0、1 分别为 CRCR 和 DCBAAP，2–4 为三路 ERSTBA，5–7 为三路 ERDP。按寄存器第一次非零写入所指页记录 `seen`、`wcMask`、`other`、`hi`、`unk`。只读 CPU 页属性，不解引用 DMA 指针，不记物理地址。存在 IOMapper 或超出总线地址范围时标记未知。只覆盖观察到的首个页，不代表全部传输已验证。
+- 完整主控期望 `opts=403 seen=ff wcMask=ff other=0 unk=0`。若没有这些证据，不能以菜单开关或 `MPDMA.wc=1` 认定环页已通过。再检查是否出现 IRQ、端口复位、设备门铃与接口 2 的输入报告。
+- 若所有观察页均已是 WC，仍停在单次命令门铃且 `hi` 非零，才考虑单独加 `gaokun-usb-32bit=1`。该开关只对 MP 驱动读取的 HCCPARAMS1 限制 AC64，不写硬件能力寄存器。检查 `ac32=1 hi=0` 和 `MPIO.high=0`，不能只凭槽 335 的 `lowOK` 下结论。
 
 ## 为什么引导菜单能用键盘
 
@@ -144,11 +167,11 @@ export HOST=192.168.26.128
 base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
 # 仅供回查隔离设置
 # make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1" && make verify
-# 与 #6738 相同的主控选项，配合新内核
+# 与 #6929 相同的主控选项，配合新内核
 # make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1" && make verify
 ```
 
-新日志须大于 #6822。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。出现早期复位时可单独去除 `gaokun-usb-gfsr=1`，不更改其他参数。只有 WC 分配正常且需要验证地址宽度时才加 `gaokun-usb-32bit=1`。
+新日志须大于 #6929。接好磁吸盖，登录框按一个字母再退格，不提交。试移动指针和点击。进入桌面后再短测双指滚动。模式 1 先核对主控 RUN=1、HCH=0、HSE=0，确认 WC 分配、端口复位、门铃和中断实测。再核对接口 2、键盘与指针输入。出现早期复位时可单独去除 `gaokun-usb-gfsr=1`，不更改其他参数。只有 WC 分配正常且需要验证地址宽度时才加 `gaokun-usb-32bit=1`。
 
 保持 Ubuntu p12 联网至结束。接好磁吸盖，手动冷启动。每次短测后返回 p12，执行 `make logs`。确认本次日志的版本、启动号和 boot-args。主干默认保留 `gaokun-usb-survey=1 legacy-hw-color=1 gaokun-wc-budget=1`。要对照 D36.3 固定预留量，用 `gaokun-wc-budget=0`。其余新增外设默认关闭。高功耗投票和温控撤票尚未完成，出现异常发热、黑屏、停滞或重启就结束。
 

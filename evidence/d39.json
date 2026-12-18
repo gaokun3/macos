@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "D39 cbaea463 host mode deployed after #6822. Input unverified. The preceding kernel passed isolation only.",
+  "qualification": "D39 full-host ring policy built, deployed and independently verified on p5. Same boot arguments as #6929. Actual WC coverage, command completion, port reset, keyboard and touchpad still require a new boot.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
+    "sha256": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
     "bytes": 143065088,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,8 +12,8 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "7006748c456b061e9a05f104a58a2bdc9334f6f1b14260dc29e5336667d9ce87",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "648c633a13f0f2115af03c2755c45c6be343921b2a125a9f8ac2bb2aa4b86f80",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
@@ -41,7 +41,7 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
+  "previous": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
@@ -119,7 +119,7 @@
     "panic": {
       "max_return_addresses": 8,
       "thread_stack_only": true,
-      "cover_snapshot": "GK3CoverIRQ, MPDMA, MPIO and last complete MPBOOT if available",
+      "cover_snapshot": "GK3CoverIRQ, MPDMA, MPIO, MPBUF and last complete MPBOOT if available",
       "call_site": "LR - 4",
       "threshold_changed": false
     }
@@ -128,12 +128,12 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d32.macho": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "7006748c456b061e9a05f104a58a2bdc9334f6f1b14260dc29e5336667d9ce87",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "7aa14542fc5bb3f70ee578c7b580effc3cdb031dcee947ac7bb3ac0c692b1b08"
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "648c633a13f0f2115af03c2755c45c6be343921b2a125a9f8ac2bb2aa4b86f80",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "a45e4fcb7192194fc079c044354b728747513af72b1c26f65a6b48f7b0b300ed"
   },
   "selected_options": [
     "gaokun-digitizer=1",
@@ -143,8 +143,8 @@
     "gaokun-usb-wc=1",
     "gaokun-usb-gfsr=1"
   ],
-  "journal_after": 6822,
-  "journal_sha256_before": "7d4417550fe2291dff91f22a2dba4450d3fa69626ff4e8110e771d8189236619",
+  "journal_after": 6929,
+  "journal_sha256_before": "9bf949f1ef525d9bcdb84634f878c300692b9c1d48ef5b3b8d77e2bb5b96a19b",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186060800,
@@ -1277,6 +1277,150 @@
       },
       "owner_report": "Lock screen background flashes black and tears. Foreground remains visible. Keyboard works in firmware and boot menu.",
       "note": "No collapse like #6646 while MP stayed halted. CCS alone does not identify the device. No host, ring, interrupt or HID validation in mode 2. The two wallpaper-family GPU denials do not establish causality."
+    },
+    {
+      "boot": 6929,
+      "sha256": "9bf949f1ef525d9bcdb84634f878c300692b9c1d48ef5b3b8d77e2bb5b96a19b",
+      "records": 81,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 30691,
+      "panics": 1,
+      "resets": 0,
+      "first_windowserver_ms": 26516,
+      "first_login_ms": 26516,
+      "first_finder_ms": null,
+      "pm4_observed": true,
+      "a690_verified": false,
+      "last_completed_cpu_copies": 24,
+      "cover_input": {
+        "host_started_ms": 30008,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "power_transitions": [
+        {
+          "ms": 30691,
+          "phase": "system-reset"
+        }
+      ],
+      "kernel_sha256": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
+      "menu_sha256": "7aa14542fc5bb3f70ee578c7b580effc3cdb031dcee947ac7bb3ac0c692b1b08",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1",
+        "gaokun-usb-wc=1",
+        "gaokun-usb-gfsr=1"
+      ],
+      "desktop_gpu_verified": false,
+      "gpu_fault_ms": [],
+      "last_periodic_sample_ms": 29930,
+      "cover_checkpoints_ms": [
+        30007,
+        30008
+      ],
+      "owner_report": "Grey screen then reboot.",
+      "panic": {
+        "seq": 7008,
+        "ms": 30684,
+        "caller": "0xfffffff00c297c30",
+        "return_addresses": [
+          "0xfffffff00bb812f4",
+          "0xfffffff00bb809c0",
+          "0xfffffff00b9ab234",
+          "0xfffffff00c28fd70",
+          "0xfffffff00bb7f170"
+        ],
+        "cover_irq": {
+          "irq": 0,
+          "reg": 7,
+          "en": 7,
+          "inside": 0,
+          "hits": 0,
+          "sec": 0,
+          "unhandled": 0
+        },
+        "cover_activation": {
+          "MPDMA.wc": 1,
+          "MPDMA.low": 0,
+          "MPDMA.n": 0,
+          "MPDMA.wcOK": 0,
+          "MPDMA.lowOK": 0,
+          "MPDMA.fail": 0,
+          "MPDMA.attr": 0,
+          "MPDMA.rx": 0,
+          "MPIO.base": 1,
+          "MPIO.rings": 31,
+          "MPIO.high": 31,
+          "MPIO.runWr": 1,
+          "MPIO.reset3": 0,
+          "MPIO.db0": 1,
+          "MPIO.dbN": 0,
+          "MPBOOT.n": 9,
+          "MPBOOT.ms": 30679,
+          "MPBOOT.cmd": 1037,
+          "MPBOOT.sts": 16,
+          "MPBOOT.crcr": 8,
+          "MPBOOT.iman": 2,
+          "MPBOOT.port": 132833,
+          "MPBOOT.valid": 1,
+          "MPBOOT.gfsr": 0,
+          "MPBOOT.synr1": 29780,
+          "run": true,
+          "halted": false,
+          "hse": false,
+          "crr": true,
+          "ip": false,
+          "ie": true,
+          "ccs": true,
+          "sample_age_ms": 5
+        },
+        "kernel_sha256": "cbaea4633b03c7b7478b59dd32fc1ca3f3cbdd5339c4a27333027223f6595928",
+        "call_sites": [
+          {
+            "pc": "0xfffffff00c297c2c",
+            "nearest_symbol": "_kern_timeout_try_panic",
+            "offset": "0x294"
+          },
+          {
+            "pc": "0xfffffff00bb812f0",
+            "nearest_symbol": "___ml_trigger_interrupts_disabled_handle",
+            "offset": "0xd8"
+          },
+          {
+            "pc": "0xfffffff00bb809bc",
+            "nearest_symbol": "_ml_set_interrupts_enabled_with_debug",
+            "offset": "0x114"
+          },
+          {
+            "pc": "0xfffffff00b9ab230",
+            "nearest_symbol": "_sched_clutch_thread_update_scan",
+            "offset": "0xfc"
+          },
+          {
+            "pc": "0xfffffff00c28fd6c",
+            "nearest_symbol": "_sched_timeshare_maintenance_continue",
+            "offset": "0xd8"
+          },
+          {
+            "pc": "0xfffffff00bb7f16c",
+            "nearest_symbol": "_Call_continuation",
+            "offset": "0x6c"
+          }
+        ],
+        "reason": "Interrupts held disabled timed out",
+        "masked_us": 507,
+        "threshold_us": 500,
+        "ms_after_host_start": 676
+      },
+      "note": "Five ring register classes programmed above 4 GiB. The slot 335 WC allocator was not called. Last complete hardware sample 5 ms before panic had RUN=1 HCH=0 CRR=1 IMAN0=2 HSE=0. One command doorbell, no port 3 reset write, no device doorbell and zero delivered IRQs through panic. A high address alone is not a fault. No post-start frame timing available."
     }
   ],
   "local_timeout_comparison": {
@@ -1440,7 +1584,7 @@
     "rollback_boot": 5331,
     "rollback_verified_both_slots": true,
     "deployed": true,
-    "boot_tested": false,
+    "boot_tested": true,
     "checks": {
       "missing": 0,
       "prelink_stubs": 0,
@@ -1460,9 +1604,52 @@
         6822
       ]
     },
-    "qualification": "Build and host checks passed. Approved full-host menu and kernel installed and independently verified. No physical boot of this kernel recorded at installation.",
+    "qualification": "D39 #6929 panicked in scheduler maintenance 676 ms after host start. First command doorbell observed without IRQ or HID. Slot 335 did not supply the five programmed rings.",
     "verified_files": 9,
     "journal_unchanged": true,
-    "journal_after": 6822
+    "journal_after": 6822,
+    "observed_boot": 6929
+  },
+  "ring_policy": {
+    "kernel": "317b234e20faea2c81639980658e96c5d47b10d6a678d9a591aef9a304a10077",
+    "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
+    "menu_sha256": "a45e4fcb7192194fc079c044354b728747513af72b1c26f65a6b48f7b0b300ed",
+    "options": [
+      "gaokun-digitizer=1",
+      "gaokun-ec=1",
+      "gaokun-buttons=1",
+      "gaokun-cover=1",
+      "gaokun-usb-wc=1",
+      "gaokun-usb-gfsr=1"
+    ],
+    "previous_boot": 6929,
+    "verified_local_files": 9,
+    "rollback_boot": 5331,
+    "rollback_verified_both_slots": true,
+    "deployed": true,
+    "boot_tested": false,
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "candidate_packages": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 177,
+      "native_imports": 304,
+      "usb_pipe_methods": 4,
+      "verified_internal_dma_call_sites": 6,
+      "ring_option_offset": "0x5ac",
+      "WC_options": "0x403",
+      "journal_replay": [
+        6646,
+        6738,
+        6822,
+        6929
+      ]
+    },
+    "qualification": "D39 full-host ring policy built, deployed and independently verified on p5. Same boot arguments as #6929. Actual WC coverage, command completion, port reset, keyboard and touchpad still require a new boot.",
+    "verified_files": 9,
+    "journal_unchanged": true,
+    "journal_after": 6929
   }
 }

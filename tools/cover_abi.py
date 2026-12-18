@@ -25,6 +25,114 @@ MMIO32 = {
     420: ("10regWrite32Eyjj", 0xCF44, "void regWrite32(uint64_t,uint32_t,uint32_t)"),
 }
 
+# 26C5035r AppleUSBHostController. Do not derive the private ring policy
+# from createIOBuffer: that method consumes a different word at 0x5b0.
+RING_OPTIONS = 0x5AC
+MAPPER = 0x310
+XHCI_TAG = 0x5B4
+
+
+def verify_ring_policy(data, segs, symbols, base):
+    """Verify the pinned init, descriptor call sites and AC64 selector."""
+
+    def word(va, fmt="<I"):
+        for x, _, z, size in segs:
+            if x <= va and va + struct.calcsize(fmt) <= x + size:
+                return struct.unpack_from(fmt, data, z + va - x)[0]
+        raise ValueError(f"unmapped MP ABI address {va:#x}")
+
+    def check(pc, *expected):
+        for i, insn in enumerate(expected):
+            require(word(pc + i * 4) == insn, f"MP DMA ABI drift at {pc + i * 4:#x}")
+
+    # MOV 0x703 / MOV 3 / CSEL, then STR W8, [X19, #ringOptions].
+    init = symbols["__ZN22AppleUSBHostController4initEP12OSDictionary"]
+    check(
+        init + 0x5E8,
+        0x5280E068,
+        0xF9400809,
+        0xF275013F,
+        0x52800069,
+        0x1A880128,
+        0xB9000268 | ((RING_OPTIONS // 4) << 10),
+    )
+    check(
+        symbols["__ZN12AppleUSBXHCI4initEP12OSDictionary"] + 0x38,
+        0x52884B08,
+        0x72AAAA68,
+        0xB9000268 | ((XHCI_TAG // 4) << 10),
+    )
+
+    # The same import is used by all six allocations. Validate both the
+    # branch to the stub and its authenticated fileset pointer.
+    stub = 0xFFFFFFF00B498E6C
+    check(stub, 0xD0FEABF1, 0x91266231, 0xF9400230, 0xD71F0A11)
+    pointer = word(0xFFFFFFF008A16998, "<Q")
+    require(
+        pointer >> 63
+        and base + (pointer & 0x3FFFFFFF)
+        == symbols[
+            "__ZN37AppleUSBHostDMABufferMemoryDescriptor17inTaskWithOptionsEP4taskjmmjP8IOMapper"
+        ],
+        "MP DMA allocator target",
+    )
+    load = 0xB9400000 | ((RING_OPTIONS // 4) << 10)
+    start = symbols["__ZN12AppleUSBXHCI5startEP9IOService"]
+    for at, reg, call in (
+        (0x1AA0, 22, 0x1AEC),
+        (0x21B8, 23, 0x2208),
+        (0x2384, 23, 0x23E0),
+    ):
+        check(start + at, load | (19 << 5) | reg)
+        check(start + call - 20, 0xF9400265 | ((MAPPER // 8) << 10))
+    intr = symbols[
+        "__ZN23AppleUSBXHCIInterrupter18initWithParametersEP12AppleUSBXHCIjP8IOMapper"
+    ]
+    for at in (0x90, 0xF0):
+        check(intr + at, 0xF9400A68, load | (8 << 5) | 23)
+    cmd = symbols[
+        "__ZN23AppleUSBXHCICommandRing18initWithParametersEP12AppleUSBXHCIP23AppleUSBXHCIInterrupterjP8IOMapper"
+    ]
+    check(cmd + 0xE8, 0xF9400A68, load | (8 << 5) | 8, 0xB9001A68)
+    check(cmd + 0x14C, 0xB9401A77)
+    check(symbols["__ZN12AppleUSBXHCI12createTDPoolEv"] + 4, load | 1)
+    for call in (
+        start + 0x1AEC,
+        start + 0x2208,
+        start + 0x23E0,
+        intr + 0xE0,
+        intr + 0x138,
+        cmd + 0x198,
+    ):
+        check(call, 0x94000000 | ((stub - call) // 4))
+        require(
+            any(
+                word(call - d)
+                == 0xAA0003E1 | ((22 if call == start + 0x1AEC else 23) << 16)
+                for d in (8, 12, 16)
+            ),
+            "MP DMA options not passed in x1",
+        )
+    # cacheCapabilityRegisters copies slot 418 reads to +1584. Selector
+    # zero in hasCapability uses HCCPARAMS1 (+16) bit zero for 32/64 bits.
+    cache = symbols["__ZN12AppleUSBXHCI24cacheCapabilityRegistersEv"]
+    check(cache + 0xAC, 0x9118C277)
+    check(
+        cache + 0xFC,
+        0x91344208,
+        0xF9468A09,
+        0xAA1303E0,
+        0xAA1403E2,
+        0xAA0803F1,
+        0xF2FE1431,
+        0xD73F0931,
+        0xB8346AE0,
+    )
+    cap = symbols["__ZNK12AppleUSBXHCI13hasCapabilityENS_11tCapabilityE"]
+    check(cap + 8, 0xB9464008)
+    check(cap + 0x11C, 0xD503249F, 0x12000100, 0xD65F03C0, 0xDC)
+    print("Verified 26C5035r MP ring options, six DMA call sites and AC64")
+
 
 def header(dest):
     sheng = X / "src/UniXNU-sheng"
@@ -59,8 +167,24 @@ def header(dest):
         text.append(f"#define {macro} {spec['methods'][slot]['name']}")
     a = src.index("class AppleUSBXHCI : public IOService {{")
     b = src.index("'''", a)
+    layout = src[a:b]
+    pad = (
+        "unsigned char originalPrivate[{xhci_abi['instance_size']}-sizeof(IOService)];"
+    )
+    require(layout.count(pad) == 1, "wrong xHCI storage declaration")
+    # Only the ring policy word is writable through this declaration.
     text.append(
-        src[a:b]
+        layout.replace(
+            pad,
+            f"""unsigned char originalPrefix[{MAPPER}-sizeof(IOService)];
+ protected:
+ uintptr_t mpMapper;
+ unsigned char originalBeforeOptions[{RING_OPTIONS - MAPPER - 8}];
+ IOOptionBits mpRingOptions;
+ unsigned char originalBetweenOptions[{XHCI_TAG - RING_OPTIONS - 4}];
+ uint32_t mpTag;
+ unsigned char originalTail[{spec["instance_size"]}-{XHCI_TAG + 4}];""",
+        )
         .replace("{{", "{")
         .replace("{xhci_abi['instance_size']}", spec["instance_size"])
     )
@@ -262,6 +386,7 @@ def verify_final(data, nm, links):
             "Verified 26C5035r createIOBuffer slot 335, PAC 0xcbe1 and original call target"
         )
         if mmio:
+            verify_ring_policy(data, segs, symbols, base)
             for i, (suffix, _, _) in MMIO32.items():
                 require(
                     xhci[i]

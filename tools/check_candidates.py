@@ -182,6 +182,8 @@ def check():
                         b"MPDMA wc=",
                         b"MPBOOT n=",
                         b"MPIO base=",
+                        b"MPBUF orig=",
+                        b"cover ring policy=",
                         b"attr=%u rx=%u",
                     )
                 )

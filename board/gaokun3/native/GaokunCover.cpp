@@ -53,6 +53,8 @@ unsigned allocations,wcVerified,lowVerified,failed,wrongCache,rxBuffer;
 // Only count register *writes* in the Apple accessors. These are not
 // readbacks or proof that the hardware consumed a descriptor.
 unsigned runWrites,cmdBells,slotBells,ringWrites,highRings,portResets;
+unsigned originalPolicy,selectedPolicy,maskedAC64;
+unsigned pageSeen,pageWC,pageOther,pageHigh,pageUnknown;
 uintptr_t hostPage;
 unsigned option(const char *name,unsigned initial) {
     unsigned v=initial;
@@ -72,6 +74,11 @@ void ioStats(char *s,size_t size) {
              counter(ringWrites),counter(highRings),counter(runWrites),counter(portResets),
              counter(cmdBells),counter(slotBells));
 }
+void pageStats(char *s,size_t size) {
+    snprintf(s,size,"MPBUF orig=%x opts=%x seen=%x wcMask=%x other=%x hi=%x unk=%x ac32=%u",
+        originalPolicy,selectedPolicy,counter(pageSeen),counter(pageWC),counter(pageOther),
+        counter(pageHigh),counter(pageUnknown),counter(maskedAC64));
+}
 // HCS1, HCC1, DBOFF and RTSOFF are checked before handoff. Pin the
 // driver's own mapping on a matching capability read, not the survey alias.
 // All observed offsets are within the first 16 KiB of the MP aperture.
@@ -89,15 +96,31 @@ unsigned hostOffset(uintptr_t at) {
 }
 // Bits 0/1 are CRCR/DCBAAP, 2..4 are ERSTBA0..2. No DMA addresses
 // or descriptor contents ever enter the journal.
-void observeRing(unsigned off,uint64_t value) {
-    if(!(value&~63ull))return;
+void observeRing(unsigned off,uint64_t value,bool direct) {
     unsigned mask=off==gkusb::crcr?1u:off==gkusb::dcbaa?2u:0;
-    for(unsigned i=0;i<3;++i)
+    for(unsigned i=0;i<3;++i) {
         if(off==gkusb::erstba+32*i)mask=4u<<i;
-    if(mask) {
+        // ERDP is the event ring itself. ERSTBA points at its segment table.
+        if(off==gkusb::erdp+32*i)mask=32u<<i;
+    }
+    const uint64_t address=value&~(mask>=32?15ull:63ull);
+    if(!mask || !address)return;
+    if(mask<32) {
         __atomic_fetch_or(&ringWrites,mask,__ATOMIC_RELAXED);
         if(value>>32)__atomic_fetch_or(&highRings,mask,__ATOMIC_RELAXED);
     }
+    // First page observed per register, not an audit of every transfer.
+    // Never follow a DMA pointer. Only inspect CPU pmap metadata when
+    // the Apple controller is using physical addresses (no IOMapper).
+    if((counter(pageSeen)&mask) || (__atomic_fetch_or(&pageSeen,mask,__ATOMIC_RELAXED)&mask))return;
+    if(address>>32)__atomic_fetch_or(&pageHigh,mask,__ATOMIC_RELAXED);
+    if(!direct || (address>>36)) {
+        __atomic_fetch_or(&pageUnknown,mask,__ATOMIC_RELAXED);
+        return;
+    }
+    const unsigned wimg=pmap_cache_attributes(ppnum_t(atop(address)))&VM_WIMG_MASK;
+    auto &bucket=wimg==VM_WIMG_WCOMB?pageWC:pageOther;
+    __atomic_fetch_or(&bucket,mask,__ATOMIC_RELAXED);
 }
 bool validDma(IOBufferMemoryDescriptor *buf,uint64_t capacity) {
     bool valid=buf->getLength()==capacity;
@@ -397,15 +420,16 @@ public:
     }
     void panicStats(char *s,size_t size) const {
         const unsigned r=get(route);
-        char dma[112]={},io[112]={};
+        char dma[112]={},io[112]={},pages[96]={};
         if(coverMode==1) {
             dmaStats(dma,sizeof dma);
             ioStats(io,sizeof io);
+            pageStats(pages,sizeof pages);
         }
         const int used=snprintf(s,size,
-            "GK3CoverIRQ irq=%u reg=%u en=%u inside=%u hits=%u sec=%u unhandled=%u\n%s%s%s%s",
+            "GK3CoverIRQ irq=%u reg=%u en=%u inside=%u hits=%u sec=%u unhandled=%u\n%s%s%s%s%s%s",
             get(arrivals),r&7u,(r>>8)&7u,get(inAction),get(dispatched),get(secondary),get(unhandled),
-            dma,*dma?"\n":"",io,*io?"\n":"");
+            dma,*dma?"\n":"",io,*io?"\n":"",pages,*pages?"\n":"");
         const unsigned n=get(published);
         if(!n || used<=0 || size_t(used)>=size)return;
         const auto &a=initial[n-1];
@@ -448,6 +472,25 @@ extern "C" IOBufferMemoryDescriptor *gaokun_cover_rx_buffer(void) {
 class GaokunCoverHost final : public AppleUSBXHCI {
     OSDeclareDefaultStructors(GaokunCoverHost)
 public:
+    // Called exactly once between init() and attach(). The internal
+    // AppleUSBHostDMABufferMemoryDescriptor allocations bypass slot 335.
+    // cover_abi.py checks the producer, the consumers and the allocation
+    // target in the final 26C5035r fileset. Do not change client options.
+    bool configureRings() {
+        static_assert(kIOMapWriteCombineCache==0x400 && kIODirectionInOut==3);
+        const uintptr_t base=reinterpret_cast<uintptr_t>(this);
+        if(reinterpret_cast<uintptr_t>(&mpRingOptions)-base!=0x5ac ||
+           reinterpret_cast<uintptr_t>(&mpTag)-base!=0x5b4 ||
+           reinterpret_cast<uintptr_t>(&mpMapper)-base!=0x310 ||
+           mpTag!=0x55534258u)return false;
+        originalPolicy=mpRingOptions;
+        if(originalPolicy!=0x3 && originalPolicy!=0x703)return false;
+        const unsigned requested=wcRequested?
+            (originalPolicy&~kIOMapCacheMask)|kIOMapWriteCombineCache:originalPolicy;
+        if(wcRequested)mpRingOptions=requested;
+        selectedPolicy=mpRingOptions;
+        return selectedPolicy==requested;
+    }
     // Slot 335. The typed alias preserves the AppleUSBHostController PAC
     // discriminator in sheng's flat 26C5035r declaration (cover_abi.py).
     IOBufferMemoryDescriptor *XHCI_CREATE_IO_BUFFER(IOOptionBits opts,mach_vm_size_t capacity) override {
@@ -484,6 +527,13 @@ public:
         const auto value=AppleUSBXHCI::regRead32(base,offset);
         __asm__ volatile("dsb ld" ::: "memory");
         observeCapability(base+offset,value);
+        // Only the explicit low-DMA comparison. Apple's capability cache
+        // derives address bits for internal descriptors from HCCPARAMS1.
+        // Restrict this host's software view. No register write to HCC.
+        if(lowRequested && offset==16 && hostOffset(base+offset)==16 && value==gkusb::mp.hcc) {
+            __atomic_store_n(&maskedAC64,1u,__ATOMIC_RELEASE);
+            return value&~1u;
+        }
         return value;
     }
     void regWrite32(uint64_t base,uint32_t offset,uint32_t value) override {
@@ -513,7 +563,7 @@ public:
         __asm__ volatile("dsb sy" ::: "memory");
         p[0]=uint32_t(value);
         __asm__ volatile("dsb sy" ::: "memory");
-        observeRing(hostOffset(reinterpret_cast<uintptr_t>(p)),value);
+        observeRing(hostOffset(reinterpret_cast<uintptr_t>(p)),value,mpMapper==0);
     }
 };
 OSDefineMetaClassAndStructors(GaokunCoverHost,AppleUSBXHCI)
@@ -593,8 +643,17 @@ bool publish() {
     GaokunCoverHost *hc=nullptr;
     if(host) {
         hc=OSTypeAlloc(GaokunCoverHost);
-        if(!hc || !hc->init() || !budget(hc,false) || !hc->attach(nub)) {
+        if(!hc || !hc->init()) {
             OSSafeReleaseNULL(hc);return false;
+        }
+        if(!hc->configureRings()) {
+            stage(-2,-207);
+            hc->release();
+            return false;
+        }
+        gaokun_usb_log("cover ring policy=%x->%x low=%u",originalPolicy,selectedPolicy,lowRequested);
+        if(!budget(hc,false) || !hc->attach(nub)) {
+            hc->release();return false;
         }
     }
     stage(3);
@@ -646,8 +705,12 @@ extern "C" unsigned gaokun_cover_sample(char (*rows)[96]) {
     if(n && (step==5 || (step==4 && coverMode==2))){
         n->sample(rows,step);
         n->runtime(rows+2);
-        if(step==5)ioStats(rows[5],96);
-        return step==5?6:5;
+        if(step==5) {
+            ioStats(rows[5],96);
+            pageStats(rows[6],96);
+            return 7;
+        }
+        return 5;
     }
     rows[1][0]=0;
     snprintf(rows[0],96,"COVER stage=%d rc=%d irq=%llu",step,__atomic_load_n(&reason,__ATOMIC_ACQUIRE),

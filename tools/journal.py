@@ -58,7 +58,7 @@ def mp_registers(text):
     fields = {}
     for line in text.splitlines():
         group, _, body = line.removeprefix("GK3USB ").partition(" ")
-        if group not in ("MPREG", "MPFAULT", "MPDMA", "MPIO", "MPBOOT"):
+        if group not in ("MPREG", "MPFAULT", "MPDMA", "MPIO", "MPBOOT", "MPBUF"):
             continue
         for key, raw in re.findall(r"\b(\w+)=([0-9a-f]{1,16})(?= |$)", body):
             if key in {
@@ -72,6 +72,13 @@ def mp_registers(text):
                 "synr1",
                 "rings",
                 "high",
+                "orig",
+                "opts",
+                "seen",
+                "wcMask",
+                "other",
+                "hi",
+                "unk",
             }:
                 fields[f"{group}.{key}"] = int(raw, 16)
             elif raw.isdecimal():
