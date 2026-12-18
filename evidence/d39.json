@@ -1,6 +1,6 @@
 {
   "release": "D39",
-  "qualification": "D39 2f1af431 deployed for WC and read-only MP diagnostics after boots #6555 and #6646. Both prior boots show severe slowdown after host startup. No new-image acceptance yet.",
+  "qualification": "D39 #6738 panicked during timer IPC wakeup, 395 ms after AppleUSBXHCI start returned. Same 2f1af431 kernel now has the reset-only menu selected. Await a new physical test.",
   "kernel": {
     "build": "26C5035r",
     "sha256": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
@@ -19,7 +19,7 @@
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": false,
+  "boot_tested": true,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -67,8 +67,7 @@
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-cover=1",
-    "gaokun-usb-wc=1",
+    "gaokun-cover=2",
     "gaokun-usb-gfsr=1"
   ],
   "usb_c_host_enabled": false,
@@ -133,18 +132,17 @@
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "a45e4fcb7192194fc079c044354b728747513af72b1c26f65a6b48f7b0b300ed"
+    "EFI/UniXNU/unixnu.toml": "593cc9b0707e268a76243f5d3309db1cf2e15df6ecd78095311910abe87a361d"
   },
   "selected_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-cover=1",
-    "gaokun-usb-wc=1",
+    "gaokun-cover=2",
     "gaokun-usb-gfsr=1"
   ],
-  "journal_after": 6646,
-  "journal_sha256_before": "35335f6b1a0d43a3499ca19da074535281964c2b13c79f122ff6cf8022b19703",
+  "journal_after": 6738,
+  "journal_sha256_before": "500bd1acfa33676fbaa4154f0ead585c21be0f17ea947c1b9ab38b2dc1e57d43",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186060800,
@@ -926,6 +924,254 @@
         ]
       },
       "note": "Two-second samples bracket the change, not individual MMIO writes. FRAME uses the latest copy. PMAP.singleTicks is a running maximum. MEM reports requested cache ranges per accumulated CPU time, not DRAM bandwidth. Port connection alone does not establish USB enumeration or device identity."
+    },
+    {
+      "boot": 6738,
+      "sha256": "500bd1acfa33676fbaa4154f0ead585c21be0f17ea947c1b9ab38b2dc1e57d43",
+      "records": 84,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 31188,
+      "panics": 1,
+      "resets": 0,
+      "first_windowserver_ms": 27686,
+      "first_login_ms": 27686,
+      "first_finder_ms": null,
+      "pm4_observed": true,
+      "a690_verified": false,
+      "last_completed_cpu_copies": 18,
+      "cover_runtime": [
+        {
+          "ms": 30784,
+          "MPREG.mode": 1,
+          "MPREG.cmd": 0,
+          "MPREG.sts": 17,
+          "MPREG.crcr": 0,
+          "MPREG.ptr": 0,
+          "MPREG.iman": 0,
+          "MPREG.port": 132833,
+          "MPFAULT.ro": 1,
+          "MPFAULT.valid": 1,
+          "MPFAULT.gfsr": 0,
+          "MPFAULT.synr1": 29780,
+          "MPFAULT.clocks": 1023,
+          "MPDMA.wc": 1,
+          "MPDMA.low": 0,
+          "MPDMA.n": 0,
+          "MPDMA.wcOK": 0,
+          "MPDMA.lowOK": 0,
+          "MPDMA.fail": 0,
+          "MPDMA.attr": 0,
+          "run": false,
+          "halted": true,
+          "hse": false,
+          "crr": false,
+          "ip": false,
+          "ie": false,
+          "ccs": true
+        },
+        {
+          "ms": 30786,
+          "MPREG.mode": 1,
+          "MPREG.cmd": 0,
+          "MPREG.sts": 17,
+          "MPREG.crcr": 0,
+          "MPREG.ptr": 0,
+          "MPREG.iman": 0,
+          "MPREG.port": 132833,
+          "MPFAULT.ro": 1,
+          "MPFAULT.valid": 1,
+          "MPFAULT.gfsr": 0,
+          "MPFAULT.synr1": 29780,
+          "MPFAULT.clocks": 1023,
+          "MPDMA.wc": 1,
+          "MPDMA.low": 0,
+          "MPDMA.n": 0,
+          "MPDMA.wcOK": 0,
+          "MPDMA.lowOK": 0,
+          "MPDMA.fail": 0,
+          "MPDMA.attr": 0,
+          "run": false,
+          "halted": true,
+          "hse": false,
+          "crr": false,
+          "ip": false,
+          "ie": false,
+          "ccs": true
+        }
+      ],
+      "cover_input": {
+        "host_started_ms": 30786,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "power_transitions": [
+        {
+          "ms": 31188,
+          "phase": "system-reset"
+        }
+      ],
+      "kernel_sha256": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
+      "menu_sha256": "a45e4fcb7192194fc079c044354b728747513af72b1c26f65a6b48f7b0b300ed",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1",
+        "gaokun-usb-wc=1",
+        "gaokun-usb-gfsr=1"
+      ],
+      "desktop_gpu_verified": false,
+      "gpu_fault_ms": [],
+      "last_periodic_sample_ms": 30708,
+      "cover_checkpoints_ms": [
+        [
+          30710,
+          "mode=1 wc=1 low=0 faultRead=1"
+        ],
+        [
+          30710,
+          "stage=1 rc=0"
+        ],
+        [
+          30711,
+          "stage=2 rc=0"
+        ],
+        [
+          30714,
+          "stage=3 rc=0"
+        ],
+        [
+          30715,
+          "rails=7 ack=21"
+        ],
+        [
+          30729,
+          "phys=4 siddq=0"
+        ],
+        [
+          30782,
+          "busDiff=0 gctl=101005 qscratch=100000d clocks=3ff"
+        ],
+        [
+          30782,
+          "host halted, issuing HCRST"
+        ],
+        [
+          30784,
+          "stage=4 rc=0"
+        ],
+        [
+          30786,
+          "stage=5 rc=0"
+        ]
+      ],
+      "owner_report": "Apple logo followed by grey screen and restart.",
+      "last": {
+        "GOP.accepted": 19,
+        "GOP.rejected": 0,
+        "GOP.copies": 18,
+        "EPSS.state": [
+          2112000,
+          2400000
+        ],
+        "EPSS.L3": 1689600,
+        "EPSS.temp_dC": 370,
+        "FRAME.flushUs": 5540,
+        "FRAME.copyUs": 10302,
+        "FRAME.gapUs": 32990,
+        "GPU.submitted": 23,
+        "GPU.completed": 21,
+        "GPU.submit": [
+          21,
+          0
+        ]
+      },
+      "panic": {
+        "seq": 6820,
+        "ms": 31181,
+        "caller": "0xfffffff00c2971b8",
+        "return_addresses": [
+          "0xfffffff00bb812f4",
+          "0xfffffff00bb809c0",
+          "0xfffffff00b9ef5f8",
+          "0xfffffff00b94d594",
+          "0xfffffff00b94c3b8",
+          "0xfffffff00b97e3bc",
+          "0xfffffff00b9a0bf0",
+          "0xfffffff00b9e03c8"
+        ],
+        "cover_irq": {
+          "irq": 0,
+          "reg": 7,
+          "en": 7,
+          "inside": 0,
+          "hits": 0,
+          "sec": 0,
+          "unhandled": 0
+        },
+        "kernel_sha256": "2f1af431711827d5c342174ab3b9cc2987d36f7616d6cbe7257319f635ec00ce",
+        "call_sites": [
+          {
+            "pc": "0xfffffff00c2971b4",
+            "nearest_symbol": "_kern_timeout_try_panic",
+            "offset": "0x294"
+          },
+          {
+            "pc": "0xfffffff00bb812f0",
+            "nearest_symbol": "___ml_trigger_interrupts_disabled_handle",
+            "offset": "0xd8"
+          },
+          {
+            "pc": "0xfffffff00bb809bc",
+            "nearest_symbol": "_ml_set_interrupts_enabled_with_debug",
+            "offset": "0x114"
+          },
+          {
+            "pc": "0xfffffff00b9ef5f4",
+            "nearest_symbol": "_waitq_resume_identified_thread",
+            "offset": "0x80"
+          },
+          {
+            "pc": "0xfffffff00b94d590",
+            "nearest_symbol": "_ipc_mqueue_send_locked",
+            "offset": "0x3d4"
+          },
+          {
+            "pc": "0xfffffff00b94c3b4",
+            "nearest_symbol": "_ipc_kmsg_send",
+            "offset": "0x36c"
+          },
+          {
+            "pc": "0xfffffff00b97e3b8",
+            "nearest_symbol": "_kernel_mach_msg_send_common",
+            "offset": "0x78"
+          },
+          {
+            "pc": "0xfffffff00b9a0bec",
+            "nearest_symbol": "_mk_timer_expire",
+            "offset": "0x100"
+          },
+          {
+            "pc": "0xfffffff00b9e03c4",
+            "nearest_symbol": "_thread_call_invoke",
+            "offset": "0xac"
+          }
+        ],
+        "after_stage5_ms": 395,
+        "class": "Interrupts held disabled timed out",
+        "duration_us": 527,
+        "limit_us": 500,
+        "ticks": 12661,
+        "xnu_path": "osfmk/kern/waitq.c:1642-1652",
+        "scope": "Mach timer IPC wakeup, restoring interrupts after thread_unlock. No per-step times within this window."
+      },
+      "note": "Both checkpoints saw HCH=1, RUN=0, zero allocator calls and valid GFSR=0. No sample between the second checkpoint and panic 395 ms later. Cannot assess WC, intervening DMA, bandwidth or enumeration."
     }
   ],
   "local_timeout_comparison": {
@@ -1011,7 +1257,14 @@
           "gaokun-cover=2",
           "gaokun-usb-gfsr=1"
         ],
-        "menu_sha256": "593cc9b0707e268a76243f5d3309db1cf2e15df6ecd78095311910abe87a361d"
+        "menu_sha256": "593cc9b0707e268a76243f5d3309db1cf2e15df6ecd78095311910abe87a361d",
+        "boot_tested": false,
+        "after_boot": 6738,
+        "verified_files": 9,
+        "changed_files": [
+          "EFI/UniXNU/unixnu.toml"
+        ],
+        "journal_unchanged": true
       },
       "host_wc": {
         "options": [
@@ -1022,7 +1275,9 @@
           "gaokun-usb-wc=1",
           "gaokun-usb-gfsr=1"
         ],
-        "menu_sha256": "a45e4fcb7192194fc079c044354b728747513af72b1c26f65a6b48f7b0b300ed"
+        "menu_sha256": "a45e4fcb7192194fc079c044354b728747513af72b1c26f65a6b48f7b0b300ed",
+        "boot_tested": true,
+        "observed_boot": 6738
       },
       "host_wc_low32": {
         "options": [
@@ -1049,7 +1304,7 @@
     "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
     "deployed": true,
     "boot_tested": false,
-    "active_menu": "host_wc",
+    "active_menu": "isolated",
     "verified_files": 9,
     "abi": {
       "allocator_slot": 335,
@@ -1061,6 +1316,6 @@
       "native_imports": 306,
       "usb_pipe_methods": 4
     },
-    "qualification": "Local build, signed slots and p5 readback passed. No hardware boot of this kernel yet. Only the read-only global SMMU status pair is requested. CRCR records control bits and pointer presence only."
+    "qualification": "WC host mode was tested on #6738. Reset-only isolation is installed and verified, awaiting first test."
   }
 }

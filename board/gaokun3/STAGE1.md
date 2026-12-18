@@ -1,10 +1,18 @@
 # Gaokun3 阶段 1 · D39 登录输入
 
-[实机待测 D39](../../evidence/d39.json) 已换为 `2f1af431`。当前是主控运行模式，启用 WC 和只读 APPS SMMU 采样，未限制为低 32 位。保留原生触控、EC 和按键。已从菜单移除 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`，未修改 XNU 的超时、调度和页表代码。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
+[实机待测 D39](../../evidence/d39.json) 已换为 `2f1af431`。当前为 `gaokun-cover=2`，保留只读 APPS SMMU 采样，HCRST 后停机，不启动 AppleUSBXHCI。保留原生触控、EC 和按键。已从菜单移除 `ml-timeout-interrupt-masked-b` 和 `gaokun-pmap-slice`，未修改 XNU 的超时、调度和页表代码。背光、外部 USB-C、SPI、三缓冲和两项并行实验保持关闭。
 
-## 磁吸键盘盖短测
+## 当前短测与 #6738 结论
 
-接好磁吸盖再手动冷启动。登录界面先移动触控板、试实体按下，再点密码框按一个普通字母，确认只出现一个圆点，按退格删除。只在本机正常输入密码。登录后测试打字、拖动、双指滚动。若重启、黑屏、明显发热或无输入，直接回 Ubuntu p12，无需重跑或拍照。回读 `make logs HOST=192.168.26.128`，检查下一次启动号大于 6646，版本 D39。回退用 `make restore-d37 HOST=192.168.26.128`。
+保持磁吸盖接好，手动冷启动一次。此轮磁吸盖没有输入是预期行为。观察能否越过灰屏，在登录界面或桌面观察约 10 秒，若可操作则用触屏试一次滑动。遇重启、卡死或发热就结束。回到 Ubuntu p12 后运行 `make logs HOST=192.168.26.128`，要求新启动号大于 6738。核对 `cover isolated=1 stage=4 host=0`、RUN=0、HCH=1、CRR=0、MPDMA.n=0。对比隔离前后帧号增长时的刷新和拷贝时间，不能将重复采到的同一帧计作新帧。
+
+[实机 #6738](../../evidence/d39.json) 的 WC 模式在 30.784 s 和 30.786 s 获得两份快照。两次都显示 `cmd=0 sts=0x11 crcr=0 iman=0 port=0x206e1`，连接位为 1，主控停机，HSE=0。两次只读采样均有效，`GFSR=0`，不能凭 `GFSYNR1=0x7454` 判定故障来源。WC 请求开启，两次分配计数均为 0。最后一份周期数据在 30.708 s，早于主控启动，无法判断启动后速度。
+
+31.181 s，Mach 定时器通过 IPC 唤醒等待线程。在 `osfmk/kern/waitq.c:1642–1652`，`waitq_resume_identified_thread+0x80` 恢复中断时触发 527 µs 超时，阈值为 500 µs。三个向量已注册并启用，IRQ、派发和回调执行中计数均为 0。没有这 395 ms 内的运行态读数，无法断言主控一直停机或 WC 成功或失败。未调整任何超时、抢占或页表选项。
+
+## 主控模式后续验收
+
+仅在切回 `gaokun-cover=1` 后测试键盘打字、触控板移动、点击和双指滚动。
 
 - [启动顺序](native/GaokunSession.cpp) 从 Data、WindowServer、loginwindow 和首帧就绪开始，在 Finder 和 Dock 启动前即可发起磁吸盖匹配。主动模式仅读取 MP 状态并启动内部主控。关闭磁吸盖时保持原三路被动采集。只读记录保留 `released` 含义，不能用它判定最终是否枚举。
 - [HID 桥](native/GaokunBoardHid.cpp) 采用 [sheng macOS 描述符](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/KeyboardCover.cpp#L16-L30) 和 [Wn8030 的指针算法](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/Wn8030.c#L265-L318)。保留华为接口 2 的 USB 端点 0x81。键盘转报告 5，触控板转相对鼠标报告 26。支持机械按下和双指滚动路径，尚未验收原生手势。去除 iPadOS 的 Keyboard Power 持续按下。配置失败会记录非零 `PAD.fail` 位图，仍尝试读取基本键盘。
@@ -117,15 +125,15 @@ CPU4 的禁止抢占窗口与 panic 起止 tick 完全一致。24 MHz 下总耗�
 
 在 Mac 仓库根目录运行。等平板回到 Ubuntu p12 并确认可以更新后再执行。首次由 D38 切到 D39 使用轮换槽，每次指定完整开关集合。不设置 BootNext，不自动重启。
 
-**当前已部署主控 WC 版，以下命令只用于复现或后续授权切换。** 首轮观察是否出现有效 IRQ、键鼠输入和持续的新帧。若仍降速，下一轮用同一内核在 HCRST 后停机，无需重编。停机模式只检查性能，键盘盖没有输入是预期行为。
+**当前已部署隔离菜单。** 无需重复写入。与 #6738 相比仅切换同一槽位的菜单，保留磁吸盖供电、PHY、HCRST 与只读 SMMU 采样。模式 2 不启用 DMA 分配，菜单去掉了 WC 参数。后续切换仍需明确授权。
 
 ```sh
 export HOST=192.168.26.128
 base='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1'
 # 当前已装，无需重复
-# make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1" && make verify
-# 仅在授权隔离测试后执行
 # make preflight && make update BOOT_ARGS="$base gaokun-cover=2 gaokun-usb-gfsr=1" && make verify
+# #6738 所用的主控模式
+# make preflight && make update BOOT_ARGS="$base gaokun-cover=1 gaokun-usb-wc=1 gaokun-usb-gfsr=1" && make verify
 ```
 
 模式 2 的期望是 `cover isolated=1 stage=4 host=0`、RUN=0、HCH=1、CRR=0，无主控 DMA 分配和 IRQ。若此时也降速，优先分离读寄存器、供电、GCC、PHY 和 DWC3 恢复步骤。若停机正常、运行变慢，排查主控运行、DMA 与枚举。出现早期复位时可单独去除 `gaokun-usb-gfsr=1`，不更改其他参数。只有 WC 分配正常且需要验证地址宽度时才加 `gaokun-usb-32bit=1`。
