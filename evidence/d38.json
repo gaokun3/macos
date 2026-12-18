@@ -1,6 +1,6 @@
 {
   "release": "D38",
-  "qualification": "Local build, ABI, package and p5 readback verified only. No D38 physical boot recorded yet.",
+  "qualification": "D38 #6129 parallel display and cache jobs observed. Lock screen usability and frame integrity failed. USB cover was off.",
   "kernel": {
     "sha256": "b24fe8e0aff3c0d965326d8e14d6efd920a017a8d077e1b58d1be4ead6647f80",
     "build": "26C5035r",
@@ -11,7 +11,7 @@
     "missing": 0,
     "prelink_stubs": 0
   },
-  "boot_tested": false,
+  "boot_tested": true,
   "automatic_reboot": false,
   "installed_readback": {
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
@@ -38,5 +38,212 @@
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
   "rollback_menu": "400434f84e4eb38ceda4b4b4e577d18bd4605b10248e03789d18e85f66fec736",
-  "free_bytes_after": 186060800
+  "free_bytes_after": 186060800,
+  "physical": [
+    {
+      "boot": 6129,
+      "last_ms": 77593,
+      "records": 89,
+      "missing_records": 0,
+      "panics": 0,
+      "resets": 0,
+      "invalid_slots": [],
+      "power_transitions": [],
+      "same_desktop_pids_observed_ms": 35231,
+      "first_login_ms": 26759,
+      "first_finder_ms": 42362,
+      "first_dock_ms": 42362,
+      "a690_verified": true,
+      "gpu_asids": [
+        2,
+        3
+      ],
+      "last_completed_cpu_copies": 538,
+      "last_swap_rejected": 0,
+      "smp_online": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "all_secondaries_observed": true,
+      "shared_va": {
+        "range_mib": 1361,
+        "non_pool_target_mib": 512,
+        "pool_requested_mib": 768,
+        "pool_mib": 768,
+        "pool_status": 0,
+        "pool_peak_mib": 549,
+        "scattered_allocations": 0,
+        "upl_no_space": 0
+      },
+      "presentation": {
+        "active_profile_copies": 110,
+        "active_scanout_us_per_copy": 5743.0,
+        "active_fence_us_per_copy": 28758.6,
+        "active_publish_us_per_submit": 6198.2,
+        "active_sweep_us_per_submit": 1.3,
+        "unavailable_fence_samples": 5,
+        "active_intervals": 3,
+        "active_ms": 8497,
+        "active_copies": 110,
+        "active_copies_per_second": 12.95,
+        "mean_flush_us": 2647.0,
+        "mean_rotate_us": 4709.6,
+        "half_frames": 539,
+        "gate_ready": true,
+        "gate_checked": 539,
+        "gate_waited": 509,
+        "gate_peak_us": 183480,
+        "display_fence_waits": 509,
+        "display_fence_sum_us_u32": 20505706,
+        "display_waits_at_least_8ms": 340,
+        "gate_slow": 0,
+        "panel_armed": null,
+        "panel_irqs": null,
+        "panel_arm_races": null,
+        "panel_wakes": null,
+        "panel_timer_fallbacks": null,
+        "irq332_flush": 845,
+        "wait_requests": 5031,
+        "polls": 16032,
+        "polls_incomplete_or_error": 14335,
+        "polls_per_request": 3.19,
+        "wakeups": 546,
+        "deadline_wakes": 10453,
+        "race_avoided": 2
+      },
+      "peripherals": {
+        "BL": {
+          "stage": 0,
+          "req": 0,
+          "level": 0,
+          "ok": 0,
+          "failed": 0
+        },
+        "EC": {
+          "stage": 4,
+          "read": 7,
+          "err": 0,
+          "pct": 56,
+          "ac": 0,
+          "lid": 1,
+          "edges": 0
+        },
+        "BTN": {
+          "stage": 2,
+          "pon": 389,
+          "up": 423,
+          "events": 1
+        },
+        "COVER": {
+          "stage": 0,
+          "rc": 0,
+          "irq": 0
+        },
+        "HID": {
+          "reg": 0,
+          "ifs": 0,
+          "kb": 0,
+          "pad": 0,
+          "err": 0,
+          "blocked": 0,
+          "btn": 1
+        },
+        "PAD": {}
+      },
+      "touch_digitizer": {
+        "transport": "I2C",
+        "display_bound": true,
+        "peak_fingers": 1,
+        "multiple_contacts_observed": false,
+        "valid_scans": 0,
+        "rejected_scans": 0,
+        "last_scan_us": 0,
+        "firmware_resets": 0
+      },
+      "parallel": {
+        "PAR.mask": 7,
+        "PAR.n": 3,
+        "PAR.flush": [
+          399,
+          399
+        ],
+        "PAR.rot": [
+          415,
+          415
+        ],
+        "PAR.imp": [
+          19493,
+          19493
+        ],
+        "PAR.busy": 199,
+        "MEM.calls": 35556359,
+        "MEM.MiB": 556305,
+        "MEM.cpuUs": 34747418,
+        "MEM.maxUs": 13967,
+        "PHASE.n": 846,
+        "PHASE.publishUs": 6135006,
+        "PHASE.sweepUs": 1285,
+        "PHASE.auditUs": 1932,
+        "PHASE.pushUs": 10257,
+        "BO.live": 110,
+        "BO.peak": 120,
+        "BO.refused": 0,
+        "BO.failure": 0,
+        "BO.bytes": 0,
+        "PROBE.lockBusy": 39997,
+        "PROBE.ready": 1021,
+        "PROBE.inFlight": 40939,
+        "PROBE.invalid": 0
+      },
+      "sha256": "b66074e99ea9b354fa4daa59d4399ab56a3ec703db5f2c97f2c721f1b677f745",
+      "menu_sha256": "b3eca3b0134b31b1486d4681f1e6c5875d394d4828ad9dea99dfee54dd860104",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-parallel-present=1",
+        "gaokun-parallel-cache=1"
+      ],
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "owner_report": "Lock screen visible without a usable keyboard. Dynamic background flicker, black frames and tearing. Interaction still slow.",
+      "last": {
+        "TP.hid": 80,
+        "TP.down": 5,
+        "TP.up": 5,
+        "TPERR.bus": 0,
+        "TPERR.hid": 0,
+        "GPU.submit": [
+          846,
+          0
+        ],
+        "GPU.alloc": [
+          151,
+          0
+        ],
+        "GPU.map": [
+          195,
+          0
+        ],
+        "GPU.import": [
+          44,
+          0
+        ],
+        "GPU.flushIRQ": 845,
+        "GOP.accepted": 540,
+        "GOP.copies": 538,
+        "GPU.probeMiss": 1
+      },
+      "last_nonzero_fence": {
+        "ms": 75592,
+        "GPU.submitted": 791,
+        "GPU.completed": 788
+      },
+      "note": "Finder and Dock are presence indicators only. The final hardware fence sample was unavailable. No authentication result inferred."
+    }
+  ]
 }

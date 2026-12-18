@@ -77,6 +77,7 @@ def performance(hud):
                 "EC",
                 "BTN",
                 "COVER",
+                "PAD",
                 "HID",
                 "FENCE",
                 "PAR",
@@ -100,6 +101,8 @@ def performance(hud):
                     "CB1",
                     "rc",
                     "mark",
+                    "pipe",
+                    "port",
                 }:
                     data = int(value, 16)
                 elif "/" in value:
@@ -430,7 +433,7 @@ def usb_evidence(console, hud, *, batched=False):
                     "retained",
                 }:
                     dev[k] = int(v)
-    names = ("mp", "c0", "c1")
+    names = ("mp",) if "GK3USB scope=mp" in persisted else ("mp", "c0", "c1")
     missing = [k for k in names if "released" not in controllers.get(k, {})]
     mask = sum(
         1 << i
@@ -449,6 +452,7 @@ def usb_evidence(console, hud, *, batched=False):
         "events": trace,
         "controllers": controllers,
         "entered": bool(trace),
+        "scope": list(names),
         "missing_controllers": missing,
         "complete": complete,
     }
@@ -601,7 +605,7 @@ def decode(path, after=0, d31=False, selected=None):
     live = asid_pair(r"GK3GPU ASID readback CB0=(\d+) CB1=(\d+)")
     release = STARTS.get(rows[0][4], "")
     needs_readback = release in ("D34.2", "D34.3") or (
-        release in VARIANTS.values() or release == "D37"
+        release in VARIANTS.values() or release in ("D37", "D38")
     )
     matched = bool(
         asids
@@ -654,7 +658,9 @@ def decode(path, after=0, d31=False, selected=None):
             and not discontinuities
             and rows[-1][0] - boot + 1 == len(rows)
             and rows[0][3] == 1
-            and release.startswith(("D32", "D33", "D34", "D35", "D36", "D37", "D38"))
+            and release.startswith(
+                ("D32", "D33", "D34", "D35", "D36", "D37", "D38", "D39")
+            )
         ),
         "panic_mount_state": mount_failure,
         "root_device_seen": b"Got boot device =" in console,
@@ -704,15 +710,17 @@ def decode(path, after=0, d31=False, selected=None):
         "last_hud": hud[-1][1] if hud else None,
     }
     summary["a690_verified"] = summary["pm4_observed"] and not critical
-    if release.startswith(("D34", "D35", "D36", "D37", "D38")):
+    if release.startswith(("D34", "D35", "D36", "D37", "D38", "D39")):
         gpu = desktop_evidence(samples, events, summary)
         gpu["verified"] = gpu["rendering_observed"] and not critical
         summary["desktop_gpu"] = gpu
         summary["presentation"] = presentation_summary(summary, perf)
         summary["shared_va"] = shared_va_evidence(console, events, samples)
-    if release.startswith(("D36", "D37", "D38")):
+    if release.startswith(("D36", "D37", "D38", "D39")):
         summary["usb"] = usb_evidence(
-            console, hud, batched=release in (VARIANTS["usb-report"], "D37", "D38")
+            console,
+            hud,
+            batched=release in (VARIANTS["usb-report"], "D37", "D38", "D39"),
         )
         summary["smp_online"] = [
             int(n)
@@ -722,14 +730,14 @@ def decode(path, after=0, d31=False, selected=None):
             summary["smp_online"] == list(range(1, 7))
             and b"GK3SMP: scheduler ready, secondary init count=6" in console
         )
-    if release == "D38":
+    if release in ("D38", "D39"):
         last = summary["last_performance_sample"] or {}
         summary["parallel"] = {
             k: v
             for k, v in last.items()
             if k.partition(".")[0] in {"PAR", "MEM", "BO", "PROBE", "PHASE"}
         }
-    if release in ("D37", "D38"):
+    if release in ("D37", "D38", "D39"):
         last = summary["last_performance_sample"] or {}
         summary["peripherals"] = {
             group: {
@@ -737,12 +745,29 @@ def decode(path, after=0, d31=False, selected=None):
                 for key, v in last.items()
                 if key.startswith(group + ".")
             }
-            for group in ("BL", "EC", "BTN", "COVER", "HID")
+            for group in ("BL", "EC", "BTN", "COVER", "HID", "PAD")
         }
         summary["cover_steps"] = [
             e for e in summary["usb"]["events"] if e.startswith("GK3USB cover ")
         ]
-    if release.startswith(("D35", "D37", "D38")):
+    if release == "D39":
+        # Stage 5 records only that the controller accepted start().
+        # Keep actual input and successful authentication separate.
+        def first_value(key, test):
+            return next(
+                (row["ms"] for row in samples if key in row and test(row[key])), None
+            )
+
+        summary["cover_input"] = {
+            "host_started_ms": first_value("COVER.stage", lambda v: v == 5),
+            "interface2_ms": first_value("HID.ifs", lambda v: v & 4),
+            "keyboard_reports_ms": first_value("HID.kb", bool),
+            "touchpad_frames_ms": first_value("PAD.raw", bool),
+            "pointer_reports_ms": first_value("HID.pad", bool),
+            "scroll_reports_ms": first_value("PAD.wheel", bool),
+            "click_edges_ms": first_value("PAD.click", bool),
+        }
+    if release.startswith(("D35", "D37", "D38", "D39")):
         last = summary["last_performance_sample"] or {}
         bound = last.get("DIGIT.bound") == 1 and last.get("TP.match") == 1
         summary["touch_digitizer"] = {
@@ -869,6 +894,8 @@ def main():
         )
         for line in summary["usb"]["events"]:
             print(line)
+    if "cover_input" in summary:
+        print("Cover input observations", summary["cover_input"])
     if "parallel" in summary:
         print("Parallel work and GPU costs", summary["parallel"])
     if "peripherals" in summary:

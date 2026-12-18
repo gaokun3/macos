@@ -79,9 +79,18 @@ void inspect(const Port &port,unsigned flag) {
 }
 void worker(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"gaokun-usb");
+    // Login brings up only the internal keyboard controller. The passive
+    // survey without a cover request retains the three-controller trace.
+    unsigned cover=0;
+#if GK3_USB_HOST
+    PE_parse_boot_argn("gaokun-cover",&cover,sizeof(cover));
+#endif
+    if(cover==1)gaokun_usb_log("scope=mp");
     inspect(mp,1);
-    inspect(c0,2);
-    inspect(c1,4);
+    if(cover!=1) {
+        inspect(c0,2);
+        inspect(c1,4);
+    }
 #if GK3_USB_REPORT
     gaokun_usb_log("survey end released=%u",__atomic_load_n(&readyMask,__ATOMIC_ACQUIRE));
     gaokun_usb_checkpoint();

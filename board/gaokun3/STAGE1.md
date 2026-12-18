@@ -1,6 +1,23 @@
-# Gaokun3 阶段 1 · D38 统一内核
+# Gaokun3 阶段 1 · D39 登录输入
 
-**[D38](../../evidence/d38.json) 已回读，待实机短测。** 当前菜单保留 [D37 #5331](../../evidence/d37.json) 原生触控、EC 和按键，追加 `gaokun-parallel-present=1 gaokun-parallel-cache=1`。背光、磁吸盖、SPI 和三缓冲保持关闭。
+[本地 D39](../../evidence/d39.json) 以 [D37 #5331](../../evidence/d37.json) 的触控、EC 和按键为对照，增加 `gaokun-cover=1`。背光、外部 USB-C、SPI、三缓冲和两项并行实验关闭。未改用户账号、登录验证或壁纸设置。
+
+## 磁吸键盘盖短测
+
+接好磁吸盖再手动冷启动。登录界面先移动触控板、试实体按下，再点密码框按一个普通字母，确认只出现一个圆点，按退格删除。只在本机正常输入密码。登录后测试打字、拖动、双指滚动。若重启、黑屏、明显发热或无输入，直接回 Ubuntu p12，无需重跑或拍照。回读 `make logs HOST=192.168.26.128`，检查启动号大于 6129，版本 D39。回退用 `make restore-d37 HOST=192.168.26.128`。
+
+- [启动顺序](native/GaokunSession.cpp) 从 Data、WindowServer、loginwindow 和首帧就绪开始，在 Finder 和 Dock 启动前即可发起磁吸盖匹配。主动模式仅读取 MP 状态并启动内部主控。关闭磁吸盖时保持原三路被动采集。只读记录保留 `released` 含义，不能用它判定最终是否枚举。
+- [HID 桥](native/GaokunBoardHid.cpp) 采用 [sheng macOS 描述符](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/KeyboardCover.cpp#L16-L30) 和 [Wn8030 的指针算法](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/Wn8030.c#L265-L318)。保留华为接口 2 的 USB 端点 0x81。键盘转报告 5，触控板转相对鼠标报告 26。支持机械按下和双指滚动路径，尚未验收原生手势。去除 iPadOS 的 Keyboard Power 持续按下。配置失败会记录非零 `PAD.fail` 位图，仍尝试读取基本键盘。
+- [主控](native/GaokunCover.cpp) 根据 HCS1 的三个事件通道分发 IRQ 165，参考 [R35 的 IMAN 处理](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/GaokunUsbXhci.cpp#L828-L911)。`COVER.stage=5` 表示主控 start 成功。进一步看 `port`、`hits`、`sec`，`PAD.seen` 与 `HID.ifs` 位 2 表示接口 2 进入匹配或绑定，`kb` 是已送出的键盘报告数，`PAD.raw` 是触控板包数，`HID.pad` 是指针输出数，`wheel` 和 `click` 是滚动与按键变化次数。无按键内容、密码、触点坐标或原始包日志。进程存在和报告计数都不能证明用户已解锁。
+- 若磁吸盖不可用，后续可独立采用 macOS 辅助功能键盘。[一加的登录代理](https://github.com/yzddmr6/onepluspad-2pro-macos/blob/eb01b55f4b/userland/osk/org.erhai.osk.plist) 覆盖 LoginWindow 和 Aqua 会话。此轮未安装代理或更改 Data 偏好。
+
+## D38 结论与显示方向
+
+[实机 #6129](../../evidence/d38.json) 首次观测到登录进程在 26.759 秒，首个已有拷屏的日志在 30.373 秒，Finder 在 42.362 秒。用户看见锁屏、闪烁、黑屏和撕裂。相较 #5799，平均 CPU 缓存刷新与旋转用时从 13.49 ms 降至 7.36 ms，但 538 次拷屏中 509 次进入等待，峰值 183.48 ms。没有采到 SMMU 故障，不能据此排除图像内容错误。末次栅栏采样未取得，不能推断所有工作都已完成。
+
+从首次观测到 Finder 的 42.362 秒到末次采样的 77.593 秒，共 35.231 秒。硬件时间戳探测未能及时拿到驱动锁的计数增加了 39048 次，显示等待累计增加 19.57 秒，466 次拷屏的缓存刷新与旋转合计增加 2.85 秒。`MEM.MiB` 增加 539610，统计的是所有缓存维护调用中请求处理的字节数，同一片内存可能反复计入。这些计数不能当作物理带宽，也不能把并发耗时直接相加。先明确各 IOSurface 的写入归属和释放时机，再缩减整批缓存维护范围。
+
+下一步先关联每个 IOSurface 的最终写入和显示退休，再用同机型 DPU 8.0 的双 VIG 与 VBlank 锁存替代直接写 GOP。保留 60 Hz 作为第一目标，按帧内容完整、无提前复用、无下溢及无异常闪烁验收。当前帧是半浮点，需要验证格式转换和受限的双缓冲目标。仅增加并行线程、换 SPI 或提高软件 vsync 都无法保证消除撕裂。
 
 ## 回读与对照
 
@@ -29,7 +46,7 @@
 export HOST=192.168.26.128
 make preflight
 make verify
-make update BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-parallel-present=1 gaokun-parallel-cache=1'
+make update BOOT_ARGS='gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1'
 make verify
 ```
 
@@ -41,7 +58,7 @@ make verify
 | `gaokun-digitizer=1` | 用单指点图标，滑动列表，双指缩放并抬手。应有 `DIGIT bus=1 bound=1 peak>=2`、`TP.match=1`、`TPERR.hid=0`，核对操作结果与抬手。面板 UUID 绑定失败时保留原指针路径。I²C 仍为五触点，未启用软件 SPI。 |
 | `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1` | 查看电量、拔插充电器、开合盖、分别轻按音量键。期望 `EC.stage=4`、`read` 增长、`err=0`、`ac` 和 `lid` 随操作变化、`BTN.stage=2`、`HID.btn` 增长。合盖只报告状态，不注入电源键，不启用睡眠。若有异常，将两个开关拆开定位。 |
 | `gaokun-bl=1` | 先在中等亮度附近小幅调节，确认两侧一致、无闪屏，`BL.stage=4`、`req` 和 `ok` 增长、`failed=0`。若只有 stage=3，未获得 AppleARMBacklight 类匹配。若 req=0，查 macOS CoreBrightness 路由和权限。 |
-| `gaokun-cover=1` | 单独测试。接好磁吸盖，进桌面后试打字、移动、点按、双指滚动。检查 `cover_steps`、`COVER.stage=5`、`irq` 增长、`HID.reg=1`，`ifs` 的 0x4 位表示接口 2 读线程，0x1 位表示辅助接口。需要 `kb` 和 `pad` 都有增长、`err=0` 和真实交互。没有记录按键内容或触点坐标。 |
+| `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1` | 本轮只新增磁吸盖。接好磁吸盖，进桌面后试打字、移动、点按、双指滚动。检查 `cover_steps`、`COVER.stage=5`、`irq` 增长、`HID.reg=1`，`ifs` 的 0x4 位表示接口 2 读线程，0x1 位表示辅助接口。需要 `kb` 和 `pad` 都有增长、`err=0` 和真实交互。没有记录按键内容或触点坐标。 |
 
 **一键回退至 #4679 的 D36.3**，仅从原 Ubuntu p12 执行部署。该命令会用备份对应的完整哈希选包，保留 p9 的运行数据。
 
@@ -51,11 +68,11 @@ make restore-d363 HOST=192.168.26.128
 
 ## 驱动边界
 
-- [桌面采集](native/GaokunSession.cpp) 等待 WindowServer、Finder、Dock、Data 和首帧就绪后才启动外设。`BL`、`EC`、`BTN`、`HID`、`COVER`、`DIGIT` 同时记录，避免旧互斥分支吞掉其他模块的诊断。帧等待计数 `FENCE.sumUs` 是 32 位累计值，长时间运行需按回绕计算。
+- [桌面采集](native/GaokunSession.cpp) 在 D37 和 D38 等待 WindowServer、Finder、Dock、Data 和首帧就绪后启动外设。D39 的磁吸盖采用上文登录时机。`BL`、`EC`、`BTN`、`HID`、`COVER`、`DIGIT` 同时记录，避免旧互斥分支吞掉其他模块的诊断。帧等待计数 `FENCE.sumUs` 是 32 位累计值，长时间运行需按回绕计算。
 - [构建适配器](../../tools/board_drivers.py) 从固定提交读取背光、EC、按键、SPMI 和键盘盖报告格式，在构建目录使用[补丁](patches/r35)。背光使用双 DSI 0x51 和 [sheng 的 macOS 亮度属性](https://github.com/UniXNU/UniXNU-sheng/blob/d2e65cc112bf0b4d3e9637c8610b33b0e306f77d/package/AppleARMBacklight.cpp#L497-L557)，不添加 Sandbox 授权。EC 仅读电池与合盖状态，保留必要的 GENI 总线配置，不写电池控制命令。按钮使用 SPMI observer 读取 PMIC 状态，不改 PMIC 中断配置。MMIO 访问仍可能导致硬件故障。
 - [MP 唤醒](native/GaokunCoverPhy.cpp) 要求已发布的 A690 DRV2 租约、空闲 TCS、七路 cmd-db VRM 地址、停机状态和 OS 所有权。复用 [RSC](../../gpu/native/GaokunRsc.cpp) 的应答检查，执行 MP BCR、QSCRATCH、四个 PHY、DWC3 总线恢复及 HCRST。只在复位后要求旧 DMA 环清空，不读取继承的环内容，也不映射 APPS SMMU。能否沿用固件 DMA 路由仍须上机确认。失败时停止，不能保证撤回已发出的电源投票。
 - [主控](native/GaokunCover.cpp) 采用 AppleUSBXHCI 和初始屏蔽的 IRQ 165。阶段 -1 代表资源、类或线程，-2 代表匹配或 nub，-3 代表供电或复位，-4 代表二次检查或主控启动。-3 下的 rc 负值可对照 `prepareCoverHost` 和 `voteCoverRails`。`released=0` 保留为复位前快照。
-- [HID](native/GaokunBoardHid.cpp) 在本机 MP 下匹配 12d1:10b8 的接口 0 和 2，优先匹配专用驱动。接口 2 使用中断端点 0x81。保留[原报告布局](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/NativeHidInput.cpp#L490-L595)，不向 EP0 转发 GET_REPORT，清设备远程唤醒，选择 Report 协议和触控板模式。通过默认无 idle policy 和常驻中断 IN 请求防止空闲挂起，不与 Apple 主控抢写 PORTSC。若通用驱动先接管，本方案不改系统虚表。键盘、触控板手势与热插拔均待验证。
+- [HID](native/GaokunBoardHid.cpp) 在本机 MP 下匹配 12d1:10b8 的接口 0 和 2，优先匹配专用驱动。接口 2 使用中断端点 0x81。解码[原报告布局](https://github.com/grayawa/Gaokun3-UniXNU/blob/691328224104a897131ad26764e4edf09c563a2d/UniXNU-gaokun3/drivers/GaokunR3Support/NativeHidInput.cpp#L490-L595)，不向 EP0 转发 GET_REPORT，清设备远程唤醒，选择 Report 协议和触控板模式。通过默认无 idle policy 和常驻中断 IN 请求防止空闲挂起，不与 Apple 主控抢写 PORTSC。若通用驱动先接管，本方案不改系统虚表。键盘、触控板手势与热插拔均待验证。
 - 外部 USB-C 当前只采集。规划 `gaokun-usbc=1` 从固定 Host 的 C1 开始，独立核对 PHY、供电、SID 0x860 与 IRQ 842。C0 再接华为 EC/UCSI 的角色、方向与 VBUS 状态。未实现前工具拒绝这个参数。不能将 MP 的复位序列搬到两个外部口。
 
 ## 后续优先级与上游核验

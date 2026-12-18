@@ -1,0 +1,47 @@
+{
+  "release": "D39",
+  "qualification": "Local build, prelink, signed ABI, descriptor and package checks only. Deployment and physical boot pending.",
+  "kernel": {
+    "build": "26C5035r",
+    "sha256": "9f4b8f8db3be737502bb4bb0162e871690f195f4d0359dc7ca3f8c802bd376d7",
+    "bytes": 143065088,
+    "closure_count": 88,
+    "page_bytes": 16384,
+    "kernelcache": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
+    "missing": 0,
+    "prelink_stubs": 0
+  },
+  "packaged_local": {
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "9f4b8f8db3be737502bb4bb0162e871690f195f4d0359dc7ca3f8c802bd376d7",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "f5d6fc2d3becf853e285ad16e5344783ed18743e75b8ebad422208ba2017d01c",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
+  },
+  "boot_tested": false,
+  "automatic_reboot": false,
+  "rollback_boot": 5331,
+  "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
+  "previous": "b24fe8e0aff3c0d965326d8e14d6efd920a017a8d077e1b58d1be4ead6647f80",
+  "checks": {
+    "xhci_slots": 427,
+    "usb_hid_inherited_slots": 334,
+    "usb_pipe_methods": 4,
+    "linked_imports": 307,
+    "cover_descriptor_bytes": 179,
+    "cover_descriptor_sha256": "a29de8720b37aeacefa20f5874c10dabbc916145607be222f85a538feb00fefe",
+    "cover_report_ids": {
+      "keyboard": 5,
+      "relative_pointer": 26
+    },
+    "keyboard_power_collection": false
+  },
+  "requested_options": [
+    "gaokun-digitizer=1",
+    "gaokun-ec=1",
+    "gaokun-buttons=1",
+    "gaokun-cover=1"
+  ],
+  "usb_c_host_enabled": false
+}

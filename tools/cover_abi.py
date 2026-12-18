@@ -1,5 +1,6 @@
 """Compile the opt-in internal USB MP host with this board's XNU compiler and verify the 26C5035r ABI."""
 
+import hashlib
 import json
 import re
 import struct
@@ -151,6 +152,25 @@ def verify_final(data, nm, links):
         if c == 25
     ]
     base = min(x for x, _, _, n in segs if n)
+    if "_gaokun_cover_input_stats" in symbols:
+        # UniXNU-sheng d2e65cc1 KeyboardCover.cpp, NATIVE_COVER_POINTER.
+        # Check the descriptor in the final fileset, not just the generator.
+        va = symbols["__ZL20smartCoverDescriptor"]
+        offset = next(
+            z + va - x for x, _, z, size in segs if x <= va and va + 179 <= x + size
+        )
+        blob = data[offset : offset + 179]
+        require(
+            hashlib.sha256(blob).hexdigest()
+            == "a29de8720b37aeacefa20f5874c10dabbc916145607be222f85a538feb00fefe"
+            and b"\x09\x66" not in blob
+            and "_wn8030_pointer_report_at" in symbols
+            and "_native_keyboard_census" not in symbols,
+            "unexpected keyboard/mouse descriptor or raw touch diagnostics",
+        )
+        print(
+            "Verified macOS cover keyboard and relative mouse, no Keyboard Power collection"
+        )
 
     def table(name, slots):
         va = symbols["__ZTV" + name] + 16

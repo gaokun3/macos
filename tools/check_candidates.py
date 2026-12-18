@@ -74,6 +74,7 @@ def check():
             (b"PAR mask=", name == "stable"),
             (b"panelArms=", name == "display-irq"),
             (b"gaokun-cover", name == "stable"),
+            (b"PAD seen=", name == "stable"),
             (b"GK3USB ", name in USB_SURVEYS),
             (b"GK3SMP: cpu=%u online", name in ORDERED_SMP),
             (b"WC budget sharedMiB=", name in ("usb-budget", "stable")),

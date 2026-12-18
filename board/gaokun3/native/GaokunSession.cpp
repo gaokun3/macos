@@ -25,6 +25,7 @@ void gaokun_bl_stats(char *,size_t);
 void gaokun_ec_stats(char *,size_t);
 void gaokun_btn_stats(char *,size_t);
 void gaokun_hid_stats(char *,size_t);
+void gaokun_cover_input_stats(char *,size_t);
 void gaokun_cover_sample(char *,size_t);
 extern volatile uint32_t native_legacy_direct[14];
 void gaokun_parallel_start(void);
@@ -116,7 +117,7 @@ void run(void *,wait_result_t) {
     Sample previous{};
     bool inputs=false;
 #if GK3_MAIN
-    bool launched=false;
+    bool launched=false, keyboardStarted=false;
     auto enabled=[](const char *key) {
         unsigned v=0;
         return PE_parse_boot_argn(key,&v,sizeof(v)) && v==1;
@@ -126,7 +127,7 @@ void run(void *,wait_result_t) {
     for (;;) {
         Sample now{};
         proc_iterate(1,visit,&now,nullptr,nullptr);
-        char rows[32][96]={};
+        char rows[33][96]={};
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
             native_owner_root_accepted,gk_storage_verified,native_owner_cache_stage,native_owner_cache_status,
@@ -155,6 +156,7 @@ void run(void *,wait_result_t) {
         gaokun_btn_stats(rows[count++],96);
         gaokun_cover_sample(rows[count++],96);
         gaokun_hid_stats(rows[count++],96);
+        gaokun_cover_input_stats(rows[count++],96);
         // GopFramebuffer 2bb3503, gpuWrote: 32-bit cumulative wait, not GPU execution time.
         snprintf(rows[count++],96,"FENCE waits=%u sumUs=%u maxUs=%u over8=%u",
                   native_legacy_direct[9],native_legacy_direct[10],
@@ -170,8 +172,14 @@ void run(void *,wait_result_t) {
         gaokun_display_sample(rows[count++],96);
 #endif
 #if GK3_USB
-        const bool desktop=p[0] && p[2] && p[3] && native_owner_data_stage==5 &&
+        const bool displaying=p[0] && native_owner_data_stage==5 &&
             __atomic_load_n(&gk_scaled_frames,__ATOMIC_ACQUIRE);
+        const bool desktop=displaying && p[2] && p[3];
+#if GK3_MAIN
+        // Never require Finder or Dock to unlock a LoginWindow session.
+        // Keep the survey-only profile behind the existing desktop gate.
+        const bool loginCover=displaying && p[1] && enabled("gaokun-cover");
+#endif
 #if !GK3_USB_REPORT
         if(desktop)gaokun_usb_start();
 #endif
@@ -179,16 +187,23 @@ void run(void *,wait_result_t) {
 #endif
         gaokun_log_tick(rows,count);
 #if GK3_MAIN
+        if(!keyboardStarted && (loginCover || desktop)) {
+            keyboardStarted=true;
+            if(enabled("gaokun-buttons") || enabled("gaokun-cover")) {
+                if(gaokun_input_init())gaokun_buttons_probe();
+                else IOLog("GK3Cover: HID class initialization failed\n");
+            }
+        }
         if(desktop && !launched) {
             launched=true;
             gaokun_parallel_start();
-            if((enabled("gaokun-buttons")||enabled("gaokun-cover")) && gaokun_input_init())
-                gaokun_buttons_probe();
             gaokun_backlight_probe();
             gaokun_ec_battery_probe();
         }
 #endif
-#if GK3_USB_REPORT
+#if GK3_MAIN
+        if(desktop || loginCover)gaokun_usb_start();
+#elif GK3_USB_REPORT
         if(desktop)gaokun_usb_start();
 #endif
         if (!inputs && p[0] && native_owner_data_stage==5) {

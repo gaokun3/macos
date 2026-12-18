@@ -47,10 +47,43 @@ def prepare(out):
             and "crash_hud" not in s,
             name,
         )
-    hid = source("NativeHidInput.cpp")
-    descriptor = hid[
-        hid.index("#define SC_FINGER_DESC") : hid.index("class GaokunSmartCoverHid")
+    # On macOS a Keyboard Power usage is an actual power button. Use the
+    # sheng macOS keyboard/relative pointer collections instead of the R35
+    # iPadOS SmartCover descriptor. The controller transport stays USB MP.
+    sheng = X / "src/UniXNU-sheng"
+    rev = json.loads((R / "sources.json").read_text())["UniXNU/UniXNU-sheng"]
+
+    def pinned(name):
+        return read("git", "-C", sheng, "show", f"{rev}:package/{name}")
+
+    cover = pinned("KeyboardCover.cpp")
+    descriptor = cover[
+        cover.index("#define FINGER ") : cover.index(
+            "[[maybe_unused]] constexpr uint8_t kKeyboardId"
+        )
     ]
+    require(
+        "kDescriptor[] COVER_CONST" in descriptor and "0x85, 0x1a" in descriptor,
+        "unexpected sheng keyboard descriptor",
+    )
+    codec = pinned("Wn8030.c")
+    # Only the pure motion/scroll codec. Neither the I2C firmware driver
+    # nor raw contact diagnostics are part of this build.
+    put = next(l for l in codec.splitlines() if l.startswith("static void put_le16("))
+    pointer = codec[codec.index("#define WN8030_SCROLL_COUNTS ") :]
+    require(
+        "wn8030_pointer_report_at(" in pointer and "census" not in pointer,
+        "unexpected pointer implementation",
+    )
+    (out / "Wn8030.h").write_text(pinned("Wn8030.h") + "\n")
     (out / "GaokunCoverDescriptor.inc").write_text(
-        "// SPDX-License-Identifier: BSD-2-Clause-Patent\n" + descriptor
+        "// SPDX-License-Identifier: BSD-2-Clause-Patent\n"
+        "// Adapted from pinned UniXNU-sheng KeyboardCover.cpp and Wn8030.c.\n"
+        '#include "Wn8030.h"\n#define NATIVE_COVER_POINTER 1\n'
+        + descriptor.replace("kDescriptor[]", "smartCoverDescriptor[]")
+        + "\n#undef FINGER\n#undef COVER_CONST\n#undef NATIVE_COVER_POINTER\n"
+        + put
+        + "\n"
+        + pointer
+        + "\n"
     )

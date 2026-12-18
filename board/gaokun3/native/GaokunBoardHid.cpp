@@ -9,6 +9,8 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
+#include <mach/mach_time.h>
 #include <mach/kmod.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSNumber.h>
@@ -29,6 +31,7 @@ bool gaokun_button_hid();
 bool gaokun_input_init();
 bool gaokun_cover_bind();
 void gaokun_hid_stats(char *,size_t);
+void gaokun_cover_input_stats(char *,size_t);
 // Exact nonvirtual calls. No private layout, virtual slot, or PAC guess.
 IOReturn control(IOService *,Request &,void *,uint32_t &,uint32_t)
     __asm__("__ZN18IOUSBHostInterface13deviceRequestERN11StandardUSB13DeviceRequestEPvRjj");
@@ -44,6 +47,9 @@ constexpr uint8_t consumer[]={
     0x05,0x0c,0x09,0x01,0xa1,0x01,0x85,2,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,
     0x15,0,0x25,1,0x75,1,0x95,4,0x81,2,0x75,4,0x95,1,0x81,3,0xc0};
 unsigned bound,keys,pads,errors,blocked,regs,buttonEvents,ready;
+unsigned seen,configured,padFrames,scrolls,buttonEdges,setupFaults,pipeError;
+static_assert(WN8030_KEYBOARD_REPORT==9 && WN8030_POINTER_REPORT==8 &&
+              WN8030_TOUCHPAD_FINGERS==3 && WN8030_TOUCHPAD_REPORT==21);
 void bump(unsigned &v){__atomic_add_fetch(&v,1u,__ATOMIC_RELAXED);}
 unsigned get(unsigned &v){return __atomic_load_n(&v,__ATOMIC_RELAXED);}
 bool prop(IOService *s,const char *key,unsigned n) {
@@ -99,12 +105,10 @@ public:
         auto *dev=OSTypeAlloc(GaokunBoardHid);
         if(!dev || !dev->init() || !dev->attach(parent)){OSSafeReleaseNULL(dev);return nullptr;}
         dev->cover=usb;
-        dev->setProperty("Built-In",true);
+        // Keep the cover a removable keyboard/mouse. Keyboard Power
+        // (usage 0x66) has power-key semantics on macOS, unlike iPadOS.
+        if(!usb)dev->setProperty("Built-In",true);
         dev->setProperty("HIDDefaultBehavior",true);
-        if(usb) {
-            dev->setProperty("DigitizerCollectionDispatch",true);
-            dev->setProperty("KeyboardEnabled",true);
-        }
         if(!dev->start(parent)){dev->detach(parent);dev->release();return nullptr;}
         return dev;
     }
@@ -122,52 +126,91 @@ class GaokunCoverIf final:public IOService {
         uint32_t n=0;
         return !p->isInactive() && !control(p,r,data,n,1000) && n==r.length;
     }
+    wn8030_pointer pointer{};
     bool configure(IOService *p,unsigned i) {
-        // 12d1:10b8 (R35 GaokunUsbXhci.cpp 2216-2270).
-        // The interface and interrupt pipe retain their default no-idle
-        // policy. A pending IN transfer keeps the port out of U3.
-        if(!setup(p,{0,1,1,0,0}))return false; // CLEAR_FEATURE DEVICE_REMOTE_WAKEUP
-        if(i==0)return setup(p,{0x21,10,0,0,0});
+        // Match the physical cover only. A rejected optional class request
+        // must not make the keyboard unavailable or force GET_REPORT.
+        auto step=[&](unsigned bit,Request r,void *data=nullptr) {
+            if(p->isInactive() || get(stopping))return false;
+            if(setup(p,r,data))__atomic_fetch_or(&configured,bit,__ATOMIC_RELEASE);
+            else __atomic_fetch_or(&setupFaults,bit,__ATOMIC_RELEASE);
+            return !p->isInactive() && !get(stopping);
+        };
+        if(!step(1,{0,1,1,0,0}))return false;  // CLEAR_FEATURE DEVICE_REMOTE_WAKEUP
+        if(i==0)return step(2,{0x21,10,0,0,0});
+        // R35 12d1:10b8 interface 2: Report protocol, idle off, Precision
+        // Touchpad Input Mode and Selective Reporting. Keep interrupt IN live.
         uint8_t mode[]={0x0a,3},sw[]={0x0b,3};
-        return setup(p,{0x21,11,1,2,0}) && setup(p,{0x21,10,0,2,0}) &&
-            setup(p,{0x21,9,0x030a,2,2},mode) && setup(p,{0x21,9,0x030b,2,2},sw);
+        return step(4,{0x21,11,1,2,0}) && step(8,{0x21,10,0,2,0}) &&
+            step(16,{0x21,9,0x030a,2,2},mode) && step(32,{0x21,9,0x030b,2,2},sw);
     }
     void deliver(const uint8_t *b,unsigned n) {
-        // Keyboard protocol 2, or the 8-byte boot packet. Descriptor 1
-        // carries keyboard keys, 2 is reserved for keyboard power.
         if(n==8 || (n==9 && b[0]==2)) {
-            uint8_t r[9]={1};
+            uint8_t r[WN8030_KEYBOARD_REPORT]={WN8030_KEYBOARD_ID};
             memcpy(r+1,b+n-8,8);
-            if(hid->send(r,9))bump(keys);
-        } else if(n==30 && b[0]==7) {
-            uint8_t r[30];
-            memcpy(r,b,30);
-            for(unsigned j=0;j<5;++j) {
-                auto *finger=r+1+j*5;
-                if((finger[0]&3)==2)finger[0]&=~2;
-                if(finger[0]&3) {
-                    const unsigned y=finger[3]|unsigned(finger[4])<<8;
-                    unsigned flip=y<=800?800-y:0;
-                    finger[3]=uint8_t(flip); finger[4]=uint8_t(flip>>8);
-                }
-            }
-            if(hid->send(r,30))bump(pads);
+            if(hid->send(r,sizeof r))bump(keys);
+            return;
         }
+        if(n!=30 || b[0]!=7)return;
+        bump(padFrames);
+        // Report 7: five 5-byte finger slots, scan time, count, click.
+        // Adapt only the contact representation, not sheng's I2C transport.
+        // R35 describes 1480x800 units over 112.5x55.1 mm. The selected
+        // relative pointer descriptor uses 828 counts per inch. The codec
+        // already reverses Y, so do not apply the iPadOS inversion here.
+        uint8_t pad[WN8030_TOUCHPAD_REPORT]={WN8030_TOUCHPAD_ID,uint8_t(b[29]&1)};
+        unsigned count=0,ids=0;
+        for(unsigned j=0;j<5;++j) {
+            const uint8_t *f=b+1+j*5;
+            if((f[0]&3)!=3)continue; // confidence and contact
+            unsigned id=(f[0]>>2)&15;
+            unsigned x=f[1]|unsigned(f[2])<<8, y=f[3]|unsigned(f[4])<<8;
+            if(x>1480 || y>800 || (ids&(1u<<id)))continue;
+            ids|=1u<<id;
+            if(count==WN8030_TOUCHPAD_FINGERS) {count=0;break;}
+            uint8_t *to=pad+2+6*count++;
+            to[0]=7; to[1]=uint8_t(id);
+            put_le16(to+2,(x*3667u+740)/1480);
+            put_le16(to+4,(y*1796u+400)/800);
+        }
+        if(!count)memset(pad+2,0,sizeof(pad)-2);
+        pad[sizeof(pad)-1]=uint8_t(count);
+        uint64_t ns=0;
+        absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+        uint8_t out[WN8030_POINTER_REPORT]={};
+        uint8_t previous=pointer.buttons;
+        unsigned len=wn8030_pointer_report_at(&pointer,pad,uint32_t(ns/1000000),out);
+        if(len && hid->send(out,len)) {
+            bump(pads);
+            if(out[6] || out[7])bump(scrolls);
+            if(previous!=out[1])bump(buttonEdges);
+        }
+    }
+    void allUp() {
+        const uint8_t emptyKeys[WN8030_KEYBOARD_REPORT]={WN8030_KEYBOARD_ID};
+        const uint8_t emptyPointer[WN8030_POINTER_REPORT]={WN8030_POINTER_ID};
+        hid->send(emptyKeys,sizeof emptyKeys);
+        hid->send(emptyPointer,sizeof emptyPointer);
     }
     static void reader(void *ctx,wait_result_t) {
         auto *self=static_cast<GaokunCoverIf *>(ctx);
         thread_set_thread_name(current_thread(),"gaokun-cover-in");
         auto *buf=IOBufferMemoryDescriptor::withCapacity(64,kIODirectionIn);
         if(buf) {
-            const uint8_t power[]={2,1};
-            self->hid->send(power,2);
             while(!get(self->stopping)) {
                 uint32_t n=0;
                 auto status=receive(self->pipe,buf,64,n,0);
                 if(get(self->stopping))break;
-                if(status || !n || n>64){bump(errors);break;}
+                if(status || !n || n>64) {
+                    __atomic_store_n(&pipeError,unsigned(status?status:kIOReturnUnderrun),__ATOMIC_RELEASE);
+                    bump(errors);
+                    self->allUp();
+                    break;
+                }
                 self->deliver(static_cast<const uint8_t *>(buf->getBytesNoCopy()),n);
+                bzero(buf->getBytesNoCopy(),64);
             }
+            bzero(buf->getBytesNoCopy(),64);
             buf->release();
         } else bump(errors);
         __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
@@ -180,7 +223,9 @@ class GaokunCoverIf final:public IOService {
     }
 public:
     IOService *probe(IOService *p,SInt32 *score) override {
-        return isCover(p)?IOService::probe(p,score):nullptr;
+        if(!isCover(p))return nullptr;
+        __atomic_fetch_or(&seen,prop(p,"bInterfaceNumber",2)?4u:1u,__ATOMIC_RELEASE);
+        return IOService::probe(p,score);
     }
     bool start(IOService *p) override {
         if(!isCover(p)||!IOService::start(p)||!p->open(this))return false;
@@ -268,4 +313,9 @@ extern "C" bool gaokun_cover_bind() {
 extern "C" void gaokun_hid_stats(char *s,size_t n) {
     snprintf(s,n,"HID reg=%u ifs=%u kb=%u pad=%u err=%u blocked=%u btn=%u",get(regs),get(bound),
              get(keys),get(pads),get(errors),get(blocked),get(buttonEvents));
+}
+
+extern "C" void gaokun_cover_input_stats(char *s,size_t n) {
+    snprintf(s,n,"PAD seen=%u cfg=%u fail=%u raw=%u wheel=%u click=%u pipe=%x",
+        get(seen),get(configured),get(setupFaults),get(padFrames),get(scrolls),get(buttonEdges),get(pipeError));
 }

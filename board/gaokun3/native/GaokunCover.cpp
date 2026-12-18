@@ -3,6 +3,8 @@
 // two 12d1:10b8 HID interfaces before generic matching, without altering
 // system vtables, USB-C roles or the firmware APPS SMMU route.
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <machine/machine_routines.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <libkern/c++/OSArray.h>
@@ -27,7 +29,7 @@ void gaokun_usb_checkpoint(void);
 }
 namespace {
 constexpr unsigned irq=165;
-constexpr unsigned host=0xa400000;
+constexpr unsigned mpBase=0xa400000;
 int phase,reason;
 void stage(int p,int rc=0) {
     __atomic_store_n(&reason,rc,__ATOMIC_RELEASE);
@@ -39,7 +41,7 @@ bool checkHost() {
     gkusb::Controller hw;
     unsigned mask=0;
     if(!hw.gcc.open(0x100000,0xac000)||!hw.clocked(gkusb::mp,mask)||
-       !hw.core.open(host,0xd000)||!hw.clocked(gkusb::mp,mask))return false;
+       !hw.core.open(mpBase,0xd000)||!hw.clocked(gkusb::mp,mask))return false;
     auto &c=hw.core;
     if(c.read(0xc120)!=0x33313130 || (c.read(0xc110)&0x3800)!=0x1000 ||
        c.read(0)!=0x01100020 || c.read(4)!=0x06000340 || c.read(16)!=gkusb::mp.hcc ||
@@ -55,75 +57,145 @@ bool checkHost() {
 }
 }
 
-class GaokunCoverNub final : public IOService {
+// SC8280XP MP: three xHCI interrupters (#6129 HCS1=0x06000340),
+// one level SPI. Dispatch only pending IMANs, never an unconditional
+// broadcast and never an action under the registration lock.
+class GaokunCoverNub final:public IOService {
     OSDeclareDefaultStructors(GaokunCoverNub)
-    enum : unsigned { Empty,Installing,Masked,Live,Stopping };
-    unsigned state=Empty,inside=0;
-    bool installed=false;
-    OSObject *target=nullptr;
-    IOInterruptAction action=nullptr;
-    void *ref=nullptr;
-    bool change(unsigned from,unsigned to) {
-        return __atomic_compare_exchange_n(&state,&from,to,false,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);
+    static constexpr unsigned vectors=3;
+    struct Slot {
+        IOInterruptAction action;
+        OSObject *target;
+        void *ref;
+        unsigned inside;
+        bool enabled;
+    };
+    Slot slots[vectors]{};
+    IOSimpleLock *lock=nullptr;
+    gkusb::Controller view;
+    unsigned enabled=0,registered=0,unhandled=0,dispatched=0,secondary=0;
+    uint8_t running=0,dispatching=0;
+    static bool valid(int src){return src>=0 && unsigned(src)<vectors;}
+    void fire(bool poll) {
+        if(!__atomic_load_n(&running,__ATOMIC_ACQUIRE) ||
+           __atomic_test_and_set(&dispatching,__ATOMIC_ACQUIRE))return;
+        unsigned pending=0;
+        for(unsigned i=poll?1:0;i<vectors;++i) {
+            const auto v=view.core.read(gkusb::iman+32*i);
+            if(v!=UINT32_MAX && (v&3)==3)pending|=1u<<i;
+        }
+        bool delivered=false;
+        for(unsigned i=0;i<vectors && pending;i++) {
+            auto prev=IOSimpleLockLockDisableInterrupt(lock);
+            Slot &slot=slots[i];
+            const bool single=registered==1u;
+            if(!slot.enabled || !slot.action || !(single || (pending&(1u<<i)))) {
+                IOSimpleLockUnlockEnableInterrupt(lock,prev);
+                continue;
+            }
+            ++slot.inside;
+            const Slot cb=slot;
+            IOSimpleLockUnlockEnableInterrupt(lock,prev);
+            cb.action(cb.target,cb.ref,this,int(i));
+            prev=IOSimpleLockLockDisableInterrupt(lock);
+            --slot.inside;
+            if(poll)++secondary;
+            ++dispatched;
+            delivered=true;
+            IOSimpleLockUnlockEnableInterrupt(lock,prev);
+            if(single)break;
+        }
+        if(!poll && !delivered) {
+            // A level source with no live handler must not spin in GIC.
+            auto prev=IOSimpleLockLockDisableInterrupt(lock);
+            if(!(enabled&1) || ++unhandled>=32)(void)armcpu_spi_mask(irq,true);
+            IOSimpleLockUnlockEnableInterrupt(lock,prev);
+        } else if(!poll)unhandled=0;
+        __atomic_clear(&dispatching,__ATOMIC_RELEASE);
     }
-    static void handle(void *context) {
-        auto *self=static_cast<GaokunCoverNub *>(context);
-        __atomic_add_fetch(&self->inside,1u,__ATOMIC_SEQ_CST);
-        if (__atomic_load_n(&self->state,__ATOMIC_SEQ_CST)==Live)
-            self->action(self->target,self->ref,self,0);
-        else (void)armcpu_spi_mask(irq,true);
-        __atomic_sub_fetch(&self->inside,1u,__ATOMIC_SEQ_CST);
+    static void handle(void *p){static_cast<GaokunCoverNub *>(p)->fire(false);}
+    static void scanSecondaries(void *p,wait_result_t) {
+        // R35 imWatcherThread: only IM0 is routed to the SPI on this MP.
+        // IM1/2 are checked for enabled pending events, never cleared here.
+        auto *self=static_cast<GaokunCoverNub *>(p);
+        thread_set_thread_name(current_thread(),"gaokun-mp-events");
+        while(__atomic_load_n(&self->running,__ATOMIC_ACQUIRE)) {
+            IOSleep(2);
+            if(!__atomic_load_n(&self->running,__ATOMIC_ACQUIRE))break;
+            unsigned clocks=0;
+            if(!self->view.clocked(gkusb::mp,clocks))break;
+            auto intr=ml_set_interrupts_enabled(false);
+            self->fire(true);
+            ml_set_interrupts_enabled(intr);
+        }
+        thread_terminate(current_thread());
+    }
+    IOReturn update(int src,bool on,bool remove) {
+        if(!valid(src)||!lock)return kIOReturnNoInterrupt;
+        auto prev=IOSimpleLockLockDisableInterrupt(lock);
+        Slot &s=slots[src];
+        IOReturn rc=kIOReturnSuccess;
+        if(!s.action)rc=kIOReturnNoInterrupt;
+        else {
+            s.enabled=on;
+            if(on)enabled|=1u<<src;
+            else enabled&=~(1u<<src);
+            if(src==0)rc=armcpu_spi_mask(irq,!on);
+            if(remove) {
+                if(s.inside)rc=kIOReturnBusy;
+                else {s={};registered&=~(1u<<src);}
+            }
+        }
+        IOSimpleLockUnlockEnableInterrupt(lock,prev);
+        return rc;
     }
 public:
-    IOReturn getInterruptType(int source,int *type) override {
-        if (source || !type) return kIOReturnNoInterrupt;
+    bool prepare() {
+        lock=IOSimpleLockAlloc();
+        if(!lock || !view.gcc.open(0x100000,0xac000) || !view.core.open(mpBase,0xd000))return false;
+        // ArmCpu stores the context for the platform lifetime.
+        retain();
+        uint32_t bits=0;uint64_t route=0;
+        if(armcpu_spi_attach(irq,false,handle,this,&bits,&route) || (bits&6))return false;
+        __atomic_store_n(&running,1u,__ATOMIC_RELEASE);
+        thread_t thread=nullptr;
+        if(kernel_thread_start(scanSecondaries,this,&thread)!=KERN_SUCCESS){quiesce();return false;}
+        thread_deallocate(thread);
+        return true;
+    }
+    void quiesce() {
+        __atomic_store_n(&running,0u,__ATOMIC_RELEASE);
+        (void)armcpu_spi_mask(irq,true);
+    }
+    IOReturn getInterruptType(int src,int *type) override {
+        if(!valid(src)||!type)return kIOReturnNoInterrupt;
         *type=kIOInterruptTypeLevel;
         return kIOReturnSuccess;
     }
-    IOReturn registerInterrupt(int source,OSObject *owner,IOInterruptAction handler,void *arg) override {
-        if (source || !owner || !handler) return kIOReturnNoInterrupt;
-        if (!change(Empty,Installing)) return kIOReturnExclusiveAccess;
-        if (!installed) {
-            // ArmCpu keeps its handler until shutdown, so pin this nub first.
-            retain();
-            uint32_t readback=0;
-            uint64_t router=0;
-            IOReturn rc=armcpu_spi_attach(irq,false,handle,this,&readback,&router);
-            if (rc || (readback&6)!=0) {
-                __atomic_store_n(&state,Stopping,__ATOMIC_RELEASE);
-                return kIOReturnNoResources;
-            }
-            installed=true;
-        }
-        target=owner; action=handler; ref=arg;
-        __atomic_store_n(&state,Masked,__ATOMIC_RELEASE);
-        return kIOReturnSuccess;
+    IOReturn registerInterrupt(int src,OSObject *owner,IOInterruptAction action,void *ref) override {
+        if(!lock || !valid(src) || !owner || !action)return kIOReturnNoInterrupt;
+        auto prev=IOSimpleLockLockDisableInterrupt(lock);
+        const bool used=slots[src].action!=nullptr;
+        if(!used){slots[src]={action,owner,ref,0,false};registered|=1u<<src;}
+        IOSimpleLockUnlockEnableInterrupt(lock,prev);
+        return used?kIOReturnExclusiveAccess:kIOReturnSuccess;
     }
-    IOReturn enableInterrupt(int source) override {
-        if (source) return kIOReturnNoInterrupt;
-        if (!change(Masked,Live) && __atomic_load_n(&state,__ATOMIC_ACQUIRE)!=Live) return kIOReturnNotReady;
-        return armcpu_spi_mask(irq,false);
-    }
-    IOReturn disableInterrupt(int source) override {
-        if (source) return kIOReturnNoInterrupt;
-        if (!change(Live,Masked) && __atomic_load_n(&state,__ATOMIC_ACQUIRE)!=Masked) return kIOReturnNotReady;
-        return armcpu_spi_mask(irq,true);
-    }
-    IOReturn unregisterInterrupt(int source) override {
-        if (source) return kIOReturnNoInterrupt;
-        if (!change(Masked,Stopping) && !change(Live,Stopping)) return kIOReturnNotReady;
-        if (armcpu_spi_mask(irq,true)) return kIOReturnNotReady;
-        // An outstanding callback must finish before the owner can be freed.
-        if (__atomic_load_n(&inside,__ATOMIC_SEQ_CST)) {
-            __atomic_store_n(&state,Masked,__ATOMIC_RELEASE);
-            return kIOReturnBusy;
-        }
-        target=nullptr; action=nullptr; ref=nullptr;
-        __atomic_store_n(&state,Empty,__ATOMIC_RELEASE);
-        return kIOReturnSuccess;
+    IOReturn enableInterrupt(int src) override {return update(src,true,false);}
+    IOReturn disableInterrupt(int src) override {return update(src,false,false);}
+    IOReturn unregisterInterrupt(int src) override {return update(src,false,true);}
+    void sample(char *row,size_t length,int step) {
+        unsigned clocks=0;
+        const bool live=__atomic_load_n(&running,__ATOMIC_ACQUIRE) && view.clocked(gkusb::mp,clocks);
+        unsigned ps=live?view.core.read(gkusb::portsc(3)):UINT32_MAX;
+        auto prev=IOSimpleLockLockDisableInterrupt(lock);
+        unsigned mask=registered,active=enabled,hits=dispatched,extra=secondary;
+        IOSimpleLockUnlockEnableInterrupt(lock,prev);
+        snprintf(row,length,"COVER stage=%d rc=0 irq=%llu reg=%u en=%u hits=%u sec=%u port=%x",step,
+                 (unsigned long long)armcpu_spi_count(irq),mask,active,hits,extra,ps);
     }
 };
 OSDefineMetaClassAndStructors(GaokunCoverNub,IOService)
+static GaokunCoverNub *liveNub;
 
 class GaokunCoverHost final : public AppleUSBXHCI {
     OSDeclareDefaultStructors(GaokunCoverHost)
@@ -172,7 +244,7 @@ bool publish() {
     (void)OSKextLoadKextWithIdentifier("com.apple.driver.AppleHIDKeyboard");
     auto *nub=OSTypeAlloc(GaokunCoverNub);
     auto *ranges=OSArray::withCapacity(1);
-    auto *window=IODeviceMemory::withRange(host,0x8000);
+    auto *window=IODeviceMemory::withRange(mpBase,0x8000);
     const unsigned bus=3;
     auto *number=OSData::withBytes(&bus,sizeof(bus));
     bool ready=nub && ranges && window && number && nub->init() &&
@@ -193,7 +265,11 @@ bool publish() {
     stage(4);
     // Recheck immediately before handing over. Keep the owner pinned
     // after starting the host even if the controller reports failure.
-    return checkHost() && hc->start(nub);
+    if(!checkHost()) {stage(-4,-204);return false;}
+    if(!nub->prepare()) {stage(-4,-205);return false;}
+    __atomic_store_n(&liveNub,nub,__ATOMIC_RELEASE);
+    if(!hc->start(nub)) {nub->quiesce();stage(-4,-206);return false;}
+    return true;
 }
 void worker(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"gaokun-cover");
@@ -217,6 +293,8 @@ extern "C" void gaokun_cover_start(void) {
 
 extern "C" void gaokun_cover_sample(char *row,size_t length) {
     const int step=__atomic_load_n(&phase,__ATOMIC_ACQUIRE);
+    auto *n=__atomic_load_n(&liveNub,__ATOMIC_ACQUIRE);
+    if(n && step>=4){n->sample(row,length,step);return;}
     snprintf(row,length,"COVER stage=%d rc=%d irq=%llu",step,__atomic_load_n(&reason,__ATOMIC_ACQUIRE),
             step>=4?(unsigned long long)armcpu_spi_count(irq):0ULL);
 }
