@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "D39 #7194 stopped before testing DMA on a nested CB6 route. No panic and sustained desktop GPU verified. No cover enumeration.",
+  "qualification": "Guarded mode 1 with linked stage 2 inspection installed and independently verified after #7194. No new boot observed at deployment. No physical evidence yet for S2 state, No-Op or keyboard input on 83fbf0ef.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
+    "sha256": "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676",
     "bytes": 143065088,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,14 +12,14 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "e3cc4b13302cba0e47bb14147f18afedda4a5a95c3ca11e4d6b088b609885884",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "251f3cbb63c1db5bbcbd2194b459f8a4e1de09737265e6a443ea08f3dc29ee52",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": true,
+  "boot_tested": false,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -41,7 +41,7 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "36af41bd556f051ea7c5e19fc855ff08919852cab34a4520dc22adc930f9c95f",
+  "previous": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
@@ -71,7 +71,8 @@
     "gaokun-usb-wc=1",
     "gaokun-usb-gfsr=1",
     "gaokun-usb-check=1",
-    "gaokun-usb-cb=1"
+    "gaokun-usb-cb=1",
+    "gaokun-usb-s2=1"
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
@@ -130,12 +131,12 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "bf9b5055d2d008ee5cd163330544ca5257350c260d9e8c868d20d3d4fff701e6",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "e3cc4b13302cba0e47bb14147f18afedda4a5a95c3ca11e4d6b088b609885884",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "a74bcd5e8497a30395e716e34405b100f241ff4186474bd6a40e282feb83702f"
+    "EFI/UniXNU/Payloads/kernel-d32.macho": "83fbf0ef8a455dfa0c4c239c262ef3b4a290a49d6a478260ea10c9a5221f8676",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "251f3cbb63c1db5bbcbd2194b459f8a4e1de09737265e6a443ea08f3dc29ee52",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "3f9d71a854c99e746085d9c559c84470f58f5b111e4d5eb46a61ffb25a19e8ac"
   },
   "selected_options": [
     "gaokun-digitizer=1",
@@ -145,10 +146,11 @@
     "gaokun-usb-wc=1",
     "gaokun-usb-gfsr=1",
     "gaokun-usb-check=1",
-    "gaokun-usb-cb=1"
+    "gaokun-usb-cb=1",
+    "gaokun-usb-s2=1"
   ],
-  "journal_after": 7094,
-  "journal_sha256_before": "8f9d6b6fed2f82dcd6d0b7bd359e12752c171d4548641c928e20f3b19d777e8f",
+  "journal_after": 7194,
+  "journal_sha256_before": "51532e1285b812c8dc39bedf3b737ab318720ce62da4f8804d1f15334bddd445",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186060800,
@@ -1806,7 +1808,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": true,
+  "current_options_boot_tested": false,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -2176,7 +2178,7 @@
     "verified_local_files": 9,
     "rollback_boot": 5331,
     "rollback_verified_both_slots": true,
-    "deployed": false,
+    "deployed": true,
     "boot_tested": false,
     "checks": {
       "missing": 0,
@@ -2218,6 +2220,10 @@
         "scope": "Local static comparison only. No instruction rewrites, policy changes or HID acceptance. No effect on #7194, which never started AppleUSBXHCI."
       }
     },
-    "qualification": "Build and host checks only. Check the linked S2 bank without reprogramming any route or reading page tables. Host mode requires both translations disabled and a qualified No-Op. No timeout overrides or forced low addresses."
+    "qualification": "Guarded mode 1 with linked stage 2 inspection installed and independently verified after #7194. No new boot observed at deployment. No physical evidence yet for S2 state, No-Op or keyboard input on 83fbf0ef.",
+    "active_mode": 1,
+    "verified_files": 9,
+    "journal_unchanged": true,
+    "journal_after": 7194
   }
 }
