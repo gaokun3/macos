@@ -6,12 +6,40 @@ import tomllib
 import desktop_addon
 from d30 import MENU, R, digest, require
 from device import OUT
-from device_package import D31, SWITCHES, menu, package
+from device_package import D30_MASKED_BSD, D31, MASKED_BSD, SWITCHES, menu, package
 from native_releases import ORDERED_SMP, USB_SURVEYS, VARIANTS
 from stack import read
 
 
+def check_cover_timeout():
+    cover = "gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=1"
+    baseline = tomllib.loads(menu("D39", single=True, flags=cover).decode())
+    trial = tomllib.loads(
+        menu("D39", single=True, flags=f"{cover} {D30_MASKED_BSD}").decode()
+    )
+    before = baseline["entry"][0]["args"]
+    require(
+        "ml-timeout-" not in before and "interrupt-masked-debug-mode" not in before,
+        "unexpected timeout policy",
+    )
+    baseline["entry"][0]["args"] = before + " " + D30_MASKED_BSD
+    require(trial == baseline, "D39 timing comparison changed other settings")
+    for release, flags in (
+        ("D38", D30_MASKED_BSD),
+        ("D39", f"{MASKED_BSD}=0"),
+        ("D39", f"{MASKED_BSD}=1"),
+        ("D39", f"{D30_MASKED_BSD} {D30_MASKED_BSD}"),
+        ("D39", "interrupt-masked-debug-mode=0"),
+    ):
+        try:
+            menu(release, single=True, flags=flags)
+        except ValueError:
+            continue
+        raise ValueError("unexpected timeout override accepted " + flags)
+
+
 def check():
+    check_cover_timeout()
     stats = {}
     baseline = None
     args = None

@@ -1,6 +1,6 @@
 {
   "release": "D39",
-  "qualification": "D39 cd3b64e2 is installed and verified on p5. One reported early reset left no new journal header. Execution of the revised cover path and panic trace remains unverified. Boot #6313 belongs to the previous image.",
+  "qualification": "D39 cd3b64e2 had one unlogged reset, then panic #6393 while restoring interrupts in the XNU scheduler. No keyboard or pointer acceptance. The current p5 menu is unchanged.",
   "kernel": {
     "build": "26C5035r",
     "sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
@@ -237,6 +237,163 @@
         "scroll_reports_ms": null,
         "click_edges_ms": null
       }
+    },
+    {
+      "boot": 6393,
+      "sha256": "dbea93e3eaabfb28342f0442706d0039aea0f64d3b1854efe30d66bfeacd9f03",
+      "records": 81,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 34676,
+      "panics": 1,
+      "resets": 0,
+      "first_windowserver_ms": 30042,
+      "first_login_ms": 30042,
+      "first_finder_ms": null,
+      "pm4_observed": true,
+      "a690_verified": false,
+      "last_completed_cpu_copies": 30,
+      "scanout": {
+        "blank": 0,
+        "bgra": 0,
+        "bga": 0,
+        "half": 31,
+        "rejected": 0,
+        "reason": 0,
+        "badFmt": 0,
+        "fourcc": 0,
+        "gated": 30,
+        "ahead": 1,
+        "afterGate": 2,
+        "duringCopy": 0,
+        "reuse": 0
+      },
+      "cover_input": {
+        "host_started_ms": 34188,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
+      "menu_sha256": "e02aaa913e2bb17ca552705968384f0b627a2babdee92e4e66dfa98d357d2952",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-cover=1"
+      ],
+      "desktop_gpu_verified": false,
+      "cover_checkpoints_ms": [
+        [
+          34112,
+          "stage=1 rc=0"
+        ],
+        [
+          34114,
+          "stage=2 rc=0"
+        ],
+        [
+          34116,
+          "stage=3 rc=0"
+        ],
+        [
+          34117,
+          "rails=7 ack=21"
+        ],
+        [
+          34132,
+          "phys=4 siddq=0"
+        ],
+        [
+          34185,
+          "host halted, issuing HCRST"
+        ],
+        [
+          34187,
+          "stage=4 rc=0"
+        ],
+        [
+          34188,
+          "stage=5 rc=0"
+        ]
+      ],
+      "last_periodic_sample_ms": 34111,
+      "owner_report": "Apple logo, then grey screen and automatic restart.",
+      "panic": {
+        "seq": 6472,
+        "ms": 34670,
+        "caller": "0xfffffff00c295f50",
+        "return_addresses": [
+          "0xfffffff00bb812f4",
+          "0xfffffff00bb809c0",
+          "0xfffffff00b9ab234",
+          "0xfffffff00c28e090",
+          "0xfffffff00bb7f170"
+        ],
+        "cover_irq": {
+          "irq": 0,
+          "reg": 7,
+          "en": 7,
+          "inside": 0,
+          "hits": 0,
+          "sec": 0,
+          "unhandled": 0
+        },
+        "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291",
+        "call_sites": [
+          {
+            "pc": "0xfffffff00c295f4c",
+            "nearest_symbol": "_kern_timeout_try_panic",
+            "offset": "0x294"
+          },
+          {
+            "pc": "0xfffffff00bb812f0",
+            "nearest_symbol": "___ml_trigger_interrupts_disabled_handle",
+            "offset": "0xd8"
+          },
+          {
+            "pc": "0xfffffff00bb809bc",
+            "nearest_symbol": "_ml_set_interrupts_enabled_with_debug",
+            "offset": "0x114"
+          },
+          {
+            "pc": "0xfffffff00b9ab230",
+            "nearest_symbol": "_sched_clutch_thread_update_scan",
+            "offset": "0xfc"
+          },
+          {
+            "pc": "0xfffffff00c28e08c",
+            "nearest_symbol": "_sched_timeshare_maintenance_continue",
+            "offset": "0xd8"
+          },
+          {
+            "pc": "0xfffffff00bb7f16c",
+            "nearest_symbol": "_Call_continuation",
+            "offset": "0x6c"
+          }
+        ],
+        "after_stage5_ms": 482,
+        "class": "Interrupts held disabled timed out",
+        "duration_us": 826,
+        "limit_us": 500,
+        "ticks": 19844,
+        "xnu_path": "osfmk/kern/sched_clutch.c:3761-3783",
+        "masked_interval": "Processor-set lock acquisition, queue scan and unlock through splx. No breakdown of lock wait vs scan duration."
+      },
+      "note": "All three xHCI sources registered and enabled. No SPI delivery, secondary callback or action in progress observed. Cover input unverified. The previous no-header attempt remains unattributed."
     }
-  ]
+  ],
+  "local_timeout_comparison": {
+    "baseline_boot": 6393,
+    "deployed": false,
+    "only_added_arg": "ml-timeout-interrupt-masked-b=35498667000",
+    "menu_sha256": "45e8b2889ce09ec3b130d2b44ef810458c93f3dd7902b4846d9cd4b97d39a36e",
+    "timebase_hz": 24000000,
+    "observed_limit_ticks": 12000,
+    "expected_late_limit_ticks": 851968,
+    "scope": "Post-BSD interrupt masking across the system. Does not disable panic checks or measure the cause of the long interval."
+  }
 }

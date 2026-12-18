@@ -48,6 +48,10 @@ KERNEL_SWITCHES = (
 # It is not a kernel feature and must not be looked up in the XNU image.
 PARALLEL_SWITCHES = ("gaokun-parallel-present", "gaokun-parallel-cache")
 SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer", *PARALLEL_SWITCHES)
+# D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
+# XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
+MASKED_BSD = "ml-timeout-interrupt-masked-b"
+D30_MASKED_BSD = f"{MASKED_BSD}=35498667000"
 
 
 def options(raw):
@@ -55,11 +59,12 @@ def options(raw):
     for token in raw.split():
         key, _, v = token.partition("=")
         require(
-            key in SWITCHES and v in ("0", "1") and key not in values,
+            key not in values
+            and ((key in SWITCHES and v in ("0", "1")) or token == D30_MASKED_BSD),
             "invalid or duplicate board option " + token,
         )
         values[key] = v
-    return {key: values[key] for key in SWITCHES if key in values}
+    return {key: values[key] for key in (*SWITCHES, MASKED_BSD) if key in values}
 
 
 def menu(release=STABLE, *, single=False, flags=""):
@@ -74,7 +79,7 @@ def menu(release=STABLE, *, single=False, flags=""):
         "gaokun-rtc",
         "offline-hid-input",
         "gaokun-buttons",
-        "ml-timeout-interrupt-masked-b",
+        MASKED_BSD,
         "gaokun-hud",
         "gaokun-touch",
         "touch-hid",
@@ -112,6 +117,12 @@ def menu(release=STABLE, *, single=False, flags=""):
         if release in UNIFIED:
             board = {"legacy-hw-color": "1", "gaokun-wc-budget": "1"}
             selected = options(flags)
+            if MASKED_BSD in selected:
+                require(
+                    release == "D39"
+                    and D30_MASKED_BSD in old["entry"][0]["args"].split(),
+                    "late interrupt timeout requires D39 and the pinned D30 value",
+                )
             require(
                 release != "D37" or not set(selected).intersection(PARALLEL_SWITCHES),
                 "parallel work requires D38",
