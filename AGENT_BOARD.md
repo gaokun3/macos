@@ -4,11 +4,11 @@ Multi-agent shared status board for **Gaokun3 native macOS 27.3 (`26C5035r`)**.
 Keep this file **short (<150 lines), factual, and current**. Never write passwords, secrets, or raw logs here.
 
 ## 1. Live Snapshot
-- **Branch / code checkpoint** dev @ cad154d (MP one-page translation check and isolated command).
+- **Branch / code checkpoint** dev @ 496850c (opt-in LoginWindow/Aqua agent, xHCI pair ordering and cover packet handling).
 - **Installed on p5** D39 6bf34178… sole kernel-d31.macho. gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-audit=1 gaokun-usb-pool=1. Read-only verification after #7607 passed 9/9. Both FAT chains and journal checked, p5 unmounted. No writes or reboot this turn.
 - **Rollback** D37 #5331 via make restore-d37. D36.3 via make restore-d363.
 - **Last recorded boot** D39 #7607 on 6bf34178, SHA-256 `b1a5f1bdc0b1c3ed9a4a61e0bb82af01ccd7d61cc46d9b8558e29a96b8288712`. 106 records to 64.925 s, no panic or losses. Seven cores. Finder and Dock at 42.404 s.
-- **Pending** Local-only approval for the bounded S2 check. 00cb3a4e passed four gates and rollback checks. Await separate approval for p5, no boot on this image yet.
+- **Pending** Local a7a3a1ac, four gates passed. Separate approval required for p5 and creation of the two OSK files on p9. No boot results for this candidate.
 
 ## 2. Subsystem Status Matrix
 | Subsystem | State | Evidence / Notes |
@@ -18,7 +18,8 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 | A690 Desktop | #7607 verified | 513 user submits, 0 submit errors, 395 copies. Last hardware count 515 submitted / 513 completed, no sampled GPU faults. |
 | Display / Scanout | #6822 background flashes black, foreground stays visible | blank=0, badFmt=0, rejected=0, wallpaper family denies=2. Causality unknown. Owner prioritizes cover. |
 | Touch (HX83121A) | #5331 two contacts observed | 7523 HID reports, 107 multi-touch, 398/398 down/up. Gesture fluidity pending. GENI SPI/GPI later. |
-| Keyboard Cover | #7607 isolated | Port 3 connected, no DMA or input. No assigned MP IOMapper. Local 00cb3a4e has one-page check only. |
+| Login keyboard | Host verified only | gaokun-osk=1, native Accessibility Keyboard. OSK.rc, agent and assist are diagnostics, only a physical tap and backspace confirm input. |
+| Keyboard Cover | #7607 isolated | Port 3 connected, no DMA or input. Local a7a3a1ac adds 29/58-byte packets and Linux xHCI register order. |
 | Backlight / EC Battery / Buttons | EC + buttons hardware-verified #5331 | Lid detection only. BL off until cover passes, then test BL.stage=4, req/ok increasing, failed=0. |
 | Wi-Fi (`QCNFA765` / `ath11k`) | 📋 Planned (Stage 2) | Combine `UniXNU/Ath12kWifi` + `GaokunAth11k.c` + `UniXNU-sheng/WifiNet.cpp` |
 | Audio / BT / USB-C / Iris | 📋 Planned (Stage 3–4) | `GaokunAdsp/Audio` + `NativeIOA2Audio`; `GaokunBluetooth` + `QcaBluetooth`; `QcomDwc3`; `QcomIris` |
@@ -60,6 +61,8 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 
 - **Single-page limits**: XNU-managed normal RAM only. If the root or a descriptor is not safely readable, stop. Never map excluded RAM to get around a refusal. No reverse search. See board/gaokun3/STAGE1.md.
 
+- **USB references checked**: PureDarwin X13s reports three USB streams on CB6 but S2 bypass, unlike #7607. Do not copy the physical-address assumption. Local Linux uses high-first only for ERSTBA initialization. See board/gaokun3/STAGE1.md.
+
 ## 3b. External USB/xHCI References (online leads, not verified on this board)
 - **Same OS (`26C5035r`) non-coherent DWC3 + `AppleUSBXHCI` + HID**: [DevEslam1/UniXNU-pipa-macos27](https://github.com/DevEslam1/UniXNU-pipa-macos27) (`package/PipaUsbHost.cpp`, `scripts/patch-xhci-single-ir.py`, 2026-12-16; host/build-verified only, not HW-proven on macOS 27). macOS 27.3 comparison against our `GaokunCover`:
   1. fe3821a1 checks slot 336 and configures kNonCoherent for fresh unbound DMA commands only. Caller-buffer policy is independent of ring allocation and address ownership. Host-verified only.
@@ -72,20 +75,21 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 - **Same OS version (26C5035r), AppleUSBXHCI + DWC3**: [limingerf/UniXNU-tb710fu PR #3](https://github.com/limingerf/UniXNU-tb710fu/pull/3) (SM8650). PR self-reports mouse/storage enumeration using 3 logical interrupters behind one GIC SPI via `GICD_ISPENDR`/`ICPENDR`, IMAN0 mask guard and 1 ms worker, plus SID 0x40 Stage-1 WB-ISH and `GSBUSCFG0`. Design reference only: PR not independently verified; SM8650 GIC/ABI/SMMU writes not audited for SC8280XP EL2/XPU safety.
 - **Secondary interrupters / polling**: [yzddmr6/onepluspad-2pro-macos issue #378](https://github.com/yzddmr6/onepluspad-2pro-macos/issues/378) (SM8750). Issue analysis: `AppleUSBXHCI::start()` requires MaxIntrs>=3; `AppleUSBXHCIRequest::prepare()` hardcodes Interrupter Target 1 (iso 2); `filterOccurred()` requires `ml_at_interrupt_context()==1`, so thread-only polling cannot substitute (56 s enum/BulkTimeout). Must be re-verified against our 26C5035r image before acting; risk for our IM1/2 2 ms polling once enumeration starts. Includes cached No-Op coherence test method.
 - **TRB target 1→0 (later enumeration/transfer phase, not current startup panic)**: [hbyonly1/XHCILagFix](https://github.com/hbyonly1/XHCILagFix) (Lilu hooks on x86 macOS 15/26; iso must stay IR2 per issue #3), [BC-250 PR #3](https://github.com/amethyst8118/BC-250-Hackintosh-OpenCore/pull/3), [anathema PR #274](https://github.com/summythq/anathema/pull/274) and PR #33 (title only).
-- **Other ports (leads, not audited)**: [Snapintosh PR #17](https://github.com/Snapintosh/Snapintosh/pull/17) (X1E80100, 26C5035r, `SP11UsbXhci : AppleUSBXHCI` on two DWC3); [PureDarwin PR #187](https://github.com/PureDarwin/PureDarwin/pull/187) (SC8280XP X13s DWC3, title only); gaokun3-dev/linux-patches PR #12/#25 and gaokun3/kernel PR #3 (Type-C/EC/deep-sleep titles only).
+- **Other ports (leads, not audited)**: [Snapintosh PR #17](https://github.com/Snapintosh/Snapintosh/pull/17) (X1E80100, 26C5035r, `SP11UsbXhci : AppleUSBXHCI` on two DWC3); [PureDarwin PR #187](https://github.com/PureDarwin/PureDarwin/pull/187) (SC8280XP X13s DWC3, source checked at ceb7038); gaokun3-dev/linux-patches PR #12/#25 and gaokun3/kernel PR #3 (Type-C/EC/deep-sleep titles only).
 - **Timeout diagnostics**: `UniXNU-sheng/package/BootWatchdogPolicy.c` comment: preemption-debug mode 1 takes backtraces to kdebug/DTrace; interrupt timeout check takes timestamps at every mask/unmask while its static key is on. `interrupt-masked-debug-mode` is currently rejected by `tools/check_candidates.py`; persisting bounded records to the journal would be a code change, not an existing switch.
 
 ## 4. Active Work & Locks
 *(Claim a task + file scope before editing; clear it when done.)*
 
 ## 5. Next Priority Queue
-1. **Stage 1B**: Local approval limited to the translation entries for one XNU-owned page. No other mappings, address logs, SMMU writes or Apple host. Deploy only with separate approval. No repeat scans.
-2. **Stage 1B**: MPONE/MPFMT/MPPAGE, MPTEST, MPSTOP and MPGATE on a new boot. A successful one-page No-Op does not qualify other buffers. Preserve CB6/CB126. Backlight after input passes.
+1. **Stage 1B**: First check the opt-in LoginWindow keyboard. Only install the two p9 files and update p5 when authorized. Rollback #5331 restores the boot payload only, not Data. Explicit gaokun-osk=2 removes exact matches.
+2. **Stage 1B**: Separate single-page MP proof on request. No unapproved changes to SMMU, no other mappings or Apple host. After polling works, isolate IRQ delivery per PureDarwin and proceed to port 3. Backlight after input passes.
 3. **Stage 2**: Port QCNFA765 Wi-Fi (`ath11k` + `UniXNU/Ath12kWifi` + `WifiNet`).
 4. **Stage 3**: Measure GX, implement DCVS/thermal retire, address lock contention and imported BO maintenance with surface ownership and multi-client isolation. Then GaokunRotate / DPU 8.0 VBlank flips.
 5. **Stage 4**: Audio (`NativeIOA2Audio`), Bluetooth (`QcaBluetooth`), USB-C (`c0`/`c1`), sleep/lid, `QcomIris`.
 
 ## 6. Recent Handoff Log (Keep Last 8 Entries)
+- **2026-12-19 (Codex)**: 496850c local a7a3a1ac. Validated five menus, dedicated OSK trust, all gates, 15 boot replays and both #5331 slots. Pending deployment approval.
 - **2026-12-19 (Codex)**: cad154d local 00cb3a4e. Four gates, 15 journal replays, 452 prefixes, old-image rejection and #5331 checks. No device action.
 - **2026-12-19 (Codex)**: bb4de0f, local 2b329b43. Checked address separation, retirement, 15 real replays, 452 USB prefixes, four gates and both #5331 slots. No p5 action.
 - **2026-12-19 (Codex)**: dc4c6f0 recorded #7607, p5 read-only 9/9. Local fe3821a1 slot 336 and host guards passed four gates, 15 journal replays and both #5331 slots. No reboot.
@@ -93,4 +97,3 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 - **2026-12-18 (Codex)**: Archived #7393 and deployed approved 119d0d2f isolation check. Four gates, 9 replays, p5 9/9 and #5331 recovery verified. Driver snapshot 39ecb5f on dev. No reboot.
 - **2026-12-18 (Codex)**: fbf126b verified p12 MP DMA and deployed approved 21f69417 isolation audit. Four gates, 8 replays, #5331 rollback and 9/9 files verified. No reboot.
 - **2026-12-18 (Codex)**: b27fe0e archived #7290, distinguished S2 enabled vs fault in journal.py, checked 8 boot replays and p5 9/9. No reflash or reboot.
-- **2026-12-18 (Codex)**: 7e55ab2 audited §3b, archived #7194 and built S2 guard. f980f89 recorded approved 83fbf0ef mode 1 deployment to 6.188, verified 9/9 and recovery. No reboot.
