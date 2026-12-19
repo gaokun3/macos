@@ -277,15 +277,24 @@ void poll(GaokunTouch *touch) {
         active=n!=0;
     }
 }
+bool configurePanelWithRetry(unsigned attempts) {
+    for (unsigned i = 0; i < attempts; ++i) {
+        if (configurePanel()) return true;
+        if (i + 1 < attempts) IOSleep(100);
+    }
+    return false;
+}
 #if GK3_SPI
 // Do not publish an SPI input device merely because the ID register worked.
 // First require an intact raw scan. A failed handoff restores the I2C pins.
 bool runSpi() {
     if(!gaokun::openSpi())return false;
     GkContact track[10]{};
-    int count=gaokun::sampleSpi(track);
+    uint16_t hdr[2]{};
+    int count=gaokun::sampleSpiFirst(track,hdr);
     if(count<0) {
-        IOLog("GK3Touch: rejected SPI first frame rc=%d, reverting to I2C\n",count);
+        IOLog("GK3Touch: rejected SPI first frame rc=%d hdr=%04x/%04x, reverting to I2C\n",
+              count,hdr[0],hdr[1]);
         gaokun::closeSpi();return false;
     }
     auto *touch=publishHid();
@@ -342,7 +351,7 @@ bool runSpi() {
 #if GK3_MAIN
     if(GaokunTouchStats::get(gTouch.ready)) {
         GaokunTouchStats::set(gTouch.bus,1);
-        const bool restored=configurePanel();
+        const bool restored=configurePanelWithRetry(3);
         IOLog("GK3Touch: SPI fallback to I2C ready=%u\n",unsigned(restored));
         if(restored)poll(touch);
     }
@@ -353,21 +362,26 @@ bool runSpi() {
 #endif
 void start(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"gaokun-touch");
+    unsigned i2cAttempts=1;
 #if GK3_SPI
 #if GK3_MAIN
     unsigned spi=0, digitizer=0, survey=0;
     PE_parse_boot_argn("gaokun-touch-spi",&spi,sizeof(spi));
     PE_parse_boot_argn("gaokun-se6-probe",&survey,sizeof(survey));
     PE_parse_boot_argn("gaokun-digitizer",&digitizer,sizeof(digitizer));
-    if(spi==1 && survey==0 && digitizer==1 && runSpi()) {thread_terminate(current_thread());return;}
+    if(spi==1 && survey==0 && digitizer==1) {
+        if(runSpi()) {thread_terminate(current_thread());return;}
+        i2cAttempts=3;
+    }
 #else
     if(runSpi()) { thread_terminate(current_thread()); return; }
+    i2cAttempts=3;
 #endif
 #endif
 #if GK3_NATIVE_TOUCH
     GaokunTouchStats::set(gTouch.bus,1);
 #endif
-    if (configurePanel()) {
+    if (configurePanelWithRetry(i2cAttempts)) {
         auto *device=publishHid();
         if (device) {
             IOLog("GK3Touch: HID ready display=2560x1600\n");

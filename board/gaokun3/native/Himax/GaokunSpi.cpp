@@ -6,6 +6,7 @@
 #include <mach/mach_time.h>
 #include <kern/clock.h>
 #include "GaokunSpi.h"
+#include "GaokunSpiRetry.h"
 #include "GaokunTouchStats.h"
 extern "C" {
 #include "himax_protocol.h"
@@ -94,13 +95,23 @@ struct Spi {
             at(pins[i],1)=latch[i];at(pins[i],0)=ctl[i];
         }
         __asm__ volatile("dsb sy":::"memory");
-        level(rst,true);IOSleep(50);
+        level(rst,true);IOSleep(200);
         at(rst,1)=latch[6];at(rst,0)=ctl[6];
         __asm__ volatile("dsb sy":::"memory");
         claimed=false;
     }
 };
 Spi bus{};
+int readAndDecodeOnce(GkContact contacts[10], uint16_t hdr[2]) {
+    const uint64_t start=mach_absolute_time();
+    int rc=himax_read_frame(&bus.dev,reinterpret_cast<uint8_t *>(bus.wire));
+    uint64_t ns=0;
+    absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
+    GaokunTouchStats::set(gTouch.rawUs,unsigned(ns/1000));
+    if(rc){GaokunTouchStats::bump(gTouch.ioErrors);return -10;}
+    if(hdr){hdr[0]=bus.wire[0];hdr[1]=bus.wire[1];}
+    return gk_hx_decode(bus.solver,bus.wire,sizeof(bus.wire),contacts);
+}
 }
 void closeSpi() {
     bus.restore();
@@ -109,17 +120,33 @@ void closeSpi() {
     OSSafeReleaseNULL(bus.map);
     bus.regs=nullptr;
 }
+int sampleSpiFirst(GkContact contacts[10], uint16_t hdr[2]) {
+    if(!bus.solver || !bus.claimed)return -1;
+    if(hdr){hdr[0]=0;hdr[1]=0;}
+    SpiRetryOutcome outcome=kSpiBadFrame;
+    // Polled SPI reads can catch an in-flight event-stack update (hdr != 0xa55a
+    // or bad checksum). Retry up to 8 times before giving up on the SPI handoff.
+    const int rc=sampleSpiWithRetry(
+        8,10,
+        [&]{return readAndDecodeOnce(contacts,hdr);},
+        [](unsigned ms){IOSleep(ms);},
+        outcome);
+    if(outcome==kSpiOk)GaokunTouchStats::bump(gTouch.rawOk);
+    else if(outcome==kSpiFwReset)GaokunTouchStats::bump(gTouch.fwReset);
+    else if(outcome==kSpiBadFrame)GaokunTouchStats::bump(gTouch.checksum);
+    return rc;
+}
 int sampleSpi(GkContact contacts[10]) {
     if(!bus.solver || !bus.claimed)return -1;
-    const uint64_t start=mach_absolute_time();
-    int rc=himax_read_frame(&bus.dev,reinterpret_cast<uint8_t *>(bus.wire));
-    uint64_t ns=0;
-    absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
-    GaokunTouchStats::set(gTouch.rawUs,unsigned(ns/1000));
-    if(rc){GaokunTouchStats::bump(gTouch.ioErrors);return -1;}
-    rc=gk_hx_decode(bus.solver,bus.wire,sizeof(bus.wire),contacts);
-    if(rc<0)GaokunTouchStats::bump(rc==-3?gTouch.fwReset:gTouch.checksum);
-    else GaokunTouchStats::bump(gTouch.rawOk);
+    SpiRetryOutcome outcome=kSpiBadFrame;
+    const int rc=sampleSpiWithRetry(
+        3,0,
+        [&]{return readAndDecodeOnce(contacts,nullptr);},
+        [](unsigned){},
+        outcome);
+    if(outcome==kSpiOk)GaokunTouchStats::bump(gTouch.rawOk);
+    else if(outcome==kSpiFwReset)GaokunTouchStats::bump(gTouch.fwReset);
+    else if(outcome==kSpiBadFrame)GaokunTouchStats::bump(gTouch.checksum);
     return rc;
 }
 bool openSpi() {
@@ -136,6 +163,8 @@ bool openSpi() {
     int rc=himax_probe(&bus.dev);
     IOLog("GK3Touch: SPI probe=%d chip=%x stage=%s\n",rc,bus.dev.ic_id,bus.dev.stage?bus.dev.stage:"unknown");
     if(rc || bus.dev.ic_id!=HIMAX_IC_ID){closeSpi();return false;}
+    // Allow HX83121A to complete its first raw-out scan after RAW_OUT_SEL (0xf6).
+    IOSleep(25);
     GaokunTouchStats::set(gTouch.bus,2);
     return true;
 }
