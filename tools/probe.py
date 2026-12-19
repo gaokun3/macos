@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import ipaddress
 import os
+import re
 import subprocess as sp
 import sys
 
@@ -21,8 +22,17 @@ test "$(tr -d '\\000' </sys/firmware/devicetree/base/model)" = 'Matebook E Go'
 
 
 def ssh(ip):
+    # Optional per-connection macOS interface selection. -B alone chooses
+    # a source address and may still send the packets down a tunnel.
+    interface = os.environ.get("GK3_SSH_IFACE")
+    transport = []
+    if interface:
+        if sys.platform != "darwin" or not re.fullmatch(r"en[0-9]{1,3}", interface):
+            raise ValueError("GK3_SSH_IFACE requires a Mac network interface like en0")
+        transport = ["-o", f"ProxyCommand=/usr/bin/nc -4 -b {interface} -G 5 %h %p"]
     return [
         "ssh",
+        *transport,
         "-T",
         "-o",
         "BatchMode=yes",

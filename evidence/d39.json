@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "D39 #7607 verified the isolated pool filter, 7 CPUs and A690 desktop. No eligible bank under this policy. No live DMA or USB input tested.",
+  "qualification": "Installed on p5 and independently verified after #7607. OSK only, no USB host, pool or proof. Creation of the two OSK files on Data is authorized for the next boot. No hardware or UI result for this kernel yet.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "6bf341788a9bd091fa628d826c82f005404118fc1d1763b8cb40314d8426dd69",
+    "sha256": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
     "bytes": 143081472,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,14 +12,14 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "6bf341788a9bd091fa628d826c82f005404118fc1d1763b8cb40314d8426dd69",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "457d627f4baa07d65a429beb73fc7ae0374a1b777dab1d3bfc9436ddb2d7b032",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "b2e37755776a8376457a3f0e21b7626e0f9a6220a7fff7db5d7a94cf2d5a3894",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": true,
+  "boot_tested": false,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -41,12 +41,12 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "119d0d2fc16f9418e15503d0f9e94da722d7c4a90d58c9c690fbfcca6b045aa6",
+  "previous": "6bf341788a9bd091fa628d826c82f005404118fc1d1763b8cb40314d8426dd69",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
     "usb_pipe_methods": 4,
-    "linked_imports": 304,
+    "linked_imports": 303,
     "cover_descriptor_bytes": 179,
     "cover_descriptor_sha256": "a29de8720b37aeacefa20f5874c10dabbc916145607be222f85a538feb00fefe",
     "cover_report_ids": {
@@ -56,24 +56,18 @@
     "keyboard_power_collection": false,
     "single_entry_packages": 9,
     "rollback_menu_sha256": "400434f84e4eb38ceda4b4b4e577d18bd4605b10248e03789d18e85f66fec736",
-    "usb_host_manifest_bindings": 177,
+    "usb_host_manifest_bindings": 176,
     "allocator_slot": 335,
     "discriminator": "0xcbe1",
     "apple_create_io_buffer": "0xfffffff00b458d18",
-    "host_bindings": 177,
-    "native_imports": 304
+    "host_bindings": 176,
+    "native_imports": 303
   },
   "requested_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-cover=2",
-    "gaokun-usb-gfsr=1",
-    "gaokun-usb-check=1",
-    "gaokun-usb-cb=1",
-    "gaokun-usb-s2=1",
-    "gaokun-usb-audit=1",
-    "gaokun-usb-pool=1"
+    "gaokun-osk=1"
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
@@ -132,27 +126,21 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "6bf341788a9bd091fa628d826c82f005404118fc1d1763b8cb40314d8426dd69",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "457d627f4baa07d65a429beb73fc7ae0374a1b777dab1d3bfc9436ddb2d7b032",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "6640603e715887c40d946182a747139aed0691f970f0bb9900b6ae9217deafe1"
+    "EFI/UniXNU/Payloads/kernel-d32.macho": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "b2e37755776a8376457a3f0e21b7626e0f9a6220a7fff7db5d7a94cf2d5a3894",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "e4a8b9e2bcdde13a31e2050c0a301faaf11865957de4dcaa524c308b3b872700",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "ad9ae14cfbb0a03a8169bd2d5e0320e96fe6b392aa2b9f717b8a07f0491fadc9"
   },
   "selected_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-cover=2",
-    "gaokun-usb-gfsr=1",
-    "gaokun-usb-check=1",
-    "gaokun-usb-cb=1",
-    "gaokun-usb-s2=1",
-    "gaokun-usb-audit=1",
-    "gaokun-usb-pool=1"
+    "gaokun-osk=1"
   ],
-  "journal_after": 7499,
-  "journal_sha256_before": "1b8bf75ce85d463b4c930388b7aa4401fbb470f77b40d7dad5d7c0d4cceb354d",
+  "journal_after": 7607,
+  "journal_sha256_before": "b1a5f1bdc0b1c3ed9a4a61e0bb82af01ccd7d61cc46d9b8558e29a96b8288712",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186044416,
@@ -2450,7 +2438,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": true,
+  "current_options_boot_tested": false,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -3298,10 +3286,10 @@
   },
   "login_osk": {
     "kernel": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
-    "deployed": false,
+    "deployed": true,
     "boot_tested": false,
     "previous_boot": 7607,
-    "qualification": "Local build only. Signed arm64e LoginWindow/Aqua LaunchAgent. Physical keyboard presence requires a delivered cover key, or an external HID keyboard. No verified UI result. Trial USB remains separate and opt-in.",
+    "qualification": "Installed on p5 and independently verified after #7607. OSK only, no USB host, pool or proof. Creation of the two OSK files on Data is authorized for the next boot. No hardware or UI result for this kernel yet.",
     "source": "yzddmr6/onepluspad-2pro-macos 43924be7749f865430edbfbf91ecc5a96e1469f3 userland/osk, adapted for Gaokun3",
     "cdhash": "0d1a7d9c3c3bbb23076c5984c58c1d9388325c58",
     "agent_sha256": "72e79df36201c0181e118518642b9e4a82ad6fda486be2f9f7b62bbd81086292",
@@ -3392,6 +3380,11 @@
       "boot_replays": 15,
       "rollback_boot": 5331,
       "rollback_verified_both_slots": true
-    }
+    },
+    "slot": "EFI/UniXNU/Payloads/kernel-d32.macho",
+    "selection": "login",
+    "verified_files": 9,
+    "journal_unchanged": true,
+    "journal_after": 7607
   }
 }

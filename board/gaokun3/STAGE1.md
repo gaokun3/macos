@@ -4,11 +4,11 @@
 
 ## 当前部署与验证范围
 
-D39 `6bf34178` 是 p5 唯一启动项。#7607 后只读回查 9/9，日志与双 FAT 簇链核验通过，已卸载。保持 `gaokun-cover=2 gaokun-usb-audit=1 gaokun-usb-pool=1` 隔离检查。无需再跑同一筛选。
+D39 `a7a3a1ac` 是 p5 唯一启动项。已在 #7607 后经授权完成预检、更新和独立回读，9/9 文件一致，双 FAT 日志簇链与日志内容未变，p5 已卸载。未设置 BootNext，未主动重启。实机键盘效果待确认，尚无新登录记录。
 
 ## 登录输入 · D39 `a7a3a1ac`
 
-本地核验通过，尚未实机验证。首次只测屏幕键盘，使用 `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1`。不打开磁吸盖主控或背光。备选 USB 单页检查保留上述开关并追加 `gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-proof=1`，不混用旧的 audit/pool。只有获得相应授权后才部署。
+当前已部署屏幕键盘，授权下次 macOS 启动时在 p9 新增两个项目文件。选用 `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1`。不打开磁吸盖主控或背光。备选 USB 单页检查保留上述开关并追加 `gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-proof=1`，不混用旧的 audit/pool。只有获得相应授权后才部署。
 
 [代理](osk/gaokun-osk.m)改编自[一加的屏幕键盘](https://github.com/yzddmr6/onepluspad-2pro-macos/tree/43924be7749f865430edbfbf91ecc5a96e1469f3/userland/osk)，沿用[许可](LICENSE-oneplus)。从 26C5035r 的系统镜像核实 Assistive Control.app，从对应的 arm64e dyld 缓存核实 UniversalAccessCore 的四个接口。只监听 HID 服务状态与辅助功能通知，不读取用户的按键内容。内置按键和触屏不算可打字的键盘。磁吸盖需成功发送普通按键报告才发布就绪状态。启动 Switch Control 时不干预。物理键盘接入时只隐藏本次由代理打开的屏幕键盘。
 
@@ -21,6 +21,8 @@ D39 `6bf34178` 是 p5 唯一启动项。#7607 后只读回查 9/9，日志与双
 文件为 `/Library/Gaokun3/gaokun-osk` 与 `/Library/LaunchAgents/org.gaokun3.osk.plist`。启用后可能改变目标会话的系统辅助功能键盘偏好。安装失败会写入状态，不阻断图形启动。比较信任缓存时单独核验附加模块，原 GPU 插件、根卷校验和基础信任模块均保持一致。开关切换需要换信任缓存时必须轮换整个载荷槽。回退 #5331 恢复启动载荷，不删除 p9 文件。
 
 **验收** 手动启动，在登录框用屏幕键盘输入一个无关字符再退格，不发送密码。若直接进桌面，可在搜索框做相同测试。约 10 秒后回 p12，若卡住、重启或发热就结束。日志 `OSK rc=0` 表示文件检查完成，`changed` 位 0/1 分别对应程序/配置，`agent` 与 `assist` 是当前进程计数。实际可点击、可输入仍需本人确认。屏幕键盘只覆盖 macOS 的 LoginWindow/Aqua，不覆盖固件和 FileVault 预启动。
+
+当前 Mac 的默认路由曾将目标送入隧道，SSH 握手超时。本轮单独对平板的 SSH 连接绑定 Wi-Fi 接口成功，主机密钥检查保留。回 p12 后可运行 `GK3_SSH_IFACE=en0 make logs HOST=192.168.6.188`。默认不指定接口时沿用系统路由。只判读大于 #7607 的新头。`login_keyboard` 区分安装返回值、首次出现进程，以及 WindowServer 和 loginwindow 在场且 Finder 与 Dock 尚未出现时两个进程同帧出现的时间。进程同帧出现不能证明输入成功。
 
 **USB 变更** [GaokunUsb.h](native/GaokunUsb.h) 与 [GaokunMpCheck.cpp](native/GaokunMpCheck.cpp) 采用本板 [Linux 的常规低位先写](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci.h#L1756-L1774)和[仅 ERSTBA 初始化高位先写的处理](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci-mem.c#L2353-L2369)。按 Linux 先写 ERSTBA 再写 ERDP。Apple 主控尚未识别 MMIO 基址时保留原顺序。IF2 补上同板 R35 的 29/58 字节报告，保留带 ID 的 30 字节格式。尚未接管端口或验证手势。
 
@@ -40,7 +42,7 @@ D39 `6bf34178` 是 p5 唯一启动项。#7607 后只读回查 9/9，日志与双
 
 ### D39 单页核验 · `00cb3a4e` 仅本地核验
 
-设备保持 #7607 的版本。新候选仅获本地开发授权。完整菜单保留原生触摸、EC 和按键，去掉旧的 `gaokun-usb-audit` 与 `gaokun-usb-pool`。
+以下是历史单页候选，未部署。`a7a3a1ac` 的当前菜单不包含此开关。完整菜单保留原生触摸、EC 和按键，去掉旧的 `gaokun-usb-audit` 与 `gaokun-usb-pool`。
 
 ```text
 gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-proof=1

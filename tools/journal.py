@@ -137,6 +137,53 @@ def cover_runtime(hud, samples):
     return timeline
 
 
+def login_keyboard_evidence(console, hud):
+    """Separate installation from process sightings. No keystroke or UI inference."""
+    checkpoints = {
+        tuple(map(int, hit))
+        for hit in re.findall(
+            rb"\bGK3OSK mode=([12]) rc=(-?\d+) changed=([0-3])(?=\s|$)", console
+        )
+    }
+    sightings = []
+    for ms, body in hud:
+        row = re.search(
+            r"(?m)^OSK mode=([12]) rc=(-?\d+) changed=([0-3]) agent=(\d+) assist=(\d+)$",
+            body,
+        )
+        if not row:
+            continue
+        mode, rc, changed, agent, assist = map(int, row.groups())
+        checkpoints.add((mode, rc, changed))
+        # loginwindow may continue running after login. Only classify the
+        # pre-desktop interval when WS and loginwindow are in this record.
+        session = re.search(
+            r"(?m)^WS (\d+) login (\d+) Finder (\d+) Dock (\d+)\b", body
+        )
+        before_desktop = False
+        if session:
+            ws, login, finder, dock = map(int, session.groups())
+            before_desktop = bool(ws and login and not (finder or dock))
+        sightings.append((ms, agent, assist, before_desktop))
+    if not checkpoints:
+        return None
+    if len(checkpoints) != 1:
+        return {"conflicting_file_results": True, "samples": len(sightings)}
+    mode, rc, changed = next(iter(checkpoints))
+    return {
+        "mode": "install" if mode == 1 else "remove",
+        "file_rc": rc,
+        "changed": [key for bit, key in ((1, "agent"), (2, "plist")) if changed & bit],
+        "samples": len(sightings),
+        "agent_first_ms": next((ms for ms, a, _, _ in sightings if a), None),
+        "assist_first_ms": next((ms for ms, _, b, _ in sightings if b), None),
+        "both_before_desktop_ms": next(
+            (ms for ms, a, b, pre in sightings if a and b and pre), None
+        ),
+        "both_samples": sum(bool(a and b) for _, a, b, _ in sightings),
+    }
+
+
 def performance(hud):
     """Separate accepted presents from active scanout duration, without inferring panel FPS."""
     measurements = []
@@ -1424,6 +1471,8 @@ def decode(path, after=0, d31=False, selected=None):
             e for e in summary["usb"]["events"] if e.startswith("GK3USB cover ")
         ]
     if release == "D39":
+        if osk := login_keyboard_evidence(console, hud):
+            summary["login_keyboard"] = osk
         summary["panic_reports"] = panic_reports(critical)
         if qualification := mp_qualification(summary["usb"]["events"]):
             summary["mp_qualification"] = qualification
@@ -1670,6 +1719,11 @@ def main():
                 "ATOS supported",
                 mp.get("atos_supported"),
             )
+    if "login_keyboard" in summary:
+        print(
+            "Login keyboard files and processes (input unverified)",
+            summary["login_keyboard"],
+        )
     if summary.get("cover_runtime"):
         print(
             "MP isolated at ms",
