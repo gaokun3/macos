@@ -380,9 +380,23 @@ void testW2EpMemToggleAndRestore() {
     hw.set(kDbiBase + 0x04U, 3U);
     hw.set(kCfgBase + 0x04U, 0U);
 
-    // 1. W1 pure RO still stops cleanly at "decode" with zero writes.
+    // 1. W1 pure RO still stops cleanly at "decode" with zero writes,
+    //    and instantiates cleanly with a write-less ReadBus (matching kernel ReadBus).
     {
-        MockBus roBus{&hw, 0, 0, false, false};
+        struct StrictReadOnlyBus {
+            MockHardware *hw;
+            uint32_t base = 0U, len = 0U;
+            bool mapped = false;
+            bool map(uint32_t address, uint32_t length) {
+                if (!length || (address & 0xfffU)) return false;
+                base = address; len = length; mapped = true; return true;
+            }
+            uint32_t read(unsigned offset) const {
+                assert(mapped && offset + 4U <= len && (offset & 3U) == 0U);
+                return hw->get(base + offset);
+            }
+        };
+        StrictReadOnlyBus roBus{&hw};
         Report r = {};
         assert(strcmp(probeReadOnly(roBus, r), "decode") == 0);
         assert(hw.writes.empty());
