@@ -73,12 +73,65 @@ static bool gaokunLandscapeScaled(volatile void *dst, uint64_t dstLength, uint64
         dstStride < uint64_t(height)*4 || (dstStride & 3) || dstStride > dstLength/width ||
         srcStride < (uint64_t(srcX)+srcW)*sizeof(Pixel) || (srcStride & (sizeof(Pixel)-1)) ||
         srcStride > srcLength/(uint64_t(srcY)+srcH)) return false;
-    const uint64_t xStep = (uint64_t(srcW) << 32) / dstW;
     const uint32_t dstXEnd = dstX + dstW, dstYEnd = dstY + dstH;
     constexpr uint32_t kBlack = 0xff000000u;
     constexpr uint64_t kBlackPair = 0xff000000ff000000ull;
     if (!(height & 15) && !(dstStride & 7) && !(reinterpret_cast<uintptr_t>(dst)&7)) {
         using Pair = uint64_t __attribute__((__may_alias__));
+        if (srcW == dstW && srcH == dstH) {
+            // Fast 1:1 sub-rect viewport path (e.g. centered/underscanned desktop):
+            // zero fixed-point scaling, zero per-pixel null checks on interior bands.
+            for (uint32_t y=0; y<height; y+=16) {
+                if (y >= dstY && y + 16 <= dstYEnd) {
+                    const uint8_t *rows = static_cast<const uint8_t *>(src) +
+                                          uint64_t(srcY + (y - dstY)) * srcStride;
+                    for (uint32_t x=0; x<width; ++x) {
+                        auto *dest = reinterpret_cast<volatile Pair *>(
+                            static_cast<volatile uint8_t *>(dst) + x*dstStride + (height-y-16)*4);
+                        if (x < dstX || x >= dstXEnd) {
+                            #pragma clang loop unroll(full)
+                            for (unsigned i=0; i<8; ++i) dest[i] = kBlackPair;
+                            continue;
+                        }
+                        const uint8_t *start = rows + uint64_t(srcX + (x - dstX)) * sizeof(Pixel);
+                        #pragma clang loop unroll(full)
+                        for (unsigned i=0; i<8; ++i) {
+                            uint32_t lo = pixel(*reinterpret_cast<const Pixel *>(start + (15-2*i)*srcStride));
+                            uint32_t hi = pixel(*reinterpret_cast<const Pixel *>(start + (14-2*i)*srcStride));
+                            dest[i] = uint64_t(lo) | (uint64_t(hi)<<32);
+                        }
+                    }
+                    continue;
+                }
+                const uint8_t *rowPtr[16];
+                for (unsigned r=0; r<16; ++r) {
+                    const uint32_t py = y + r;
+                    rowPtr[r] = (py < dstY || py >= dstYEnd)
+                        ? nullptr
+                        : static_cast<const uint8_t *>(src) + uint64_t(srcY + (py - dstY)) * srcStride;
+                }
+                for (uint32_t x=0; x<width; ++x) {
+                    auto *dest = reinterpret_cast<volatile Pair *>(
+                        static_cast<volatile uint8_t *>(dst) + x*dstStride + (height-y-16)*4);
+                    if (x < dstX || x >= dstXEnd) {
+                        #pragma clang loop unroll(full)
+                        for (unsigned i=0; i<8; ++i) dest[i] = kBlackPair;
+                        continue;
+                    }
+                    const uint64_t xOff = uint64_t(srcX + (x - dstX)) * sizeof(Pixel);
+                    #pragma clang loop unroll(full)
+                    for (unsigned i=0; i<8; ++i) {
+                        const uint8_t *pLo = rowPtr[15-2*i];
+                        const uint8_t *pHi = rowPtr[14-2*i];
+                        uint32_t lo = pLo ? pixel(*reinterpret_cast<const Pixel *>(pLo + xOff)) : kBlack;
+                        uint32_t hi = pHi ? pixel(*reinterpret_cast<const Pixel *>(pHi + xOff)) : kBlack;
+                        dest[i] = uint64_t(lo) | (uint64_t(hi)<<32);
+                    }
+                }
+            }
+            return true;
+        }
+        const uint64_t xStep = (uint64_t(srcW) << 32) / dstW;
         for (uint32_t y=0; y<height; y+=16) {
             const uint8_t *rowPtr[16];
             for (unsigned r=0; r<16; ++r) {
@@ -116,6 +169,7 @@ static bool gaokunLandscapeScaled(volatile void *dst, uint64_t dstLength, uint64
         }
         return true;
     }
+    const uint64_t xStep = (uint64_t(srcW) << 32) / dstW;
     for (uint32_t y=0; y<height; y+=16) {
         const unsigned n = height-y < 16 ? height-y : 16;
         const uint8_t *rowPtr[16];
