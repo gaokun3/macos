@@ -13,6 +13,18 @@ inline unsigned ratio(const uint32_t *src,const uint32_t *dst,uint32_t w,uint32_
     return w<=8192 && h<=8192 && src[2]==2*w && src[3]==2*h ? 2 : 0;
 }
 
+inline bool sourceRect(const uint32_t *src,const uint32_t *dst,uint32_t w,uint32_t h,
+                       uint32_t &sw,uint32_t &sh,unsigned &scale) {
+    sw=0; sh=0; scale=0;
+    if (!w || !h || w>16384 || h>16384 || src[0] || src[1] || dst[0] || dst[1] ||
+        dst[2]!=w || dst[3]!=h || !src[2] || !src[3] || src[2]>8192 || src[3]>8192)
+        return false;
+    sw=src[2]; sh=src[3];
+    if (sw==w && sh==h) scale=1;
+    else if (w<=8192 && h<=8192 && sw==2*w && sh==2*h) scale=2;
+    return true;
+}
+
 inline uint32_t mean(uint32_t a,uint32_t b) {
     uint32_t rb=((a&0xff00ffu)+(b&0xff00ffu)+0x10001u)>>1;
     uint32_t g=((a&0xff00u)+(b&0xff00u)+0x100u)>>1;
