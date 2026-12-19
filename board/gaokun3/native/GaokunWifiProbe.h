@@ -141,13 +141,24 @@ const char *readMhiBhi(Bus &bus, Report &r) {
     return "ready";
 }
 
-#if !defined(KERNEL) && !defined(GK3_MAIN)
-// Historical host-test branch only. Never present in the native kernel.
-// Mirrors GaokunNvme::temporaryProbe: only touches ATU0 when disabled, rejects
-// any overlap with active firmware windows, never touches BAR0/BME/ASPM, and
-// restores every ATU0 register before returning.
-template <typename Bus>
-const char *temporaryProbe(Bus &bus, Bus &dbi, Report &r, uint32_t addr) {
+struct NoCfgWrite {};
+template <typename T>
+struct IsCfgWritable {
+    static constexpr bool value = true;
+};
+template <>
+struct IsCfgWritable<NoCfgWrite> {
+    static constexpr bool value = false;
+};
+
+// Reversible ATU0 temporary MEM window helper (only callable from gated W2
+// `probeWithEpMem` or host tests; never reachable from W1 `probeReadOnly`).
+// Only touches ATU0 when disabled, rejects any overlap with active firmware
+// windows, never touches BAR0/BME/ASPM, and restores every ATU0 register
+// (and optional EP command register) before returning.
+template <typename Bus, typename DbiBus, typename CfgBus = NoCfgWrite>
+const char *temporaryProbe(Bus &bus, DbiBus &dbi, Report &r, uint32_t addr,
+                           CfgBus *cfgWrite = nullptr, bool needEpMem = false, uint32_t kind = 0U) {
     if (addr < kMemBase || addr > kMemEnd - kProbeMapBytes || (addr & 0xfffU)) return "atu-range";
     if (!dbi.map(kDbiBase, kDbiSize)) return "atu-dbi";
     const uint32_t base  = addr & ~0x1ffffU;
@@ -187,7 +198,38 @@ const char *temporaryProbe(Bus &bus, Bus &dbi, Report &r, uint32_t addr) {
             r.temporary = 1U;
             r.mapped = addr;
             r.mapLen = kProbeMapBytes;
-            result = readMhiBhi(bus, r);
+            if constexpr (IsCfgWritable<CfgBus>::value) {
+                if (needEpMem && cfgWrite) {
+                    if (!cfgWrite->map(kCfgBase, kCfgSize)) {
+                        result = "cfg-rw";
+                    } else if (cfgWrite->read(0x00U) != kExpectedId) {
+                        result = "device";
+                    } else {
+                        const uint32_t origCmd = cfgWrite->read(0x04U) & 0xffffU;
+                        if (origCmd != r.epCommand || (origCmd & kCmdBme)) {
+                            result = "ep-command";
+                        } else if (cfgWrite->read(0x10U) != r.bar || (kind == 4U && cfgWrite->read(0x14U))) {
+                            result = "bar-changed";
+                        } else {
+                            cfgWrite->write(0x04U, origCmd | kCmdMem);
+                            const uint32_t activeCmd = cfgWrite->read(0x04U) & 0xffffU;
+                            result = "ep-enable";
+                            if ((activeCmd & (kCmdMem | kCmdBme)) == kCmdMem &&
+                                cfgWrite->read(0x10U) == r.bar && (kind != 4U || cfgWrite->read(0x14U) == 0U)) {
+                                r.epCommand = activeCmd;
+                                result = readMhiBhi(bus, r);
+                            }
+                            cfgWrite->write(0x04U, origCmd);
+                            if ((cfgWrite->read(0x04U) & 0xffffU) != origCmd) result = "ep-restore";
+                        }
+                    }
+                } else {
+                    result = readMhiBhi(bus, r);
+                }
+            } else {
+                (void)cfgWrite; (void)needEpMem; (void)kind;
+                result = readMhiBhi(bus, r);
+            }
         }
         dbi.write(ob + 4U, 0U);
         if (!dbi.enabled(false)) return "atu-disable";
@@ -200,22 +242,13 @@ const char *temporaryProbe(Bus &bus, Bus &dbi, Report &r, uint32_t addr) {
     }
     return dbi.read(ob + 4U) == oldCtrl ? result : "atu-restore";
 }
-#endif
 
 template <typename T>
 struct NonDeduced {
     using type = T;
 };
 
-struct NoCfgWrite {};
-template <typename T>
-struct IsCfgWritable {
-    static constexpr bool value = true;
-};
-template <>
-struct IsCfgWritable<NoCfgWrite> {
-    static constexpr bool value = false;
-};
+
 
 // Strict W1 read-only probe of SC8280XP PCIe4 -> WCN6855 hw2.1 (17cb:1103).
 // Stops immediately if PCIe4 is unpowered, link is down, RC or endpoint BME
@@ -367,17 +400,13 @@ const char *probeInternal(Bus &bus, Report &r,
         if (bus.read(0x10U) != r.bar || (kind == 4U && bus.read(0x14U))) return "bar-changed";
         return readMhiBhi(bus, r);
     }
-#if !defined(KERNEL) && !defined(GK3_MAIN)
     if constexpr (IsCfgWritable<DbiBus>::value) {
-        return (dbi && !needEpMem) ? temporaryProbe(bus, *dbi, r, addr) : "mem-atu";
-    } else {
-        (void)dbi;
-        return "mem-atu";
+        if (dbi && (!needEpMem || (IsCfgWritable<CfgBus>::value && cfgWrite))) {
+            return temporaryProbe(bus, *dbi, r, addr, cfgWrite, needEpMem, kind);
+        }
     }
-#else
     (void)dbi;
     return "mem-atu";
-#endif
 }
 
 template <typename Bus>
@@ -393,6 +422,11 @@ const char *probeReadOnly(Bus &bus, Report &r, typename NonDeduced<Bus>::type *d
 template <typename Bus, typename CfgBus>
 const char *probeWithEpMem(Bus &bus, CfgBus &cfgWrite, Report &r) {
     return probeInternal<Bus, NoCfgWrite, CfgBus>(bus, r, nullptr, &cfgWrite);
+}
+
+template <typename Bus, typename DbiBus, typename CfgBus>
+const char *probeWithEpMem(Bus &bus, DbiBus &dbiWrite, CfgBus &cfgWrite, Report &r) {
+    return probeInternal<Bus, DbiBus, CfgBus>(bus, r, &dbiWrite, &cfgWrite);
 }
 
 inline size_t formatLine(const char *result, const Report &r, char *buf, size_t n) {

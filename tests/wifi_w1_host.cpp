@@ -451,6 +451,33 @@ void testW2EpMemToggleAndRestore() {
         assert(strcmp(probeWithEpMem(roBus, cfgBus, r), "mem-atu") == 0);
         assert(hwNoAtu.writes.empty());
     }
+    // 5. Boot #10039 exact scenario: ATU0 disabled, no MEM ATU, EP=0, BAR0=0x31c00004.
+    //    probeWithEpMem(roBus, dbiBus, cfgBus, r) maps ATU0 + toggles EP MSE, reads
+    //    MHI/BHI, and restores BOTH EP=0 and all ATU0 registers.
+    {
+        auto hw10039 = makeBaselineHw(/*mapMemAtu=*/false);
+        const uint32_t barAddr = 0x31c00000U;
+        hw10039.set(kDbiBase + 0x04U, 3U);
+        hw10039.set(kCfgBase + 0x04U, 0U);
+        hw10039.set(kCfgBase + 0x10U, barAddr | 4U);
+        hw10039.set(barAddr + kMhiRegLen, 0x100U);
+        hw10039.set(barAddr + kMhiVer, 0x01000000U);
+        hw10039.set(barAddr + kMhiBhiOff, 0x200U);
+        hw10039.set(barAddr + kTcsrSocHwVersion, 0x40072100U);
+        hw10039.set(barAddr + 0x200U + kBhiExecEnv, 0x2U);
+        hw10039.set(barAddr + 0x200U + kBhiStatus, 0x0U);
+
+        MockBus roBus{&hw10039, 0, 0, false, false};
+        MockBus dbiBus{&hw10039, 0, 0, false, true};
+        MockBus cfgBus{&hw10039, 0, 0, false, true};
+        Report r = {};
+        const char *res = probeWithEpMem(roBus, dbiBus, cfgBus, r);
+        assert(strcmp(res, "ready") == 0);
+        assert(r.temporary == 1U && r.mapped == barAddr && r.epCommand == kCmdMem);
+        assert(r.mhiVer == 0x01000000U && r.bhiEe == 0x2U && r.tcsrSoc == 0x40072100U);
+        assert(hw10039.get(kCfgBase + 0x04U) == 0U);
+        assert((hw10039.get(kDbiBase + 0x1004U) & kOn) == 0U);
+    }
 }
 
 } // namespace

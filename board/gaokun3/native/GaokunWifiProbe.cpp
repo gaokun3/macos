@@ -55,6 +55,47 @@ struct CfgCommandBus {
     }
 };
 
+// Strictly scoped DBI ATU0 writer for W2 (gaokun-wifi=2).
+// Can ONLY map kDbiBase/kDbiSize and ONLY write ATU0 offsets [0x1000, 0x1024].
+struct DbiAtu0Bus {
+    IOMemoryMap *window = nullptr;
+    ~DbiAtu0Bus() {
+        if (window) window->release();
+    }
+    bool map(uint32_t address, uint32_t length) {
+        if (address != GaokunWifi::kDbiBase || length != GaokunWifi::kDbiSize) return false;
+        if (window) {
+            window->release();
+            window = nullptr;
+        }
+        IODeviceMemory *mem = IODeviceMemory::withRange(address, length);
+        window = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        if (mem) mem->release();
+        return window && window->getVirtualAddress() && window->getPhysicalAddress() == address &&
+               window->getLength() == length &&
+               (window->getMapOptions() & kIOMapCacheMask) == kIOMapInhibitCache;
+    }
+    uint32_t read(unsigned offset) const {
+        if (!window || (offset & 3U) || uint64_t(offset) + 4 > window->getLength()) return UINT32_MAX;
+        const auto v = reinterpret_cast<volatile const uint32_t *>(window->getVirtualAddress())[offset / 4U];
+        __asm__ volatile("dsb ld" ::: "memory");
+        return v;
+    }
+    void write(unsigned offset, uint32_t value) {
+        // Hard guard: ATU0 region only (0x1000..0x1024), never ATU1..7 or RC command.
+        if (!window || (offset & 3U) || offset < 0x1000U || offset > 0x1024U) return;
+        reinterpret_cast<volatile uint32_t *>(window->getVirtualAddress())[offset / 4U] = value;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    bool enabled(bool want) const {
+        for (unsigned i = 0; i < 100U; ++i) {
+            if (bool(read(0x1004U) & GaokunWifi::kOn) == want) return true;
+            IODelay(10);
+        }
+        return false;
+    }
+};
+
 char gInventory[96] = {};
 GaokunWifi::Report gReport = {};
 const char *gStatus = nullptr;
@@ -69,8 +110,9 @@ void wifiProbeWorker(void *, wait_result_t) {
         gaokun_wifi_inventory(gInventory,sizeof(gInventory));
         const char *result = nullptr;
         if (gMode == 2U) {
+            DbiAtu0Bus dbiAtu0;
             CfgCommandBus cfgWrite;
-            result = GaokunWifi::probeWithEpMem(bus, cfgWrite, gReport);
+            result = GaokunWifi::probeWithEpMem(bus, dbiAtu0, cfgWrite, gReport);
         } else {
             result = GaokunWifi::probeReadOnly(bus, gReport);
         }
