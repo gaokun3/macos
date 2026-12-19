@@ -21,6 +21,8 @@ void gaokun_usb_sample(char *,size_t);
 #endif
 void gaokun_gpu_sample(char (*)[96]);
 #if GK3_MAIN
+extern volatile int gaokun_osk_result;
+extern volatile unsigned gaokun_osk_mode,gaokun_osk_changed;
 void gaokun_backlight_probe(void);
 void gaokun_ec_battery_probe(void);
 void gaokun_buttons_probe(void);
@@ -156,7 +158,7 @@ extern "C" void gaokun_preempt_summary(char *buf,size_t size) {
 namespace {
 constexpr const char *names[]={"WindowServer","loginwindow","Finder","Dock","SecurityAgent",
                                "Setup Assistant","opendirectoryd","audiomxd","authd","coreauthd"};
-struct Sample { int pid[10]; unsigned wallpaper; };
+struct Sample { int pid[10]; unsigned wallpaper,osk,assistive; };
 #if GK3_MAIN
 // p_comm can be truncated. Keep only service-family counters, never
 // identifiers or image contents. The exit() hook does not see fatal signals.
@@ -186,6 +188,8 @@ int visit(proc_t p,void *opaque) {
     proc_name(pid,comm,sizeof(comm));
 #if GK3_MAIN
     if(wallpaper(comm))++static_cast<Sample *>(opaque)->wallpaper;
+    if(!strcmp(comm,"gaokun-osk"))++static_cast<Sample *>(opaque)->osk;
+    if(!strncmp(comm,"Assistive Contr",15))++static_cast<Sample *>(opaque)->assistive;
 #endif
     for (unsigned i=0;i<10;++i)
         if (!strcmp(names[i],comm)) static_cast<Sample *>(opaque)->pid[i]=pid;
@@ -209,7 +213,7 @@ void run(void *,wait_result_t) {
         // This worker owns the snapshot until the synchronous journal write.
         // Keep its growable telemetry off the kernel thread stack.
         // 19 base, up to 22 mainline, and one each for digitizer, panel IRQ, USB.
-        static char rows[19+22+3][96];
+        static char rows[19+22+3+1][96];
         bzero(rows,sizeof(rows));
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
@@ -237,6 +241,9 @@ void run(void *,wait_result_t) {
         gaokun_bl_stats(rows[count++],96);
         gaokun_ec_stats(rows[count++],96);
         gaokun_btn_stats(rows[count++],96);
+        if(gaokun_osk_mode)snprintf(rows[count++],96,
+            "OSK mode=%u rc=%d changed=%u agent=%u assist=%u",
+            gaokun_osk_mode,gaokun_osk_result,gaokun_osk_changed,now.osk,now.assistive);
         count+=gaokun_cover_sample(rows+count);
         gaokun_hid_stats(rows[count++],96);
         gaokun_cover_input_stats(rows[count++],96);

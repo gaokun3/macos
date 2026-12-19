@@ -18,6 +18,13 @@ constexpr Port c1{"c1",0x0a800000,0x10000,842,0x860,2,0x0110ffc5};
 constexpr unsigned cmd=0x20,sts=0x24,crcr=0x38,dcbaa=0x50,config=0x58;
 constexpr unsigned iman=0x1020,erstsz=0x1028,erstba=0x1030,erdp=0x1038;
 constexpr unsigned db=0x2000, fatal=(1u<<2)|(1u<<10)|(1u<<11)|(1u<<12);
+// sc8280xp Linux dwc3/host.c, xhci-mem.c:2362 and xhci.h:1770.
+// The high-first quirk only applies to the interrupter segment table base.
+constexpr bool highFirst(unsigned off) {
+    return off==erstba || off==erstba+32 || off==erstba+64;
+}
+static_assert(!highFirst(crcr) && !highFirst(dcbaa) && !highFirst(erdp) &&
+              !highFirst(erdp+32) && highFirst(erstba) && highFirst(erstba+64));
 constexpr unsigned portsc(unsigned port){return 0x420+16*(port-1);}
 static_assert(portsc(3)==0x440);
 struct Window {

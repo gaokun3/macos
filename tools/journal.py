@@ -167,6 +167,7 @@ def performance(hud):
                 "COVER",
                 "PAD",
                 "HID",
+                "OSK",
                 "FENCE",
                 "PAR",
                 "MEM",
@@ -179,7 +180,7 @@ def performance(hud):
             for field, value in re.findall(r"(\w+)=(-?[0-9a-fA-F]+(?:/\d+)?)", row):
                 if group == "BO" and field == "failure":
                     data = int(value, 16)
-                elif group == "COVER" and field == "rc":
+                elif group in ("COVER", "OSK") and field == "rc":
                     data = int(value)
                 elif field in {
                     "result",
@@ -1416,7 +1417,8 @@ def decode(path, after=0, d31=False, selected=None):
                 for key, v in last.items()
                 if key.startswith(group + ".")
             }
-            for group in ("BL", "EC", "BTN", "COVER", "HID", "PAD")
+            for group in ("BL", "EC", "BTN", "COVER", "HID", "PAD", "OSK")
+            if group != "OSK" or "OSK.mode" in last
         }
         summary["cover_steps"] = [
             e for e in summary["usb"]["events"] if e.startswith("GK3USB cover ")
@@ -1496,6 +1498,8 @@ def decode(path, after=0, d31=False, selected=None):
                 "COVER.unhandled",
                 "COVER.nc",
                 "COVER.reject",
+                "OSK.agent",
+                "OSK.assist",
             )
             if key in last
         }

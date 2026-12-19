@@ -14,6 +14,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
+import osk
 from collect import READ
 from d30 import HASH, KERNEL, MENU, R, digest, require
 from device import OUT
@@ -27,6 +28,7 @@ from device_package import (
     MP_PROOF,
     MP_S2,
     MP_SWITCHES,
+    OSK,
     PMAP_SLICE,
     menu,
     options,
@@ -230,6 +232,13 @@ def deployment(slot, *, installed, reference=None, flags=""):
     if not installed:
         validate_mp_update(options(flags))
     root, m = package(installed=installed, reference=reference)
+    keyboard = options(flags).get(OSK)
+    folder = OUT / m[D31]
+    if keyboard in ("1", "2"):
+        require(
+            (folder / osk.TRUST).is_file() and osk.MARKER in (root / D31).read_bytes(),
+            "selected image lacks native OSK",
+        )
     if requires_mp_probe(options(flags)):
         image = (root / D31).read_bytes()
         require(
@@ -338,8 +347,20 @@ def deployment(slot, *, installed, reference=None, flags=""):
         "bad boot target",
     )
     sources = {p.replace(D31, slot): root / p for p in m if p != MENU}
+    if keyboard == "1":
+        sources[slot + ".trustcache"] = folder / osk.TRUST
+        m = dict(m)
+        m[D31 + ".trustcache"] = digest(folder / osk.TRUST)
     backup = (
-        R / ".local/backups" / ("Native-" + m[D31][:16] + "-" + slot.split("/")[-1])
+        R
+        / ".local/backups"
+        / (
+            "Native-"
+            + m[D31][:16]
+            + "-"
+            + slot.split("/")[-1]
+            + ("-osk" if keyboard == "1" else "")
+        )
     )
     backup.mkdir(parents=True, exist_ok=True)
     for name, path in sources.items():
@@ -548,7 +569,20 @@ def main():
             ][D31]
         ref = ref or (OUT / "candidate").read_text().strip()
         # Reusing this exact payload only requires an atomic menu switch.
-        if ref == (OUT / "installed").read_text().strip():
+        if ref == (OUT / "installed").read_text().strip() and (
+            old[SLOT.read_text().strip() + ".trustcache"]
+            == digest(
+                OUT
+                / ref
+                / (
+                    osk.TRUST
+                    if options(args.boot_args).get(OSK) == "1"
+                    else "Desktop.trustcache"
+                )
+            )
+            if (OUT / ref / osk.TRUST).is_file()
+            else True
+        ):
             slot = SLOT.read_text().strip()
         new, files = deployment(
             slot, installed=False, reference=ref, flags=args.boot_args

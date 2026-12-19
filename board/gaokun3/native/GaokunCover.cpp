@@ -626,12 +626,14 @@ public:
     }
     void XHCI_WRITE64(void *base,uint32_t offset,uint64_t value) override {
         auto *p=reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base)+offset);
+        const unsigned off=hostOffset(reinterpret_cast<uintptr_t>(p));
+        const bool high=off==UINT32_MAX || gkusb::highFirst(off);
         __asm__ volatile("dmb oshst" ::: "memory");
-        p[1]=uint32_t(value>>32);
+        p[high?1:0]=high?uint32_t(value>>32):uint32_t(value);
         __asm__ volatile("dsb sy" ::: "memory");
-        p[0]=uint32_t(value);
+        p[high?0:1]=high?uint32_t(value):uint32_t(value>>32);
         __asm__ volatile("dsb sy" ::: "memory");
-        observeRing(hostOffset(reinterpret_cast<uintptr_t>(p)),value,mpMapper==0);
+        observeRing(off,value,mpMapper==0);
     }
 };
 OSDefineMetaClassAndStructors(GaokunCoverHost,AppleUSBXHCI)

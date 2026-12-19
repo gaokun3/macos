@@ -12,6 +12,7 @@ import tomllib
 from pathlib import Path
 
 import desktop_addon
+import osk
 from d30 import HASH, KERNEL, MENU, B, R, digest, require
 from device import LLVM, OUT
 from native_releases import (
@@ -56,6 +57,7 @@ MP_S2 = "gaokun-usb-s2"
 MP_AUDIT = "gaokun-usb-audit"
 MP_POOL = "gaokun-usb-pool"
 MP_PROOF = "gaokun-usb-proof"
+OSK = "gaokun-osk"
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -80,10 +82,12 @@ def options(raw):
                         MP_AUDIT,
                         MP_POOL,
                         MP_PROOF,
+                        OSK,
                     )
                     and v in ("0", "1")
                 )
                 or token == "gaokun-cover=2"
+                or token == "gaokun-osk=2"
                 or token == D30_MASKED_BSD
             ),
             "invalid or duplicate board option " + token,
@@ -140,6 +144,7 @@ def options(raw):
             MP_AUDIT,
             MP_POOL,
             MP_PROOF,
+            OSK,
         )
         if key in values
     }
@@ -214,6 +219,9 @@ def menu(release=STABLE, *, single=False, flags=""):
         if release in UNIFIED:
             board = {"legacy-hw-color": "1", "gaokun-wc-budget": "1"}
             selected = options(flags)
+            require(
+                OSK not in selected or release == STABLE, "OSK requires mainline D39"
+            )
             if requires_mp_probe(selected):
                 require(release == "D39", "MP probe requires D39")
                 require(
@@ -631,6 +639,10 @@ def package(*, installed=False, reference=None):
     if desktop:
         addon = folder / "Desktop.gpuaddon"
         desktop_addon.validate(addon, trust, base)
+        if (folder / osk.TRUST).exists() or osk.MARKER in (
+            folder / "kernel.macho"
+        ).read_bytes():
+            osk.validate_cache(folder, (folder / "kernel.macho").read_bytes())
         require(
             bytes.fromhex(digest(addon)) in (folder / "kernel.macho").read_bytes(),
             "unbound GPU addon",

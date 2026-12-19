@@ -590,8 +590,9 @@ struct Trial {
         __asm__ volatile("dsb sy":::"memory");
     }
     void pair(unsigned off,uint64_t value) {
-        write(off+4,uint32_t(value>>32));
+        if(highFirst(off))write(off+4,uint32_t(value>>32));
         write(off,uint32_t(value));
+        if(!highFirst(off))write(off+4,uint32_t(value>>32));
     }
     bool wait(unsigned off,unsigned mask,unsigned expected) const {
         const uint64_t until=usec()+100000;
@@ -623,8 +624,8 @@ struct Trial {
         pair(dcbaa,base+dcbaaOff);
         pair(crcr,(base+cmdRing)|1ull);
         write(erstsz,1);
-        pair(erdp,base+events);
         pair(erstba,base+tableOff);
+        pair(erdp,base+events);
         if(core.readPair(dcbaa)!=base+dcbaaOff || core.readPair(erstba)!=base+tableOff ||
             (core.readPair(erdp)&~15ull)!=base+events || (core.read(erstsz)&65535)!=1 ||
             (core.read(config)&255)!=1 || (core.read(iman)&2))return -222;

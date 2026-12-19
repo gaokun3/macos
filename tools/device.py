@@ -11,6 +11,7 @@ from pathlib import Path
 import desktop_addon
 import desktop_gpu
 import native_volumes
+import osk
 import rebuild
 from d30 import R, digest, require
 from device_abi import bindings, make_transport
@@ -177,6 +178,7 @@ def configure():
             f.write("ordered-online.patch\n")
         if os.environ.get("GK3_BUILD_KIND") == "stable":
             f.write("pmap-slice.patch\n")
+            f.write("login-osk.patch\n")
     rebuild.Z = STAGE
     rebuild.OS = tomllib.loads(
         (rebuild.U / "profiles/os" / rebuild.BASE / "profile.toml").read_text()
@@ -207,6 +209,8 @@ def build(kind="stable"):
     rebuild.configure()
     native_volumes.build()
     desktop_addon.stage(OUT)
+    if kind == "stable":
+        osk.build_cache(OUT)
     baseline = OUT / "previous"
     active = rebuild.KERNEL.parent
     require(not baseline.exists(), "previous build in progress")
@@ -267,6 +271,12 @@ def build(kind="stable"):
             "Desktop.trustcache",
         ):
             shutil.copyfile(OUT / n, dest / n)
+        if kind == "stable":
+            for n in (osk.EXE, osk.PLIST, osk.TRUST):
+                if (dest / n).exists():
+                    require(digest(dest / n) == digest(OUT / n), "OSK artifact drift")
+                else:
+                    shutil.copyfile(OUT / n, dest / n)
         shutil.copyfile(
             rebuild.S / "tree/build/gaokun3/StorageAddresses.S",
             dest / "StorageAddresses.S",

@@ -1,0 +1,117 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9617,6 +9617,100 @@
+ 	native_bindfs_boot_mount = 0;
+ 	return error;
+ }
++/* Fixed paths in the validated owner Data mount. PID 1, before user launch.
++ * An existing file is accepted only when its bytes, mode, type, link count
++ * and owner match. Never overwrite a foreign file, even on rollback. */
++extern const uint8_t *gaokun_osk_item(unsigned, size_t *);
++volatile int gaokun_osk_result = -1;
++volatile unsigned gaokun_osk_mode, gaokun_osk_changed;
++static int
++gaokun_osk_check(const char *path, mount_t data, const uint8_t *bytes, size_t length, int mode)
++{
++	vfs_context_t ctx = vfs_context_current();
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++	if (error) return error;
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_uid);
++	VATTR_WANTED(&va, va_mode);
++	VATTR_WANTED(&va, va_nlink);
++	if (vnode_mount(vp) != data || vnode_vtype(vp) != (bytes ? VREG : VDIR) ||
++	    vnode_getattr(vp, &va, ctx) || !VATTR_IS_SUPPORTED(&va, va_uid) ||
++	    !VATTR_IS_SUPPORTED(&va, va_mode) || va.va_uid != 0 || (va.va_mode & 0022)) {
++		error = EPERM;
++	} else if (bytes && (!VATTR_IS_SUPPORTED(&va, va_nlink) || va.va_nlink != 1 ||
++	    !native_gpu_addon_equal(vp, bytes, length, mode, ctx))) {
++		error = EEXIST;
++	}
++	vnode_put(vp);
++	return error;
++}
++
++static int
++gaokun_osk_prepare(proc_t p, user_addr_t scratch, mount_t data, unsigned action)
++{
++	static const char *const dirs[] = {
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library",
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/Gaokun3",
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/LaunchAgents"
++	};
++	static const char *const paths[] = {
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/Gaokun3/gaokun-osk",
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/LaunchAgents/org.gaokun3.osk.plist"
++	};
++	const int modes[] = {0755, 0644};
++	vfs_context_t ctx = vfs_context_current();
++	user_addr_t name = scratch + 0xc00;
++	int32_t result = 0;
++	int error;
++	for (unsigned i = 0; i < 3; ++i) {
++		error = gaokun_osk_check(dirs[i], data, NULL, 0, 0);
++		if (error == ENOENT && i && action == 1) {
++			struct mkdir_args mk = { .path = name, .mode = 0755 };
++			if ((error = copyout(dirs[i], name, strlen(dirs[i]) + 1))) return error;
++			if ((error = mkdir(p, &mk, &result)) && error != EEXIST) return error;
++			error = gaokun_osk_check(dirs[i], data, NULL, 0, 0);
++		}
++		if (error && !(i && action == 2 && error == ENOENT)) return error;
++	}
++	const uint8_t *bytes[2];
++	size_t lengths[2];
++	int status[2];
++	for (unsigned i = 0; i < 2; ++i) {
++		bytes[i] = gaokun_osk_item(i, &lengths[i]);
++		if (!bytes[i] || !lengths[i] || lengths[i] > 131072) return EINVAL;
++		status[i] = gaokun_osk_check(paths[i], data, bytes[i], lengths[i], modes[i]);
++		if (status[i] && status[i] != ENOENT) return status[i];
++	}
++	for (unsigned step = 0; step < 2; ++step) {
++		const unsigned i = action == 1 ? step : 1 - step;
++		if (action == 2) {
++			if (status[i] == ENOENT) continue;
++			struct unlink_args del = { .path = name };
++			if ((error = copyout(paths[i], name, strlen(paths[i]) + 1))) return error;
++			if ((error = unlink(p, &del, &result))) return error;
++		} else {
++			if (!status[i]) continue;
++			vnode_t vp = NULLVP;
++			error = vnode_open(paths[i], O_CREAT | O_EXCL | FWRITE, modes[i], VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++			if (error) return error;
++			int resid = 0;
++			if (vnode_mount(vp) != data || vnode_vtype(vp) != VREG) error = EPERM;
++			if (!error) error = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)bytes[i],
++			    (int)lengths[i], 0, UIO_SYSSPACE, IO_UNIT, vfs_context_ucred(ctx), &resid, p);
++			if (!error && resid) error = EIO;
++			if (!error) error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
++			int close_error = vnode_close(vp, FWRITE, ctx);
++			if (!error) error = close_error;
++			if (!error) error = gaokun_osk_check(paths[i], data, bytes[i], lengths[i], modes[i]);
++			if (error) return error;
++		}
++		gaokun_osk_changed |= 1u << i;
++	}
++	return 0;
++}
++
+ static void
+ native_owner_macos_gpu_addon(proc_t p, user_addr_t scratch)
+ {
+@@ -9808,6 +9902,13 @@
+ #ifdef XNU_OWNER_APP_VOLUME_UUID
+ 	if (!error) native_owner_macos_app_cryptex(p, scratch);
+ #endif
++	unsigned osk_mode = 0;
++	if (!error && PE_parse_boot_argn("gaokun-osk", &osk_mode, sizeof(osk_mode)) &&
++	    (osk_mode == 1 || osk_mode == 2)) {
++		gaokun_osk_mode = osk_mode;
++		gaokun_osk_result = gaokun_osk_prepare(p, scratch, data_mount, osk_mode);
++		printf("GK3OSK mode=%u rc=%d changed=%u\n", osk_mode, gaokun_osk_result, gaokun_osk_changed);
++	}
+ 	if (!error) native_owner_macos_gpu_addon(p, scratch);
+ 	if (!error) native_owner_macos_addon_sbin(p, scratch);
+ 	if (!error) native_owner_macos_boot_shims(p, scratch);

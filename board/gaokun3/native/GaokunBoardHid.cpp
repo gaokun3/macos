@@ -7,6 +7,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOCatalogue.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
@@ -123,6 +124,14 @@ class GaokunCoverIf final:public IOService {
     unsigned stopping=0;
     bool opened=false;
     bool aux=false;
+    bool keyReady=false;
+    void keyboardState(bool value) {
+        if(keyReady==value || !hid)return;
+        if(hid->setProperty("GaokunKeyboardReady",value)) {
+            keyReady=value;
+            hid->messageClients(kIOMessageServicePropertyChange);
+        }
+    }
     bool setup(IOService *p,Request r,void *data=nullptr) {
         uint32_t n=0;
         return !p->isInactive() && !control(p,r,data,n,1000) && n==r.length;
@@ -149,20 +158,34 @@ class GaokunCoverIf final:public IOService {
         if(n==8 || (n==9 && b[0]==2)) {
             uint8_t r[WN8030_KEYBOARD_REPORT]={WN8030_KEYBOARD_ID};
             memcpy(r+1,b+n-8,8);
-            if(hid->send(r,sizeof r))bump(keys);
+            if(hid->send(r,sizeof r)) {
+                bump(keys);
+                // A silent controller or an all-up startup packet must
+                // never hide the only usable login keyboard.
+                for(unsigned k=3;k<sizeof r;++k)
+                    if(r[k]>=4 && r[k]<=0x65){keyboardState(true);break;}
+            } else keyboardState(false);
             return;
         }
-        if(n!=30 || b[0]!=7)return;
+        // Same-board R35 GaokunUsbXhci.cpp:401-411. Some firmware
+        // reports omit ID 7, or pack two successive 29-byte frames.
+        if(n==30 && b[0]==7)padFrame(b+1);
+        else if(n==29 || n==58) {
+            padFrame(b);
+            if(n==58)padFrame(b+29);
+        }
+    }
+    void padFrame(const uint8_t *b) {
         bump(padFrames);
         // Report 7: five 5-byte finger slots, scan time, count, click.
         // Adapt only the contact representation, not sheng's I2C transport.
         // R35 describes 1480x800 units over 112.5x55.1 mm. The selected
         // relative pointer descriptor uses 828 counts per inch. The codec
         // already reverses Y, so do not apply the iPadOS inversion here.
-        uint8_t pad[WN8030_TOUCHPAD_REPORT]={WN8030_TOUCHPAD_ID,uint8_t(b[29]&1)};
+        uint8_t pad[WN8030_TOUCHPAD_REPORT]={WN8030_TOUCHPAD_ID,uint8_t(b[28]&1)};
         unsigned count=0,ids=0;
         for(unsigned j=0;j<5;++j) {
-            const uint8_t *f=b+1+j*5;
+            const uint8_t *f=b+j*5;
             if((f[0]&3)!=3)continue; // confidence and contact
             unsigned id=(f[0]>>2)&15;
             unsigned x=f[1]|unsigned(f[2])<<8, y=f[3]|unsigned(f[4])<<8;
@@ -215,6 +238,7 @@ class GaokunCoverIf final:public IOService {
             bzero(buf->getBytesNoCopy(),64);
             buf->release();
         } else bump(errors);
+        self->keyboardState(false);
         __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
         self->release();
         thread_terminate(current_thread());

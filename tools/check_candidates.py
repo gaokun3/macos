@@ -4,6 +4,7 @@ import json
 import tomllib
 
 import desktop_addon
+import osk
 from d30 import MENU, R, digest, require
 from device import OUT
 from device_package import (
@@ -254,6 +255,7 @@ def check_mp_menus():
 
 
 def check():
+    osk.check_policy()
     check_cover_timeout()
     check_mp_menus()
     stats = {}
@@ -271,6 +273,26 @@ def check():
         boot = entries[0]["args"].split()
         metadata = json.loads((OUT / ref / "device.json").read_text())
         if name == "stable":
+            base_args = menu(release, single=True).decode()
+            original = tomllib.loads(base_args)["entry"][0]["args"]
+            for mode in (0, 1, 2):
+                token = f"gaokun-osk={mode}"
+                trial = tomllib.loads(menu(release, single=True, flags=token).decode())
+                require(
+                    trial["entry"][0]["args"] == original + " " + token,
+                    "OSK changed other flags",
+                )
+            for v, flags in (
+                ("D37", "gaokun-osk=1"),
+                ("D38", "gaokun-osk=2"),
+                (release, "gaokun-osk=3"),
+                (release, "gaokun-osk=1 gaokun-osk=0"),
+            ):
+                try:
+                    menu(v, single=True, flags=flags)
+                except ValueError:
+                    continue
+                raise ValueError("invalid OSK selection")
             landscape = (R / "board/gaokun3/display/GaokunLandscape.h").read_text()
             require("gaokunParallel(" not in landscape, "parallel live GOP writer")
             # package() checked that these signed bytes match the embedded
@@ -317,6 +339,9 @@ def check():
         if name == "stable":
             require(
                 b"GK3BT n=" in contents
+                and osk.MARKER in contents
+                and b"GaokunKeyboardReady" in contents
+                and b"OSK mode=%u rc=%d changed=%u agent=%u assist=%u" in contents
                 and b"GK3CoverIRQ irq=" in contents
                 and b"cover isolated=1 stage=4 host=0" in contents
                 and all(k.encode() + b"\0" in contents for k in MP_SWITCHES)

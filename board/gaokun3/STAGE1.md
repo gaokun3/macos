@@ -6,6 +6,26 @@
 
 D39 `6bf34178` 是 p5 唯一启动项。#7607 后只读回查 9/9，日志与双 FAT 簇链核验通过，已卸载。保持 `gaokun-cover=2 gaokun-usb-audit=1 gaokun-usb-pool=1` 隔离检查。无需再跑同一筛选。
 
+## 登录输入 · D39 `a7a3a1ac`
+
+本地核验通过，尚未实机验证。首次只测屏幕键盘，使用 `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1`。不打开磁吸盖主控或背光。备选 USB 单页检查保留上述开关并追加 `gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-proof=1`，不混用旧的 audit/pool。只有获得相应授权后才部署。
+
+[代理](osk/gaokun-osk.m)改编自[一加的屏幕键盘](https://github.com/yzddmr6/onepluspad-2pro-macos/tree/43924be7749f865430edbfbf91ecc5a96e1469f3/userland/osk)，沿用[许可](LICENSE-oneplus)。从 26C5035r 的系统镜像核实 Assistive Control.app，从对应的 arm64e dyld 缓存核实 UniversalAccessCore 的四个接口。只监听 HID 服务状态与辅助功能通知，不读取用户的按键内容。内置按键和触屏不算可打字的键盘。磁吸盖需成功发送普通按键报告才发布就绪状态。启动 Switch Control 时不干预。物理键盘接入时只隐藏本次由代理打开的屏幕键盘。
+
+| 开关 | 行为 |
+|---|---|
+| 省略或 `gaokun-osk=0` | 不安装、不移除，保持原 GPU 信任缓存。已安装代理检查不到启用参数时退出。 |
+| `gaokun-osk=1` | p5 使用附加一条代理 CDHash 的信任缓存。下次目标机启动、验证并挂载 Data 后，在 p9 新建缺少的目录和两个文件。文件已存在时只接受相同内容、模式、root 属主及单链接，拒绝符号链接和冲突。 |
+| `gaokun-osk=2` | 经明确授权后用同一内核移除内容和属性仍匹配的两个文件，先移除 LaunchAgent，目录保留。不重置用户的辅助功能偏好。 |
+
+文件为 `/Library/Gaokun3/gaokun-osk` 与 `/Library/LaunchAgents/org.gaokun3.osk.plist`。启用后可能改变目标会话的系统辅助功能键盘偏好。安装失败会写入状态，不阻断图形启动。比较信任缓存时单独核验附加模块，原 GPU 插件、根卷校验和基础信任模块均保持一致。开关切换需要换信任缓存时必须轮换整个载荷槽。回退 #5331 恢复启动载荷，不删除 p9 文件。
+
+**验收** 手动启动，在登录框用屏幕键盘输入一个无关字符再退格，不发送密码。若直接进桌面，可在搜索框做相同测试。约 10 秒后回 p12，若卡住、重启或发热就结束。日志 `OSK rc=0` 表示文件检查完成，`changed` 位 0/1 分别对应程序/配置，`agent` 与 `assist` 是当前进程计数。实际可点击、可输入仍需本人确认。屏幕键盘只覆盖 macOS 的 LoginWindow/Aqua，不覆盖固件和 FileVault 预启动。
+
+**USB 变更** [GaokunUsb.h](native/GaokunUsb.h) 与 [GaokunMpCheck.cpp](native/GaokunMpCheck.cpp) 采用本板 [Linux 的常规低位先写](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci.h#L1756-L1774)和[仅 ERSTBA 初始化高位先写的处理](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci-mem.c#L2353-L2369)。按 Linux 先写 ERSTBA 再写 ERDP。Apple 主控尚未识别 MMIO 基址时保留原顺序。IF2 补上同板 R35 的 29/58 字节报告，保留带 ID 的 30 字节格式。尚未接管端口或验证手势。
+
+[X13s 实测记录](https://github.com/PureDarwin/PureDarwin/blob/ceb7038872110436cafe14ee2a21a4f7d27851d7/src/Kernel/Extensions/PDDRMmsm/spec/sc8280xp-display.md#L1093-L1123) 中的 CB6 第二级直通，不能直接套用到 #7607。先取得一页的命令完成与安全停机证据，再参考 [RavynXHCIPort 的独立中断验证](https://github.com/PureDarwin/PureDarwin/blob/ceb7038872110436cafe14ee2a21a4f7d27851d7/src/Kernel/Extensions/RavynXHCIPort/RavynXHCIPort.cpp#L1347-L1375)和 [Yoga 的轮询主控](https://github.com/ccmd16/UniXNU-yoga-slim7x/blob/2ad5ffd9a88fc9cc5e6eb3a124ef29a65edeb5f5/package/yoga-usb/xhci.c#L412-L552)推进端口 3。单页验证不授予任何额外 DMA 范围。
+
 ## #7607 实机结果
 
 [D39 #7607](../../evidence/d39.json) 的 SHA-256 为 `b1a5f1bdc0b1c3ed9a4a61e0bb82af01ccd7d61cc46d9b8558e29a96b8288712`。106 条记录至 64.925 秒，无丢失、CRC 错误或 panic。七核上线，42.404 秒首次采到 Finder 与 Dock。A690 离屏和桌面验证均通过，513 次用户提交、零提交错误、395 次拷屏。最后一次采样硬件计数为提交 515、完成 513，未确认所有命令已退休。

@@ -11,6 +11,18 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 
+#if GK3_MAIN
+namespace {
+#include "GaokunOskPayload.h"
+}
+extern "C" const uint8_t *gaokun_osk_item(unsigned index,size_t *size);
+extern "C" const uint8_t *gaokun_osk_item(unsigned index,size_t *size) {
+    if(!size || index>1)return nullptr;
+    *size=index?sizeof(osk1):sizeof(osk0);
+    return index?osk1:osk0;
+}
+#endif
+
 extern "C" int gaokun_wait_boot_media(const char *,unsigned);
 extern "C" bool gaokun_data_provider(IOService *);
 extern "C" int native_ram_block_volume_seed(const char *,dev_t *,char *,size_t,uint64_t *,uint64_t *,uint8_t *);

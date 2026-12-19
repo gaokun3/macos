@@ -3295,5 +3295,103 @@
       ],
       "usb_event_prefixes": 452
     }
+  },
+  "login_osk": {
+    "kernel": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
+    "deployed": false,
+    "boot_tested": false,
+    "previous_boot": 7607,
+    "qualification": "Local build only. Signed arm64e LoginWindow/Aqua LaunchAgent. Physical keyboard presence requires a delivered cover key, or an external HID keyboard. No verified UI result. Trial USB remains separate and opt-in.",
+    "source": "yzddmr6/onepluspad-2pro-macos 43924be7749f865430edbfbf91ecc5a96e1469f3 userland/osk, adapted for Gaokun3",
+    "cdhash": "0d1a7d9c3c3bbb23076c5984c58c1d9388325c58",
+    "agent_sha256": "72e79df36201c0181e118518642b9e4a82ad6fda486be2f9f7b62bbd81086292",
+    "plist_sha256": "c7d77ec64801364fabb9bc2f9be93293cff0583df1a7212484c8c5e7cc5b7897",
+    "target_symbols": [
+      "UAVirtualKeyboardIsEnabled",
+      "UAVirtualKeyboardSetEnabled",
+      "UASwitchControlIsEnabled",
+      "UAIsRunningOutsideLoginWindowSession"
+    ],
+    "permitted_paths": [
+      "/Library/Gaokun3/gaokun-osk",
+      "/Library/LaunchAgents/org.gaokun3.osk.plist"
+    ],
+    "menus": {
+      "login": {
+        "flags": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-osk=1"
+        ],
+        "menu": "ad9ae14cfbb0a03a8169bd2d5e0320e96fe6b392aa2b9f717b8a07f0491fadc9",
+        "trust": "e4a8b9e2bcdde13a31e2050c0a301faaf11865957de4dcaa524c308b3b872700"
+      },
+      "off": {
+        "flags": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1"
+        ],
+        "menu": "eb62592a8551fd06abed6234f77c003c96e6648d58acbe37bb492a68221d6336",
+        "trust": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec"
+      },
+      "remove": {
+        "flags": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-osk=2"
+        ],
+        "menu": "910520d9b1bc053086f4d290d8df040819158baa36e45429da17de482da0e7d9",
+        "trust": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec"
+      },
+      "both": {
+        "flags": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-osk=1",
+          "gaokun-cover=2",
+          "gaokun-usb-gfsr=1",
+          "gaokun-usb-check=1",
+          "gaokun-usb-cb=1",
+          "gaokun-usb-s2=1",
+          "gaokun-usb-proof=1"
+        ],
+        "menu": "64bea7c16cb8cdb68a12520c5b5910be78371d7bc6aa2e17dfe1ae36377664b9",
+        "trust": "e4a8b9e2bcdde13a31e2050c0a301faaf11865957de4dcaa524c308b3b872700"
+      },
+      "proof": {
+        "flags": [
+          "gaokun-digitizer=1",
+          "gaokun-ec=1",
+          "gaokun-buttons=1",
+          "gaokun-cover=2",
+          "gaokun-usb-gfsr=1",
+          "gaokun-usb-check=1",
+          "gaokun-usb-cb=1",
+          "gaokun-usb-s2=1",
+          "gaokun-usb-proof=1"
+        ],
+        "menu": "2fc3c147332b0694989bb5511325cc3f151d65a3360537da672a7603b2dc6d4b",
+        "trust": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec"
+      }
+    },
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "single_entry_packages": 9,
+      "verified_local_files": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 176,
+      "native_imports": 303,
+      "usb_pipe_methods": 4,
+      "old_kernel_rejected": true,
+      "boot_replays": 15,
+      "rollback_boot": 5331,
+      "rollback_verified_both_slots": true
+    }
   }
 }
