@@ -41,6 +41,7 @@ void gaokun_wallpaper_denied(const char *);
 void gaokun_wallpaper_exit(const char *,int);
 extern volatile uint32_t native_legacy_formats[10],native_legacy_swapstat[16];
 extern volatile uint32_t native_legacy_rej_reason;
+extern volatile uint32_t native_legacy_rej_options[3],native_legacy_rej_size[2],native_legacy_rej_rects[2][4];
 extern volatile uint32_t native_legacy_direct[14];
 void gaokun_parallel_start(void);
 void gaokun_parallel_sample(char *,size_t);
@@ -290,6 +291,15 @@ void run(void *,wait_result_t) {
         gaokun_cover_input_stats(rows[count++],96);
         displayStats(rows+count,now.wallpaper);
         count+=4;
+        if(native_legacy_swap_rejected_count) {
+            snprintf(rows[count++],96,"REJ s=%u,%u,%u,%u d=%u,%u,%u,%u o=%x/%x/%x sz=%ux%u",
+                     native_legacy_rej_rects[0][0],native_legacy_rej_rects[0][1],
+                     native_legacy_rej_rects[0][2],native_legacy_rej_rects[0][3],
+                     native_legacy_rej_rects[1][0],native_legacy_rej_rects[1][1],
+                     native_legacy_rej_rects[1][2],native_legacy_rej_rects[1][3],
+                     native_legacy_rej_options[0],native_legacy_rej_options[1],native_legacy_rej_options[2],
+                     native_legacy_rej_size[0],native_legacy_rej_size[1]);
+        }
         // GopFramebuffer 2bb3503, gpuWrote: 32-bit cumulative wait, not GPU execution time.
         snprintf(rows[count++],96,"FENCE waits=%u sumUs=%u maxUs=%u over8=%u",
                   native_legacy_direct[9],native_legacy_direct[10],
