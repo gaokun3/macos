@@ -203,13 +203,18 @@ extern "C" unsigned gaokun_gpuss_temperature(int *peak) {
     }
     if (!tm.base) return 0;
     unsigned mask=0;
-    // Linux sc8280xp.dtsi gpuss-0..7, tsens-v2.c TM_Sn_STATUS and TRDY.
+    // Linux sc8280xp.dtsi gpuss-0..7 (<&tsens2 1..4>, <&tsens3 1..4>) and
+    // tsens-v2.c/tsens.c: TSENS v2 does not gate on v0 TRDY (0xe4); each
+    // TM_Sn_STATUS carries its own VALID bit (21), retried up to 5 times.
+    // Fail-closed: never accept a sample without VALID (bit 21) set.
     for (unsigned bank=0;bank<2;bank++) {
         const unsigned off=0x1000*(bank+1);
-        uint32_t ready=tm.read(off+0xe4);
-        if (ready==UINT32_MAX || !(ready&1)) continue;
         for (unsigned id=1;id<=4;id++) {
-            const uint32_t status=tm.read(off+0xa0+id*4);
+            uint32_t status=UINT32_MAX;
+            for (unsigned attempt=0;attempt<5;attempt++) {
+                status=tm.read(off+0xa0+id*4);
+                if (status==UINT32_MAX || (status&(1u<<21))) break;
+            }
             if (status==UINT32_MAX || !(status&(1u<<21))) continue;
             const int deciC=int((status&0xfff)^0x800)-0x800;
             if (deciC < -2040 || deciC > 2040) continue;
