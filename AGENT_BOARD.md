@@ -4,30 +4,30 @@ Multi-agent shared status board for **Gaokun3 native macOS 27.3 (`26C5035r`)**.
 Keep this file **short (<150 lines), factual, and current**. Never write passwords, secrets, or raw logs here.
 
 ## 1. Live Snapshot
-- **Branch / code checkpoint** dev @ D39 `cf1fe684` readiness + 7-step hardware qualification (`#8091`–`#8941`), OSK `#7923`, 9/9 host sanitizer suites PASS.
-- **Installed on p5** D39 `cf1fe684faea8ea4614ed99988f03a668dc0bd1a87e33395c0559e2a50969131` (`kernel-d31.macho`). All experimental options default off.
+- **Branch / code checkpoint** `dev` (TSENS2 `mask=255` + DCVS `442 MHz` + scaled/viewport GOP rotation HW-verified at `#9719`; overnight SPI C1 retry, Wi-Fi W2 EP MSE RO probe, and 1:1 viewport fast path ready for rebuild; 11/11 host ASan/UBSan suites PASS).
+- **Installed on p5** D39 `a71265a` (`kernel-d31.macho`, verified at Boot `#9719`). All experimental options default off.
 - **[日用路线图](ROADMAP.md)** / **[参考实现方案](board/gaokun3/REF_PLAN.md)** GPU A1–A2 first (≥30 active copies/s), Wi-Fi W1–W3, then SPI C (FIFO/PIO, no GPI DMA). 10 upstream refs shallow-cloned under ignored `.local/refs/` (incl. `gaokun3/linux` `dev@fc0dc32e1`). Keep 16 KiB CPU / 4 KiB GPU pages and Turnip/AdrenoMetal.
 - **Rollback** D37 #5331 via `make restore-d37`. D36.3 via `make restore-d363`.
-- **Latest recorded boots (D39 `cf1fe684`)** `#7923` (2292b887 OSK verified), `#8091` (stats), `#8228` (preflight PASS), `#8436` (cache=1 PASS, 58.02% potential), `#8522` (fence=1 PASS), `#8748` (W1 PASS, WCN6855 `0x110317CB`), `#8850` (SE6 RO `end=clocks halt=5`), `#8941` (SPI probed `83121a`, first frame `rc=-1`, I2C fallback `rc=-8`). Zero panics across all 7 runs.
+- **Latest recorded boots (D39)** `#9029` (`cache=2` PASS, 10.68 cps, 71.43% publish omit), `#9218`/`#9385` (TSENS2 `mask=255` + DCVS 480 MHz PASS), `#9626` (HUD `REJ` diagnosed underscanned dst sub-rect `2436x1522 @ 62,77`), `#9719` (`a71265a` **FULL PASS**: display `625/0`, DCVS `442 MHz` `votes=66 err=0 floor_confirmed=true`, `9.38 cps`, fence `9.95 ms/copy`, 0 panics).
 
 ## 2. Subsystem Status Matrix
 | Subsystem | State | Evidence / Notes |
 | --- | --- | --- |
-| SMP (7 cores) + PSCI | ✅ HW-verified | Six APs and restart notification sequence at #4804–#8850. |
+| SMP (7 cores) + PSCI | ✅ HW-verified | Six APs and restart notification sequence at `#4804`–`#9719`. |
 | NVMe + Verified Root + p9 Data | ✅ HW-verified | Stable since D31.1; W1 `#8748` confirmed `nvme_inventory.consistent=true`. |
-| A690 Desktop | ✅ HW-verified | `#8091`–`#8941` 0 GPU errors, `fault_ms=[]`, clean desktop + restart. |
-| A1 GPU telemetry | ⚠️ Partial HW (`#8091`) | 67/67 `rc=0`, `270 MHz`, `busy=16.02%` (touch); **blocked**: `A1.mask=240` (TSENS2 `gpuss-0..3` read 0; TSENS3 valid 25.5–32.9°C). |
-| A1 GMU DCVS | Blocked on TSENS2 | `gaokun-gpu-dcvs=1` requires `mask=255`; do not enable until TSENS2 `mask=240` root cause is fixed. |
-| Display / Scanout | Active ~6.5–8.1 cps | `#8522` (fence=1) 8.06 cps, fence 15.55 ms/copy, lock-busy 23.64/copy. |
-| A2a fence | ✅ HW-verified (`#8522`) | `A2.hit=18/wait=633/reject=0/first=820/poll=7469`; lower lock-busy (23.64 vs 25.81/34.37) & fence wait (15.55 vs 18.45/19.36 ms). |
-| A2b cache | ✅ Mode 1 HW (`#8436`) | `wire=530 ok=510 empty=20 bad=0`, `active_publish_potential_pct=58.02%`. Ready for `gaokun-gpu-cache=2` trial. |
+| A690 Desktop | ✅ HW-verified | `#9719` `desktop_gpu.verified=true` (12 consecutive intervals), 0 GPU errors, `fault_ms=[]`. |
+| A1 GPU telemetry | ✅ HW-verified (`#9719`) | TSENS2 v0 TRDY fix (`25b190a`): `48/48` `rc=0`, `A1.mask=255` (all 8 sensors valid), peak `34.2°C`. |
+| A1 GMU DCVS | ✅ HW-verified (`#9719`) | `state=1 high=5 votes=66 err=0`, `442.3 MHz` touch-active (+64% vs 270 MHz), `floor_confirmed=true`. |
+| Display / Scanout | ✅ HW-verified (`#9719`) | Arbitrary scaled & viewport sub-rects (`a71265a`): `625/0` accepted; 1:1 sub-rect fast path host-verified. |
+| A2a fence | ✅ HW-verified (`#8522`) | `A2.hit=18/wait=633/reject=0`; ready for combined `dcvs+cache=2+fence+preflight` trial. |
+| A2b cache | ✅ Mode 2 HW (`#9029`) | `active_publish_omitted_pct=71.43%`, `10.68 cps` (+36.4%), lock-busy `10.58/copy` (-59%). |
 | A1.1 preflight | ✅ HW-verified (`#8228`) | `complete=true`, `take=adopted=144`, `miss=0`, `balance=0`, 569 MiB cleared off-lock in 19.92 ms. |
 | A1.2 pins / A1.3 ACD | Unlinked | Host ASan/UBSan PASS (64 slots, 8-OPP/ACD/BW). No live ACD or IOSurface change. |
-| Touch (HX83121A) | I²C ✅, SPI partial (`#8941`) | `#8850` SE6 RO `end=clocks halt=5`; `#8941` GPIO SPI probed `chip=83121a` (`stage=init-ready`), rejected first frame `rc=-1`, I2C fallback `rc=-8`. |
+| Touch (HX83121A) | I²C ✅, SPI C1 fix ready | `#8941` root-caused; added 25 ms settle + 8x torn-frame retry + 200 ms I²C restore & 3x I²C retry (host PASS). |
 | Login keyboard | ✅ HW-verified (`#7923`) | Confirmed working on lock screen + desktop (`1158/1158` GPU, `33/33` touch, 0 panic). |
 | USB MP / magnetic keyboard and trackpad | **Parked / Deferred** | Shared CB6 / active CB126 stage 2. Preserve evidence only. No further MP probes, host or SMMU changes. |
-| Backlight / EC Battery / Buttons | ✅ HW-verified | EC + buttons stable across `#8091`–`#8941`. BL not enabled. |
-| Wi-Fi QCNFA765 | ✅ W1 HW (`#8748`) | WCN6855 `0x110317CB` Gen2 x1 (`link=0x3012`), BAR0 `0x31C00000`, `ep=0` (`end=decode`), NVMe `consistent=true`. W2/W3a/W3b host-only. |
+| Backlight / EC Battery / Buttons | ✅ HW-verified | EC + buttons stable across `#8091`–`#9719`. BL not enabled. |
+| Wi-Fi QCNFA765 | ✅ W1 HW (`#8748`), W2 ready | W1 `0x110317CB` Gen2 x1 `bar=0x31C00004 ep=0`; gated `gaokun-wifi=2` reversible EP MSE RO BAR0 MHI/BHI probe host-verified. |
 | Audio / BT / USB-C / Iris | 📋 Planned (Stage 3–4) | `GaokunAdsp/Audio` + `NativeIOA2Audio`; `GaokunBluetooth` + `QcaBluetooth`; `QcomDwc3`; `QcomIris` |
 
 ## 3. Verified Dead-Ends & Key Findings (Do Not Re-Test)
@@ -97,16 +97,17 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 
 ## 4. Active Work & Locks
 *(Claim a task + file scope before editing; clear it when done.)*
-- Gemini (sole owner): Committing D39 `cf1fe684` + 7-step HW qualification (`#8091`–`#8941`), then fixing TSENS2 `mask=240` (unblock DCVS), SPI touch first-frame/I2C fallback, and Wi-Fi W2 EP decode.
+- Gemini (sole owner): Ready for morning `make native` + hardware trials (combined GPU A1+A2, SPI Touch C1, Wi-Fi W2).
 
 ## 5. Next Priority Queue
-1. **GPU A1–A2 (≥30 cps)**: Trial `gaokun-gpu-cache=2` (qualified by `#8436`), root-cause TSENS2 `mask=240` (`#8091`) to unlock `gaokun-gpu-dcvs=1` (270→690 MHz), then test combined `cache=2 + preflight=1 + fence=1 + dcvs=1`.
-2. **Wi-Fi W2**: Enable WCN6855 EP MSE (`ep=0 -> MSE`) + BAR0 MHI/BHI read probe (building on `#8748` W1 `0x110317CB` / `consistent=true`).
-3. **SPI Touch C1**: Fix `rejected SPI first frame rc=-1` and restore I²C mode on fallback (`#8941`); later ungate SE6 GCC clocks (`halt=5` at `#8850`) for hardware FIFO.
+1. **GPU A1+A2 Combined Trial**: Run `gaokun-gpu-stats=1 gaokun-gpu-dcvs=1 gaokun-gpu-cache=2 gaokun-gpu-fence=1 gaokun-gpu-preflight=1` on rebuilt D39 (combining `#9029` + `#9719` + `#8522` + `#8228` + 1:1 viewport fast path).
+2. **Wi-Fi W2 HW Trial**: Run `gaokun-wifi=2` (reversible EP MSE-only BAR0 MHI/BHI read probe, BME=0, zero SMMU/ATU writes) to capture live `MHIVER`/`BHI_EXECENV`/`TCSR_SOC`.
+3. **SPI Touch C1 HW Trial**: Run `gaokun-touch-spi=1` with 25 ms settle + 8x torn-frame retry + 200 ms I²C restore & 3x I²C fallback retry.
 4. **A3 gate**: Only after stable 30+ full-resolution active copies/s.
 5. **Deferred**: USB MP, cover and trackpad frozen. `#5331` remains the rollback.
 
 ## 6. Recent Handoff Log (Keep Last 8 Entries)
+- **2026-12-19 (Gemini)**: Verified `#9029` (`cache=2` 10.68 cps), `#9719` (`a71265a` display `625/0` + TSENS2 `mask=255` + DCVS `442 MHz` 9.38 cps). Overnight: landed SPI C1 retry/restore fix, Wi-Fi W2 reversible EP MSE RO probe (`gaokun-wifi=2`), and 1:1 viewport fast path (`GaokunLandscape.h`); 11/11 ASan/UBSan suites + `check_candidates.py` PASS.
 - **2026-12-19 (Gemini)**: Completed 7-step D39 `cf1fe684` HW qualification (`#8091` stats/TSENS2 `mask=240`, `#8228` preflight PASS, `#8436` cache=1 PASS 58.02%, `#8522` fence PASS, `#8748` W1 PASS `0x110317CB`, `#8850` SE6 `halt=5`, `#8941` SPI `83121a` first-frame `rc=-1`). Synced `AGENT_BOARD.md` and pushed `dev`.
 - **2026-12-19 (Gemini)**: Took over from Codex; shallow-cloned `gaokun3/linux` (`dev@fc0dc32e1`) to `.local/refs/gaokun3-linux`, added Wi-Fi W3b (`GaokunWifiMhiRings.h` + `tests/wifi_w3_rings_host.cpp`) to `check_candidates.py` (9/9 sanitizer suites + D39 `cf1fe684` gates PASS).
 - **2026-12-19 (Codex)** D39 cf1fe684 GPU preflight, W1 RAM checks, GPIO SPI and SE6 survey passed local gates. A1.2/A1.3/C2/W3a contracted only. Locks cleared for Gemini.
