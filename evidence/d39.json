@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "Hardware #7713: two files installed. dyld rejected the original OSK image without LC_UUID. No visible keyboard. p5 reverified 9/9 after boot.",
+  "qualification": "D39 UUID repair installed and independently verified on p5 after #7713. Next macOS boot may atomically replace the exact #7713 agent only. No new hardware result or screen keyboard validation yet.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
+    "sha256": "f018575a1958e6f598fc1a2a2766a44574913ad77d1632759013915d979e6fbd",
     "bytes": 143081472,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,14 +12,14 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "b2e37755776a8376457a3f0e21b7626e0f9a6220a7fff7db5d7a94cf2d5a3894",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "f018575a1958e6f598fc1a2a2766a44574913ad77d1632759013915d979e6fbd",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "a2403d0debfb9b401dbebedde7ae359ebe3e121687a7beb249b6c29047bb8466",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": true,
+  "boot_tested": false,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -41,7 +41,7 @@
   "automatic_reboot": false,
   "rollback_boot": 5331,
   "rollback_kernel": "d5d17f60f203c6a4ace8f7815f77ee109ad242b723c157f68c7792f3622d7e5b",
-  "previous": "6bf341788a9bd091fa628d826c82f005404118fc1d1763b8cb40314d8426dd69",
+  "previous": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
   "checks": {
     "xhci_slots": 427,
     "usb_hid_inherited_slots": 334,
@@ -67,7 +67,8 @@
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-osk=1"
+    "gaokun-osk=1",
+    "gaokun-osk-fix=1"
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
@@ -126,21 +127,22 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d32.macho": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "b2e37755776a8376457a3f0e21b7626e0f9a6220a7fff7db5d7a94cf2d5a3894",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "e4a8b9e2bcdde13a31e2050c0a301faaf11865957de4dcaa524c308b3b872700",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "ad9ae14cfbb0a03a8169bd2d5e0320e96fe6b392aa2b9f717b8a07f0491fadc9"
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "f018575a1958e6f598fc1a2a2766a44574913ad77d1632759013915d979e6fbd",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "a2403d0debfb9b401dbebedde7ae359ebe3e121687a7beb249b6c29047bb8466",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "0096f731aa1c0d86578140c01adc388724cb9a3b243e886c464592ecded5fca8",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "de78bff1157c9f16144266fb6c6b0c8063d0e9ac5de012a99dd446ed84fdb94f"
   },
   "selected_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
-    "gaokun-osk=1"
+    "gaokun-osk=1",
+    "gaokun-osk-fix=1"
   ],
-  "journal_after": 7607,
-  "journal_sha256_before": "b1a5f1bdc0b1c3ed9a4a61e0bb82af01ccd7d61cc46d9b8558e29a96b8288712",
+  "journal_after": 7713,
+  "journal_sha256_before": "a2a35429fc4a4e6c4a989dcdfd2a89d783528c64f65b32af6ea2581e9f6e1ab7",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186044416,
@@ -2672,7 +2674,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": true,
+  "current_options_boot_tested": false,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -3626,9 +3628,9 @@
     "previous_boot": 7713,
     "kernel": "f018575a1958e6f598fc1a2a2766a44574913ad77d1632759013915d979e6fbd",
     "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
-    "deployed": false,
+    "deployed": true,
     "boot_tested": false,
-    "qualification": "Local validation only. On opt-in, only the exact signed #7713 agent may be replaced after checking its metadata, digest and unchanged plist. No hardware UI result.",
+    "qualification": "D39 UUID repair installed and independently verified on p5 after #7713. Next macOS boot may atomically replace the exact #7713 agent only. No new hardware result or screen keyboard validation yet.",
     "options": [
       "gaokun-digitizer=1",
       "gaokun-ec=1",
@@ -3659,6 +3661,9 @@
       "dyld_legacy_rc": 1,
       "dyld_corrected_rc": 0,
       "plist_unchanged": true
-    }
+    },
+    "verified_files": 9,
+    "journal_after": 7713,
+    "journal_unchanged": true
   }
 }

@@ -5,10 +5,10 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 
 ## 1. Live Snapshot
 - **Branch / code checkpoint** dev @ b8eaff1 (boot #7713, dyld UUID validation and targeted OSK repair).
-- **Installed on p5** D39 a7a3a1ac… sole kernel-d32.macho. gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1. Read-only verification after #7713 passed 9/9. Journal and FAT chains intact, unmounted. No reboot.
+- **Installed on p5** D39 f018575a… sole kernel-d31.macho. gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1 gaokun-osk-fix=1. Approved update after #7713. Independent readback 9/9, journal unchanged, both FAT chains intact, unmounted. No reboot.
 - **Rollback** D37 #5331 via make restore-d37. D36.3 via make restore-d363.
 - **Last recorded boot** D39 #7713 on a7a3a1ac, SHA-256 `a2a35429fc4a4e6c4a989dcdfd2a89d783528c64f65b32af6ea2581e9f6e1ab7`. 116 records to 137.140 s, no panic or lost slots. Finder and Dock at 51.481 s.
-- **Pending** Local f018575a passed all gates. Only deploy and replace the exact #7713 OSK executable with new approval. No USB trial. Use GK3_SSH_IFACE=en0 if needed.
+- **Pending** Await boot >7713. Only the exact #7713 agent may be replaced. Check OSK rc, changed, exec and exit reason plus agent and Assistive Control. Actual typing unverified. USB host remains off.
 
 ## 2. Subsystem Status Matrix
 | Subsystem | State | Evidence / Notes |
@@ -84,14 +84,14 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 *(Claim a task + file scope before editing; clear it when done.)*
 
 ## 5. Next Priority Queue
-1. **Stage 1B**: Verify the corrected OSK only after approval. No automatic p5 writes. Check OSK rc, console exec/exit and resident processes before a physical tap and backspace. #5331 restores boot files only.
+1. **Stage 1B**: Read the authorized OSK trial via GK3_SSH_IFACE=en0 make logs HOST=192.168.6.188. No new device writes without approval. #5331 restores boot files only.
 2. **Stage 1B**: Separate single-page MP proof on request. No unapproved changes to SMMU, no other mappings or Apple host. After polling works, isolate IRQ delivery per PureDarwin and proceed to port 3. Backlight after input passes.
 3. **Stage 2**: Port QCNFA765 Wi-Fi (`ath11k` + `UniXNU/Ath12kWifi` + `WifiNet`).
 4. **Stage 3**: Measure GX, implement DCVS/thermal retire, address lock contention and imported BO maintenance with surface ownership and multi-client isolation. Then GaokunRotate / DPU 8.0 VBlank flips.
 5. **Stage 4**: Audio (`NativeIOA2Audio`), Bluetooth (`QcaBluetooth`), USB-C (`c0`/`c1`), sleep/lid, `QcomIris`.
 
 ## 6. Recent Handoff Log (Keep Last 8 Entries)
-- **2026-12-19 (Codex)**: b8eaff1 archived #7713. f018575a corrected LC_UUID locally. Four gates, 16 replays and #5331 verified. p5 read-only.
+- **2026-12-19 (Codex)**: b8eaff1 archived #7713. f018575a deployed for the approved UUID repair after 16 replays and all gates. Independent p5 9/9, #5331 retained, no reboot.
 - **2026-12-19 (Codex)**: 81a2b17 deployed OSK-only a7a3a1ac using per-connection en0. Independent 9/9 readback, both #5331 slots checked. Awaiting manual trial.
 - **2026-12-19 (Codex)**: 496850c local a7a3a1ac. Validated five menus, dedicated OSK trust, all gates, 15 boot replays and both #5331 slots. Pending deployment approval.
 - **2026-12-19 (Codex)**: cad154d local 00cb3a4e. Four gates, 15 journal replays, 452 prefixes, old-image rejection and #5331 checks. No device action.
