@@ -4,23 +4,23 @@ Multi-agent shared status board for **Gaokun3 native macOS 27.3 (`26C5035r`)**.
 Keep this file **short (<150 lines), factual, and current**. Never write passwords, secrets, or raw logs here.
 
 ## 1. Live Snapshot
-- **Branch / code checkpoint** dev @ 81a2b17 (OSK-only p5 deployment and journal reader).
-- **Installed on p5** D39 a7a3a1ac… sole kernel-d32.macho. gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1. Authorized preflight/update/verify 9/9. #7607 journal unchanged, both FAT chains intact. Unmounted, no reboot.
+- **Branch / code checkpoint** dev @ b8eaff1 (boot #7713, dyld UUID validation and targeted OSK repair).
+- **Installed on p5** D39 a7a3a1ac… sole kernel-d32.macho. gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1. Read-only verification after #7713 passed 9/9. Journal and FAT chains intact, unmounted. No reboot.
 - **Rollback** D37 #5331 via make restore-d37. D36.3 via make restore-d363.
-- **Last recorded boot** D39 #7607 on 6bf34178, SHA-256 `b1a5f1bdc0b1c3ed9a4a61e0bb82af01ccd7d61cc46d9b8558e29a96b8288712`. 106 records to 64.925 s, no panic or losses. Seven cores. Finder and Dock at 42.404 s.
-- **Pending** Manual cold boot for login keyboard. Two p9 files authorized on macOS boot, not yet verified. Read boot >7607 with GK3_SSH_IFACE=en0 make logs HOST=192.168.6.188 if tunneled. No active MP or S2 page check this round.
+- **Last recorded boot** D39 #7713 on a7a3a1ac, SHA-256 `a2a35429fc4a4e6c4a989dcdfd2a89d783528c64f65b32af6ea2581e9f6e1ab7`. 116 records to 137.140 s, no panic or lost slots. Finder and Dock at 51.481 s.
+- **Pending** Local f018575a passed all gates. Only deploy and replace the exact #7713 OSK executable with new approval. No USB trial. Use GK3_SSH_IFACE=en0 if needed.
 
 ## 2. Subsystem Status Matrix
 | Subsystem | State | Evidence / Notes |
 | --- | --- | --- |
 | SMP (7 cores) + PSCI | HW-verified | Six APs and restart notification sequence at #4804. |
 | NVMe + Verified Root + p9 Data | ✅ HW-verified | Stable since D31.1 |
-| A690 Desktop | #7607 verified | 513 user submits, 0 submit errors, 395 copies. Last hardware count 515 submitted / 513 completed, no sampled GPU faults. |
-| Display / Scanout | #6822 background flashes black, foreground stays visible | blank=0, badFmt=0, rejected=0, wallpaper family denies=2. Causality unknown. Owner prioritizes cover. |
-| Touch (HX83121A) | #5331 two contacts observed | 7523 HID reports, 107 multi-touch, 398/398 down/up. Gesture fluidity pending. GENI SPI/GPI later. |
-| Login keyboard | Deployed, input unverified | Check login_keyboard.file_rc, agent_first_ms, assist_first_ms and both_before_desktop_ms. A physical tap and backspace confirm typing. |
-| Keyboard Cover | Disabled on installed menu | #7607 saw port 3 connected, no DMA or HID. 29/58-byte packets and Linux register order remain untested. |
-| Backlight / EC Battery / Buttons | EC + buttons hardware-verified #5331 | Lid detection only. BL off until cover passes, then test BL.stage=4, req/ok increasing, failed=0. |
+| A690 Desktop | #7713 verified | 1938 user submits, zero errors. 1231 copies, no sampled SMMU fault. Last complete counters 1812/1811. |
+| Display / Scanout | #7713 slow | 12.36 copies/s during touch intervals. Fence 53.86 ms, flush + rotate 13.80 ms per copy. No blank calls or format rejections. |
+| Touch (HX83121A) | #7713 I²C | 493 HID reports, 35/35 down/up, no errors. Peak one contact. Earlier #5331 two contacts. |
+| Login keyboard | #7713 failed | File rc=0 changed=3. One exec and exit in available console. Missing LC_UUID stopped the agent before it could display. |
+| Keyboard Cover | #7713 passive only | Host off. C0 was idle, not proof of DMA capability. No active command or cover HID. |
+| Backlight / EC Battery / Buttons | #7713 EC + buttons | 17 EC reads, 0 errors and 7 button events. BL not enabled. |
 | Wi-Fi (`QCNFA765` / `ath11k`) | 📋 Planned (Stage 2) | Combine `UniXNU/Ath12kWifi` + `GaokunAth11k.c` + `UniXNU-sheng/WifiNet.cpp` |
 | Audio / BT / USB-C / Iris | 📋 Planned (Stage 3–4) | `GaokunAdsp/Audio` + `NativeIOA2Audio`; `GaokunBluetooth` + `QcaBluetooth`; `QcomDwc3`; `QcomIris` |
 
@@ -63,6 +63,8 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 
 - **USB references checked**: PureDarwin X13s reports three USB streams on CB6 but S2 bypass, unlike #7607. Do not copy the physical-address assumption. Local Linux uses high-first only for ERSTBA initialization. See board/gaokun3/STAGE1.md.
 
+- **#7713**: Codesign success did not catch a missing LC_UUID. dyld_info reproduced the failure. Do not reuse the old executable or rely on 2-second samples to exclude short-lived processes. The exact signed file hash and original plist must match before an upgrade.
+
 ## 3b. External USB/xHCI References (online leads, not verified on this board)
 - **Same OS (`26C5035r`) non-coherent DWC3 + `AppleUSBXHCI` + HID**: [DevEslam1/UniXNU-pipa-macos27](https://github.com/DevEslam1/UniXNU-pipa-macos27) (`package/PipaUsbHost.cpp`, `scripts/patch-xhci-single-ir.py`, 2026-12-16; host/build-verified only, not HW-proven on macOS 27). macOS 27.3 comparison against our `GaokunCover`:
   1. fe3821a1 checks slot 336 and configures kNonCoherent for fresh unbound DMA commands only. Caller-buffer policy is independent of ring allocation and address ownership. Host-verified only.
@@ -82,13 +84,14 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 *(Claim a task + file scope before editing; clear it when done.)*
 
 ## 5. Next Priority Queue
-1. **Stage 1B**: Read the login trial after #7607. Further p5 changes require approval. Rollback #5331 restores only boot files. Separate gaokun-osk=2 removes matching agent files when authorized.
+1. **Stage 1B**: Verify the corrected OSK only after approval. No automatic p5 writes. Check OSK rc, console exec/exit and resident processes before a physical tap and backspace. #5331 restores boot files only.
 2. **Stage 1B**: Separate single-page MP proof on request. No unapproved changes to SMMU, no other mappings or Apple host. After polling works, isolate IRQ delivery per PureDarwin and proceed to port 3. Backlight after input passes.
 3. **Stage 2**: Port QCNFA765 Wi-Fi (`ath11k` + `UniXNU/Ath12kWifi` + `WifiNet`).
 4. **Stage 3**: Measure GX, implement DCVS/thermal retire, address lock contention and imported BO maintenance with surface ownership and multi-client isolation. Then GaokunRotate / DPU 8.0 VBlank flips.
 5. **Stage 4**: Audio (`NativeIOA2Audio`), Bluetooth (`QcaBluetooth`), USB-C (`c0`/`c1`), sleep/lid, `QcomIris`.
 
 ## 6. Recent Handoff Log (Keep Last 8 Entries)
+- **2026-12-19 (Codex)**: b8eaff1 archived #7713. f018575a corrected LC_UUID locally. Four gates, 16 replays and #5331 verified. p5 read-only.
 - **2026-12-19 (Codex)**: 81a2b17 deployed OSK-only a7a3a1ac using per-connection en0. Independent 9/9 readback, both #5331 slots checked. Awaiting manual trial.
 - **2026-12-19 (Codex)**: 496850c local a7a3a1ac. Validated five menus, dedicated OSK trust, all gates, 15 boot replays and both #5331 slots. Pending deployment approval.
 - **2026-12-19 (Codex)**: cad154d local 00cb3a4e. Four gates, 15 journal replays, 452 prefixes, old-image rejection and #5331 checks. No device action.
@@ -96,4 +99,3 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 - **2026-12-19 (Codex)**: dc4c6f0 recorded #7607, p5 read-only 9/9. Local fe3821a1 slot 336 and host guards passed four gates, 15 journal replays and both #5331 slots. No reboot.
 - **2026-12-19 (Codex)**: 3721e54 archived #7499. Deployed authorized 6bf34178 pool inspection after four gates, 10 replays and #5331 checks. Independent readback 9/9. No reboot.
 - **2026-12-18 (Codex)**: Archived #7393 and deployed approved 119d0d2f isolation check. Four gates, 9 replays, p5 9/9 and #5331 recovery verified. Driver snapshot 39ecb5f on dev. No reboot.
-- **2026-12-18 (Codex)**: fbf126b verified p12 MP DMA and deployed approved 21f69417 isolation audit. Four gates, 8 replays, #5331 rollback and 9/9 files verified. No reboot.
