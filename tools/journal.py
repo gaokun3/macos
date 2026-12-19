@@ -137,6 +137,102 @@ def cover_runtime(hud, samples):
     return timeline
 
 
+def wifi_probe_evidence(hud):
+    """Decode the last W1 snapshot without ever joining two journal records."""
+    layout = ("pwr clk pins rc ep", "cfg off entry link atu id",
+              "bar pa bytes ver stat", "bhi ee status soc tempAtu")
+    for ms, body in reversed(hud):
+        rows = [line[6:] for line in body.splitlines() if line.startswith("WIFI1 ")]
+        if not rows:
+            continue
+        match = re.match(r"end=([a-z0-9-]+)(?: |$)", rows[0])
+        report = {"ms": ms, "end": match[1] if match else None, "complete": False,
+                  "ready": False}
+        if not match or len(rows) != len(layout):
+            return report
+        rows[0] = rows[0][match.end():]
+        values = {}
+        for row, fields in zip(rows, layout):
+            tokens = row.split()
+            if len(tokens) != len(fields.split()):
+                return report
+            for key, token in zip(fields.split(), tokens):
+                item = re.fullmatch(key + r"=([a-fA-F0-9]{1,8})", token)
+                if not item:
+                    return report
+                values[key] = int(item[1], 16)
+        report.update(complete=True, registers=values)
+        # Separate pinned-RAM layout evidence from the actual PCIe read.
+        ram = re.search(r"^W1RAM pages=(\d+) layout=([01]) leaves=([01]) vacant=([01])$",
+                        body, re.MULTILINE)
+        if ram:
+            pages, layout_ok, leaves, vacant = map(int, ram.groups())
+            report["nvme_inventory"] = {
+                "pages": pages, "layout": bool(layout_ok), "leaves": bool(leaves),
+                "vacant": bool(vacant),
+                "consistent": 0 < pages <= 16 and layout_ok == leaves == vacant == 1,
+            }
+        # These observations establish read access only, not an active SID,
+        # the size of the full PCI BAR, DMA isolation or network service.
+        v = values
+        report["ready"] = (
+            report["end"] == "ready" and v["tempAtu"] == 0
+            and 0x80000000 <= v["pwr"] < 0xFFFFFFFF and v["clk"] == 0
+            and v["id"] == 0x110317CB and v["rc"] & 6 == v["ep"] & 6 == 2
+            and v["link"] & 0x3F0 != 0 and not v["link"] & 0x800 and v["atu"] != 0
+            and v["bar"] >= 0x1000 and v["bar"] & 0xFF3 == 0
+            and v["pa"] % 4096 == 0 and 4096 <= v["bytes"] <= 0x20000
+            and 0x30300000 <= v["pa"] <= 0x32000000 - v["bytes"]
+            and v["bhi"] % 4 == 0 and 0 < v["bhi"] <= v["bytes"] - 0x40
+            and 0 < v["ver"] < 0xFFFFFFFF
+            and all(v[k] != 0xFFFFFFFF for k in ("cfg", "off", "stat", "ee", "status", "soc"))
+        )
+        return report
+    return None
+
+
+def se6_evidence(hud):
+    for ms, body in reversed(hud):
+        if not re.search(r"^SPI6 ", body, re.MULTILINE):
+            continue
+        match = re.search(
+            r"^SPI6 end=([a-z0-9-]+) halt=([0-9a-f]+) hw=([0-9a-f]+) fw=([0-9a-f]+) proto=(\d+)\n"
+            r"SPI6 if=([0-9a-f]+) state=([0-9a-f]+) dma=([0-9a-f]+) depth=(\d+) bits=(\d+)$",
+            body, re.MULTILINE,
+        )
+        if not match:
+            return {"ms": ms, "end": "incomplete", "fifo_candidate": False}
+        fields = ("halt", "hw", "fw", "proto", "if", "state", "dma", "depth", "bits")
+        v = {k: int(x, 10 if k in ("proto", "depth", "bits") else 16)
+             for k, x in zip(fields, match.groups()[1:])}
+        major, minor = v["hw"] >> 28, (v["hw"] >> 16) & 0xfff
+        return {
+            "ms": ms, "end": match[1], **v,
+            "fifo_candidate": match[1] == "ready" and v["halt"] == 0
+            and 0 < v["hw"] < 0xffffffff and (v["fw"] >> 8) & 255 == v["proto"] == 1
+            and not (v["if"] | v["state"] | v["dma"]) & 1
+            and 4 <= v["depth"] <= (255 if (major, minor) >= (3, 10) else 63)
+            and v["bits"] == 32,
+        }
+    return None
+
+
+def preflight_evidence(samples):
+    fields = ("take", "adopted", "back", "miss", "closed", "KiB", "us", "wait", "defer")
+    for row in reversed(samples):
+        if not any(k.startswith("PF.") for k in row):
+            continue
+        if not all("PF."+f in row for f in fields):
+            return {"ms": row["ms"], "complete": False}
+        values = {f: row["PF."+f] for f in fields}
+        # Separate atomics may race a completion. A nonzero balance means
+        # an unsettled snapshot and cannot by itself establish a leak.
+        return {"ms": row["ms"], "complete": True, **values,
+                "balance": values["take"] - values["adopted"] - values["back"],
+                "pool_clear_observed": values["adopted"] > 0 and values["KiB"] > 0}
+    return None
+
+
 def login_keyboard_evidence(console, hud):
     """Separate installation from process sightings. No keystroke or UI inference."""
     # Launches shorter than a regular sample can still have a dyld reason.
@@ -153,14 +249,19 @@ def login_keyboard_evidence(console, hud):
         )
     }
     sightings = []
+    desktop_both = []
+    changes = []
     for ms, body in hud:
         row = re.search(
-            r"(?m)^OSK mode=([12]) rc=(-?\d+) changed=([0-3]) agent=(\d+) assist=(\d+)$",
+            r"(?m)^OSK mode=([12]) rc=(-?\d+) changed=([0-3]) agent=(\d+) assist=(\d+)"
+            r"(?: turns=(\d+))?$",
             body,
         )
         if not row:
             continue
-        mode, rc, changed, agent, assist = map(int, row.groups())
+        mode, rc, changed, agent, assist = map(int, row.groups()[:5])
+        if row[6] is not None:
+            changes.append(int(row[6]))
         checkpoints.add((mode, rc, changed))
         # loginwindow may continue running after login. Only classify the
         # pre-desktop interval when WS and loginwindow are in this record.
@@ -171,6 +272,8 @@ def login_keyboard_evidence(console, hud):
         if session:
             ws, login, finder, dock = map(int, session.groups())
             before_desktop = bool(ws and login and not (finder or dock))
+            if ws and finder and dock and agent and assist:
+                desktop_both.append(ms)
         sightings.append((ms, agent, assist, before_desktop))
     if not checkpoints:
         return None
@@ -193,6 +296,167 @@ def login_keyboard_evidence(console, hud):
             (ms for ms, a, b, pre in sightings if a and b and pre), None
         ),
         "both_samples": sum(bool(a and b) for _, a, b, _ in sightings),
+        "both_with_desktop_first_ms": desktop_both[0] if desktop_both else None,
+        "both_with_desktop_last_ms": desktop_both[-1] if desktop_both else None,
+        "both_with_desktop_samples": len(desktop_both),
+        "desktop_helper_changes": max(changes, default=None),
+    }
+
+
+def gpu_counter_interval(prev, cur):
+    """A690 CP0 and CX busy deltas over a common, validated 19.2 MHz interval."""
+    if prev.get("A1.rc") != 0 or cur.get("A1.rc") != 0:
+        return {"error": "missing_or_invalid_sample"}
+    deltas = {}
+    for field in ("xo", "cp", "busy", "cpuUs"):
+        key = "A1." + field
+        start, end = prev.get(key), cur.get(key)
+        if not all(isinstance(x, int) and 0 <= x < (1 << 64) for x in (start, end)):
+            return {"error": "missing_counter"}
+        if end < start:
+            return {"error": "counter_reset"}
+        deltas[field] = end - start
+    us, xo, cycles, busy = (deltas[k] for k in ("cpuUs", "xo", "cp", "busy"))
+    # Avoid spanning suspend, a long journal gap or a stalled reference clock.
+    # One ms skew per snapshot is already bounded by the worker.
+    if not 100_000 <= us <= 10_000_000 or abs(xo * 10 - us * 192) > us * 192 // 50:
+        return {"error": "timebase"}
+    # Allow 1% skew above the board's 690 MHz ceiling. Do not force bad
+    # observations to the requested OPP or report activity above 100%.
+    if busy > xo or cycles * 19_200 > xo * 696_900 or (busy and not cycles):
+        return {"error": "counter_range"}
+    return {
+        "xo_ticks": xo,
+        "cp_cycles": cycles,
+        "busy_ticks": busy,
+        # Idle clock gating and a stopped counter look identical here.
+        "effective_khz": round(cycles * 19_200 / xo) if cycles else None,
+        "busy_pct": round(busy * 100 / xo, 2),
+    }
+
+
+def gpu_telemetry(perf, desktop_ms):
+    readings = [s for s in perf["samples"] if "A1.rc" in s]
+    if not readings:
+        return None
+    valid_temps = [
+        s["A1.temp_dC"] for s in readings
+        if s.get("A1.mask") == 255 and isinstance(s.get("A1.temp_dC"), int)
+        and -2040 <= s["A1.temp_dC"] <= 2040
+    ]
+    windows = [r for r in perf["intervals"] if "a1" in r]
+    valid = [r for r in windows if "error" not in r["a1"]]
+    active = [r for r in valid if desktop_ms is not None and
+              r["start_ms"] >= desktop_ms and r["reports"]]
+
+    def weighted(rows):
+        ticks = sum(r["a1"]["xo_ticks"] for r in rows)
+        if not ticks:
+            return None
+        cycles = sum(r["a1"]["cp_cycles"] for r in rows)
+        return {
+            "intervals": len(rows),
+            "effective_khz": round(cycles * 19_200 / ticks) if cycles else None,
+            "busy_pct": round(sum(r["a1"]["busy_ticks"] for r in rows) * 100 / ticks, 2),
+        }
+
+    return {
+        "samples": len(readings),
+        "boot_request_khz": readings[0].get("A1.bootKHz"),
+        "sample_status": dict(collections.Counter(s["A1.rc"] for s in readings)),
+        "all_sensors_valid_samples": len(valid_temps),
+        "peak_gpuss_c": max(valid_temps) / 10 if valid_temps else None,
+        "invalid_intervals": dict(collections.Counter(
+            r["a1"]["error"] for r in windows if "error" in r["a1"]
+        )),
+        "all": weighted(valid),
+        "touch_active": weighted(active),
+    }
+
+
+def dcvs_evidence(samples, hud):
+    """Runtime ACKs and a possible normal power transition. Never infer clocks."""
+    seen = [s for s in samples if "DCVS.state" in s]
+    stops = []
+    for ms, text in hud:
+        match = re.fullmatch(
+            r"GK3Power: (notify-restart|notify-halt)\n"
+            r"DCVS retire=(\d+) ack=(\d+) err=(\d+) votes=(\d+)", text.strip()
+        )
+        if match:
+            state, level, error, changes = map(int, match.groups()[1:])
+            stops.append({"ms": ms, "phase": match[1], "state": state, "ack": level,
+                          "error": error, "changes": changes,
+                          "floor_confirmed": state == 2 and level == 1 and error == 0})
+    if not seen and not stops:
+        return None
+    last = seen[-1] if seen else {}
+    return {
+        "samples": len(seen),
+        "last": {k[5:]: v for k, v in last.items() if k.startswith("DCVS.")},
+        "first_worker_ms": next((s["ms"] for s in seen if s["DCVS.state"] == 1), None),
+        "first_boost_observed_ms": next(
+            (s["ms"] for s in seen if s.get("DCVS.high", 0) > 1 and s.get("DCVS.votes", 0)), None
+        ),
+        "error_samples_ms": [s["ms"] for s in seen if s.get("DCVS.err")],
+        "retirement": stops,
+    }
+
+
+def cache_scope_evidence(perf, desktop_ms):
+    """Keep full-maintenance observation and actual omissions distinct."""
+    rows = [s for s in perf["samples"] if "A2B.req" in s]
+    if not rows:
+        return None
+    last = {k[4:]: v for k, v in rows[-1].items() if k.startswith("A2B.")}
+    windows = [r for r in perf["intervals"] if desktop_ms is not None and
+               r["start_ms"] >= desktop_ms and r["reports"]]
+
+    def percent(part, total):
+        if part is None or not total or part > total:
+            return None
+        return round(part * 100 / total, 2)
+
+    def total(key):
+        if not windows or any(i.get(key) is None for i in windows):
+            return None
+        return sum(i[key] for i in windows)
+
+    requested = last["req"]
+    mode = last.get("mode")
+    pub, acq = total("A2B.pubKiB"), total("A2B.acqKiB")
+    expected = total("A2B.couldKiB")
+    skipped, saved = total("A2B.skipKiB"), total("A2B.savedKiB")
+    copies = total("presents")
+    missing = any(k not in last for k in (
+        "mode", "wire", "ok", "use", "pubKiB", "couldKiB", "skipKiB", "acqKiB", "savedKiB"
+    ))
+    if missing:
+        state = "incomplete_record"
+    elif mode != requested or mode not in (1, 2):
+        state = "unavailable"
+    elif mode == 1 and (last["use"] or last["skipKiB"] or last["savedKiB"]):
+        state = "observation_violation"
+    elif not last["wire"]:
+        state = "legacy_only"
+    elif not last["ok"]:
+        state = "full_fallback"
+    elif mode == 1:
+        state = "observation_only"
+    elif last["use"] and (last["skipKiB"] or last["savedKiB"]):
+        state = "scoped_observed"
+    else:
+        state = "no_omission_observed"
+    return {
+        "state": state, "last": last,
+        "active_intervals": len(windows),
+        "active_publish_potential_pct": percent(expected, pub),
+        "active_publish_omitted_pct": percent(skipped, pub),
+        "active_retire_omitted_pct": percent(saved, acq),
+        "active_omitted_mib_per_copy": (
+            round((skipped + saved) / (1024 * copies), 3)
+            if copies and skipped is not None and saved is not None else None
+        ),
     }
 
 
@@ -233,13 +497,18 @@ def performance(hud):
                 "BO",
                 "PHASE",
                 "PROBE",
+                "A1",
+                "A2",
+                "A2B",
+                "PF",
+                "DCVS",
                 "PMAP",
             }:
                 continue
             for field, value in re.findall(r"(\w+)=(-?[0-9a-fA-F]+(?:/\d+)?)", row):
                 if group == "BO" and field == "failure":
                     data = int(value, 16)
-                elif group in ("COVER", "OSK") and field == "rc":
+                elif group in ("COVER", "OSK", "A1") and field == "rc":
                     data = int(value)
                 elif field in {
                     "result",
@@ -290,6 +559,13 @@ def performance(hud):
             "domain_state_khz": cur.get("EPSS.state"),
         }
         flush = delta("COST.flushSumUs")
+        if "A1.rc" in prev or "A1.rc" in cur:
+            record["a1"] = gpu_counter_interval(prev, cur)
+        if "A2B.req" in cur and cur.get("A2B.mode") == prev.get("A2B.mode"):
+            for field in ("wire", "ok", "use", "old", "pubKiB", "couldKiB",
+                          "skipKiB", "acqKiB", "savedKiB"):
+                key = "A2B." + field
+                record[key] = delta(key)
         copy = delta("COST.copySumUs")
         if n and n == delta("FRAME.n") and flush is not None and copy is not None:
             record.update(
@@ -311,6 +587,11 @@ def performance(hud):
                 "PHASE.sweepUs",
                 "MEM.MiB",
                 "PROBE.lockBusy",
+                "A2.hit",
+                "A2.wait",
+                "A2.reject",
+                "A2.first",
+                "A2.poll",
                 "BO.refused",
             ):
                 record[key] = delta(key)
@@ -455,7 +736,19 @@ def presentation_summary(summary, perf):
         )
     ]
     submits = sum(i["PHASE.n"] for i in stage)
+    # Use all touch-active desktop intervals, including stalled intervals
+    # with zero copies. PROBE also sees non-display probes. A2 is display-only.
+    def per_copy(key):
+        if not copies or any(i.get(key) is None for i in interactive):
+            return None
+        return round(sum(i[key] for i in interactive) / copies, 3)
+
     return {
+        "active_lock_busy_per_copy": per_copy("PROBE.lockBusy"),
+        "active_cache_mib_per_copy": per_copy("MEM.MiB"),
+        "active_fence_rechecks_per_copy": {
+            k: per_copy("A2." + k) for k in ("hit", "wait", "reject", "first", "poll")
+        } if "A2.hit" in last else None,
         "active_profile_copies": total,
         "active_scanout_us_per_copy": round(
             sum(i["scanout_us"] for i in measured) / total, 1
@@ -1329,7 +1622,7 @@ def decode(path, after=0, d31=False, selected=None):
     perf = performance(hud)
     samples = perf["samples"]
     transitions = [
-        {"ms": ms, "phase": body.strip().removeprefix("GK3Power: ")}
+        {"ms": ms, "phase": body.splitlines()[0].strip().removeprefix("GK3Power: ")}
         for ms, body in hud
         if body.startswith("GK3Power: ")
     ]
@@ -1427,7 +1720,22 @@ def decode(path, after=0, d31=False, selected=None):
         gpu = desktop_evidence(samples, events, summary)
         gpu["verified"] = gpu["rendering_observed"] and not critical
         summary["desktop_gpu"] = gpu
+        if wifi := wifi_probe_evidence(hud):
+            summary["wifi_w1"] = wifi
+        if probe := se6_evidence(hud):
+            summary["spi_se6"] = probe
+        if pf := preflight_evidence(perf["samples"]):
+            summary["gpu_preflight"] = pf
         summary["presentation"] = presentation_summary(summary, perf)
+        cache_scope = cache_scope_evidence(perf, summary["first_finder_ms"])
+        if cache_scope is not None:
+            summary["gpu_cache_scope"] = cache_scope
+        telemetry = gpu_telemetry(perf, summary["first_finder_ms"])
+        if telemetry is not None:
+            summary["gpu_telemetry"] = telemetry
+        control = dcvs_evidence(samples, hud)
+        if control is not None:
+            summary["gpu_dcvs"] = control
         summary["shared_va"] = shared_va_evidence(console, events, samples)
     if release.startswith(("D36", "D37", "D38", "D39")):
         summary["usb"] = usb_evidence(
@@ -1466,7 +1774,7 @@ def decode(path, after=0, d31=False, selected=None):
         summary["parallel"] = {
             k: v
             for k, v in last.items()
-            if k.partition(".")[0] in {"PAR", "MEM", "BO", "PROBE", "PHASE"}
+            if k.partition(".")[0] in {"PAR", "MEM", "BO", "PROBE", "PHASE", "A2"}
         }
     if release in ("D37", "D38", "D39"):
         last = summary["last_performance_sample"] or {}
@@ -1689,6 +1997,18 @@ def main():
             len(gpu["fault_ms"]),
         )
         print("Presentation", summary["presentation"])
+        if "wifi_w1" in summary:
+            print("Wi-Fi W1 read-only PCIe probe", summary["wifi_w1"])
+        if "spi_se6" in summary:
+            print("SE6 read-only survey", summary["spi_se6"])
+        if "gpu_preflight" in summary:
+            print("GPU pool preflight", summary["gpu_preflight"])
+        if "gpu_cache_scope" in summary:
+            print("A2b import maintenance", summary["gpu_cache_scope"])
+        if "gpu_telemetry" in summary:
+            print("A1 GPU counters", summary["gpu_telemetry"])
+        if "gpu_dcvs" in summary:
+            print("A1 GPU votes", summary["gpu_dcvs"])
         print("Shared kernel VA", summary["shared_va"])
     if "usb" in summary:
         print(

@@ -59,6 +59,16 @@ MP_POOL = "gaokun-usb-pool"
 MP_PROOF = "gaokun-usb-proof"
 OSK = "gaokun-osk"
 OSK_FIX = "gaokun-osk-fix"
+OSK_LOCK = "gaokun-osk-lock"
+GPU_FENCE = "gaokun-gpu-fence"
+GPU_STATS = "gaokun-gpu-stats"
+GPU_DCVS = "gaokun-gpu-dcvs"
+GPU_CACHE = "gaokun-gpu-cache"
+WIFI_PROBE = "gaokun-wifi"
+GPU_PREFLIGHT = "gaokun-gpu-preflight"
+TOUCH_SPI = "gaokun-touch-spi"
+SE6_PROBE = "gaokun-se6-probe"
+EXPERIMENTS = (GPU_PREFLIGHT, TOUCH_SPI, SE6_PROBE)
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -85,17 +95,36 @@ def options(raw):
                         MP_PROOF,
                         OSK,
                         OSK_FIX,
+                        OSK_LOCK,
+                        GPU_FENCE,
+                        GPU_STATS,
+                        GPU_DCVS,
+                        GPU_CACHE,
+                        WIFI_PROBE,
+                        *EXPERIMENTS,
                     )
                     and v in ("0", "1")
                 )
                 or token == "gaokun-cover=2"
                 or token == "gaokun-osk=2"
+                or token == GPU_CACHE + "=2"
                 or token == D30_MASKED_BSD
             ),
             "invalid or duplicate board option " + token,
         )
         values[key] = v
     mode = values.get("gaokun-cover")
+    if values.get(TOUCH_SPI) == "1":
+        require(values.get("gaokun-digitizer") == "1" and values.get(SE6_PROBE) != "1",
+                "GPIO SPI requires the digitizer and a separate SE6 survey run")
+    if values.get(GPU_DCVS) == "1":
+        require(values.get(GPU_STATS) == "1" and mode in (None, "0"),
+                "GPU DCVS requires A1 telemetry and an idle MP host")
+    if OSK_LOCK in values:
+        require(
+            values[OSK_LOCK] == "1" and values.get(OSK) == "1",
+            "OSK lock presentation requires the keyboard agent",
+        )
     if OSK_FIX in values:
         require(
             values[OSK_FIX] == "1"
@@ -156,6 +185,13 @@ def options(raw):
             MP_PROOF,
             OSK,
             OSK_FIX,
+            OSK_LOCK,
+            GPU_FENCE,
+            GPU_STATS,
+            GPU_DCVS,
+            GPU_CACHE,
+            WIFI_PROBE,
+            *EXPERIMENTS,
         )
         if key in values
     }
@@ -230,6 +266,13 @@ def menu(release=STABLE, *, single=False, flags=""):
         if release in UNIFIED:
             board = {"legacy-hw-color": "1", "gaokun-wc-budget": "1"}
             selected = options(flags)
+            require(release == STABLE or not set(EXPERIMENTS).intersection(selected),
+                    "GPU preflight and SPI options require mainline D39")
+            require(GPU_FENCE not in selected or release == STABLE, "A2a requires mainline D39")
+            require(GPU_STATS not in selected or release == STABLE, "A1 requires mainline D39")
+            require(GPU_DCVS not in selected or release == STABLE, "DCVS requires mainline D39")
+            require(GPU_CACHE not in selected or release == STABLE, "A2b requires mainline D39")
+            require(WIFI_PROBE not in selected or release == STABLE, "Wi-Fi W1 requires mainline D39")
             require(
                 OSK not in selected or release == STABLE, "OSK requires mainline D39"
             )
@@ -557,8 +600,9 @@ def abi(folder):
             and b"displayUUID" in contents,
             "missing digitizer bridge",
         )
-        require(("_gk_hx_decode" in nm) == (release == "D35.1"), "wrong SPI transport")
-        if release == "D35.1":
+        spi_stack = release == "D35.1" or (release == STABLE and TOUCH_SPI.encode()+b"\0" in contents)
+        require(("_gk_hx_decode" in nm) == spi_stack, "wrong SPI transport")
+        if spi_stack:
             require(
                 "_himax_probe" in nm and "_hx_track_contacts" in nm,
                 "SPI stack incomplete",

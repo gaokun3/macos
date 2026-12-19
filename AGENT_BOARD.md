@@ -4,24 +4,30 @@ Multi-agent shared status board for **Gaokun3 native macOS 27.3 (`26C5035r`)**.
 Keep this file **short (<150 lines), factual, and current**. Never write passwords, secrets, or raw logs here.
 
 ## 1. Live Snapshot
-- **Branch / code checkpoint** dev @ b8eaff1 (boot #7713, dyld UUID validation and targeted OSK repair).
-- **Installed on p5** D39 f018575a… sole kernel-d31.macho. gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1 gaokun-osk-fix=1. Approved update after #7713. Independent readback 9/9, journal unchanged, both FAT chains intact, unmounted. No reboot.
-- **Rollback** D37 #5331 via make restore-d37. D36.3 via make restore-d363.
-- **Last recorded boot** D39 #7713 on a7a3a1ac, SHA-256 `a2a35429fc4a4e6c4a989dcdfd2a89d783528c64f65b32af6ea2581e9f6e1ab7`. 116 records to 137.140 s, no panic or lost slots. Finder and Dock at 51.481 s.
-- **Pending** Await boot >7713. Only the exact #7713 agent may be replaced. Check OSK rc, changed, exec and exit reason plus agent and Assistive Control. Actual typing unverified. USB host remains off.
+- **Branch / code checkpoint** dev @ D39 `cf1fe684` readiness + 7-step hardware qualification (`#8091`–`#8941`), OSK `#7923`, 9/9 host sanitizer suites PASS.
+- **Installed on p5** D39 `cf1fe684faea8ea4614ed99988f03a668dc0bd1a87e33395c0559e2a50969131` (`kernel-d31.macho`). All experimental options default off.
+- **[日用路线图](ROADMAP.md)** / **[参考实现方案](board/gaokun3/REF_PLAN.md)** GPU A1–A2 first (≥30 active copies/s), Wi-Fi W1–W3, then SPI C (FIFO/PIO, no GPI DMA). 10 upstream refs shallow-cloned under ignored `.local/refs/` (incl. `gaokun3/linux` `dev@fc0dc32e1`). Keep 16 KiB CPU / 4 KiB GPU pages and Turnip/AdrenoMetal.
+- **Rollback** D37 #5331 via `make restore-d37`. D36.3 via `make restore-d363`.
+- **Latest recorded boots (D39 `cf1fe684`)** `#7923` (2292b887 OSK verified), `#8091` (stats), `#8228` (preflight PASS), `#8436` (cache=1 PASS, 58.02% potential), `#8522` (fence=1 PASS), `#8748` (W1 PASS, WCN6855 `0x110317CB`), `#8850` (SE6 RO `end=clocks halt=5`), `#8941` (SPI probed `83121a`, first frame `rc=-1`, I2C fallback `rc=-8`). Zero panics across all 7 runs.
 
 ## 2. Subsystem Status Matrix
 | Subsystem | State | Evidence / Notes |
 | --- | --- | --- |
-| SMP (7 cores) + PSCI | HW-verified | Six APs and restart notification sequence at #4804. |
-| NVMe + Verified Root + p9 Data | ✅ HW-verified | Stable since D31.1 |
-| A690 Desktop | #7713 verified | 1938 user submits, zero errors. 1231 copies, no sampled SMMU fault. Last complete counters 1812/1811. |
-| Display / Scanout | #7713 slow | 12.36 copies/s during touch intervals. Fence 53.86 ms, flush + rotate 13.80 ms per copy. No blank calls or format rejections. |
-| Touch (HX83121A) | #7713 I²C | 493 HID reports, 35/35 down/up, no errors. Peak one contact. Earlier #5331 two contacts. |
-| Login keyboard | #7713 failed | File rc=0 changed=3. One exec and exit in available console. Missing LC_UUID stopped the agent before it could display. |
-| Keyboard Cover | #7713 passive only | Host off. C0 was idle, not proof of DMA capability. No active command or cover HID. |
-| Backlight / EC Battery / Buttons | #7713 EC + buttons | 17 EC reads, 0 errors and 7 button events. BL not enabled. |
-| Wi-Fi (`QCNFA765` / `ath11k`) | 📋 Planned (Stage 2) | Combine `UniXNU/Ath12kWifi` + `GaokunAth11k.c` + `UniXNU-sheng/WifiNet.cpp` |
+| SMP (7 cores) + PSCI | ✅ HW-verified | Six APs and restart notification sequence at #4804–#8850. |
+| NVMe + Verified Root + p9 Data | ✅ HW-verified | Stable since D31.1; W1 `#8748` confirmed `nvme_inventory.consistent=true`. |
+| A690 Desktop | ✅ HW-verified | `#8091`–`#8941` 0 GPU errors, `fault_ms=[]`, clean desktop + restart. |
+| A1 GPU telemetry | ⚠️ Partial HW (`#8091`) | 67/67 `rc=0`, `270 MHz`, `busy=16.02%` (touch); **blocked**: `A1.mask=240` (TSENS2 `gpuss-0..3` read 0; TSENS3 valid 25.5–32.9°C). |
+| A1 GMU DCVS | Blocked on TSENS2 | `gaokun-gpu-dcvs=1` requires `mask=255`; do not enable until TSENS2 `mask=240` root cause is fixed. |
+| Display / Scanout | Active ~6.5–8.1 cps | `#8522` (fence=1) 8.06 cps, fence 15.55 ms/copy, lock-busy 23.64/copy. |
+| A2a fence | ✅ HW-verified (`#8522`) | `A2.hit=18/wait=633/reject=0/first=820/poll=7469`; lower lock-busy (23.64 vs 25.81/34.37) & fence wait (15.55 vs 18.45/19.36 ms). |
+| A2b cache | ✅ Mode 1 HW (`#8436`) | `wire=530 ok=510 empty=20 bad=0`, `active_publish_potential_pct=58.02%`. Ready for `gaokun-gpu-cache=2` trial. |
+| A1.1 preflight | ✅ HW-verified (`#8228`) | `complete=true`, `take=adopted=144`, `miss=0`, `balance=0`, 569 MiB cleared off-lock in 19.92 ms. |
+| A1.2 pins / A1.3 ACD | Unlinked | Host ASan/UBSan PASS (64 slots, 8-OPP/ACD/BW). No live ACD or IOSurface change. |
+| Touch (HX83121A) | I²C ✅, SPI partial (`#8941`) | `#8850` SE6 RO `end=clocks halt=5`; `#8941` GPIO SPI probed `chip=83121a` (`stage=init-ready`), rejected first frame `rc=-1`, I2C fallback `rc=-8`. |
+| Login keyboard | ✅ HW-verified (`#7923`) | Confirmed working on lock screen + desktop (`1158/1158` GPU, `33/33` touch, 0 panic). |
+| USB MP / magnetic keyboard and trackpad | **Parked / Deferred** | Shared CB6 / active CB126 stage 2. Preserve evidence only. No further MP probes, host or SMMU changes. |
+| Backlight / EC Battery / Buttons | ✅ HW-verified | EC + buttons stable across `#8091`–`#8941`. BL not enabled. |
+| Wi-Fi QCNFA765 | ✅ W1 HW (`#8748`) | WCN6855 `0x110317CB` Gen2 x1 (`link=0x3012`), BAR0 `0x31C00000`, `ep=0` (`end=decode`), NVMe `consistent=true`. W2/W3a/W3b host-only. |
 | Audio / BT / USB-C / Iris | 📋 Planned (Stage 3–4) | `GaokunAdsp/Audio` + `NativeIOA2Audio`; `GaokunBluetooth` + `QcaBluetooth`; `QcomDwc3`; `QcomIris` |
 
 ## 3. Verified Dead-Ends & Key Findings (Do Not Re-Test)
@@ -64,8 +70,17 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 - **USB references checked**: PureDarwin X13s reports three USB streams on CB6 but S2 bypass, unlike #7607. Do not copy the physical-address assumption. Local Linux uses high-first only for ERSTBA initialization. See board/gaokun3/STAGE1.md.
 
 - **#7713**: Codesign success did not catch a missing LC_UUID. dyld_info reproduced the failure. Do not reuse the old executable or rely on 2-second samples to exclude short-lived processes. The exact signed file hash and original plist must match before an upgrade.
+- **#7829**: OSK preference, helper presence and panel visibility are distinct. Repeating SetEnabled with unchanged state skips the settings notification. A desktop helper PID change is not proof of lock-screen input. No lock timestamp in this sample.
+- **GPU**: 270 MHz is the initial request. No measured GX clock in #7829. MEM.MiB=723186 counts repeated maintenance (~706.24 GiB). IB handles omit indirect surfaces. Keep their cache maintenance. Extended ABI needs a complete list and isolated mappings. No seed or coherent shortcut.
+- **A1 validity**: CP cycles over the sampling period include idle and clock gating. Never infer the instantaneous OPP from this average, or use TSENS0 CPU temperatures as GPUSS. Omit invalid or absent samples.
+- **DCVS**: Do not replay cold OOB or reinitialize HFI. HLOS MX/CX and MC0/SH0 are already high initial requests. A matched ACK indicates a vote only. Require retire=2 ack=1 err=0 for normal shutdown floor confirmation. Never retry a poisoned queue.
+- **Wi-Fi**: dma-coherent does not establish bypass. R35 sets MEM + Bus Master on RC and endpoint during probe. W1 must keep BME off. Never restart the live NVMe SMMU for W2.
+- **W1/W2** Mode 2 in the draft programmed a temporary iATU window. Production accepts only 0/1. NVMe start replaces r.dma with IOVAs. Check the original PA inventory against L3. Require an exclusive CMDQ, pinned memory and a stopped endpoint. Quarantine uncertain syncs, including detach.
+- **W3a** ath11k board-2 TLVs start at byte offset 20. Chip-id 2 is diagnostic only. Reject images starting at or above the IOVA limit before subtraction.
+- **A1.3** 0x03d99004 is outside recorded GPUCC [0x03d90000,0x03d99000). No ACD register read or HFI feature activation without independent mapping and AOSS review.
+- **Waits and SPI** D39 already sleeps outside g.lock. A free-list access requires serialization. Linux force-gsi-mode cannot establish SE6 FIFO usability. Keep the SE6 survey separate from GPIO input.
 
-## 3b. External USB/xHCI References (online leads, not verified on this board)
+## 3b. Archived USB/xHCI references (Parked, no active tests)
 - **Same OS (`26C5035r`) non-coherent DWC3 + `AppleUSBXHCI` + HID**: [DevEslam1/UniXNU-pipa-macos27](https://github.com/DevEslam1/UniXNU-pipa-macos27) (`package/PipaUsbHost.cpp`, `scripts/patch-xhci-single-ir.py`, 2026-12-16; host/build-verified only, not HW-proven on macOS 27). macOS 27.3 comparison against our `GaokunCover`:
   1. fe3821a1 checks slot 336 and configures kNonCoherent for fresh unbound DMA commands only. Caller-buffer policy is independent of ring allocation and address ownership. Host-verified only.
   2. fe3821a1 sets both USB LPM policy properties to false on the MP host. Effect untested.
@@ -82,20 +97,21 @@ Keep this file **short (<150 lines), factual, and current**. Never write passwor
 
 ## 4. Active Work & Locks
 *(Claim a task + file scope before editing; clear it when done.)*
+- Gemini (sole owner): Committing D39 `cf1fe684` + 7-step HW qualification (`#8091`–`#8941`), then fixing TSENS2 `mask=240` (unblock DCVS), SPI touch first-frame/I2C fallback, and Wi-Fi W2 EP decode.
 
 ## 5. Next Priority Queue
-1. **Stage 1B**: Read the authorized OSK trial via GK3_SSH_IFACE=en0 make logs HOST=192.168.6.188. No new device writes without approval. #5331 restores boot files only.
-2. **Stage 1B**: Separate single-page MP proof on request. No unapproved changes to SMMU, no other mappings or Apple host. After polling works, isolate IRQ delivery per PureDarwin and proceed to port 3. Backlight after input passes.
-3. **Stage 2**: Port QCNFA765 Wi-Fi (`ath11k` + `UniXNU/Ath12kWifi` + `WifiNet`).
-4. **Stage 3**: Measure GX, implement DCVS/thermal retire, address lock contention and imported BO maintenance with surface ownership and multi-client isolation. Then GaokunRotate / DPU 8.0 VBlank flips.
-5. **Stage 4**: Audio (`NativeIOA2Audio`), Bluetooth (`QcaBluetooth`), USB-C (`c0`/`c1`), sleep/lid, `QcomIris`.
+1. **GPU A1–A2 (≥30 cps)**: Trial `gaokun-gpu-cache=2` (qualified by `#8436`), root-cause TSENS2 `mask=240` (`#8091`) to unlock `gaokun-gpu-dcvs=1` (270→690 MHz), then test combined `cache=2 + preflight=1 + fence=1 + dcvs=1`.
+2. **Wi-Fi W2**: Enable WCN6855 EP MSE (`ep=0 -> MSE`) + BAR0 MHI/BHI read probe (building on `#8748` W1 `0x110317CB` / `consistent=true`).
+3. **SPI Touch C1**: Fix `rejected SPI first frame rc=-1` and restore I²C mode on fallback (`#8941`); later ungate SE6 GCC clocks (`halt=5` at `#8850`) for hardware FIFO.
+4. **A3 gate**: Only after stable 30+ full-resolution active copies/s.
+5. **Deferred**: USB MP, cover and trackpad frozen. `#5331` remains the rollback.
 
 ## 6. Recent Handoff Log (Keep Last 8 Entries)
-- **2026-12-19 (Codex)**: b8eaff1 archived #7713. f018575a deployed for the approved UUID repair after 16 replays and all gates. Independent p5 9/9, #5331 retained, no reboot.
-- **2026-12-19 (Codex)**: 81a2b17 deployed OSK-only a7a3a1ac using per-connection en0. Independent 9/9 readback, both #5331 slots checked. Awaiting manual trial.
-- **2026-12-19 (Codex)**: 496850c local a7a3a1ac. Validated five menus, dedicated OSK trust, all gates, 15 boot replays and both #5331 slots. Pending deployment approval.
-- **2026-12-19 (Codex)**: cad154d local 00cb3a4e. Four gates, 15 journal replays, 452 prefixes, old-image rejection and #5331 checks. No device action.
-- **2026-12-19 (Codex)**: bb4de0f, local 2b329b43. Checked address separation, retirement, 15 real replays, 452 USB prefixes, four gates and both #5331 slots. No p5 action.
-- **2026-12-19 (Codex)**: dc4c6f0 recorded #7607, p5 read-only 9/9. Local fe3821a1 slot 336 and host guards passed four gates, 15 journal replays and both #5331 slots. No reboot.
-- **2026-12-19 (Codex)**: 3721e54 archived #7499. Deployed authorized 6bf34178 pool inspection after four gates, 10 replays and #5331 checks. Independent readback 9/9. No reboot.
-- **2026-12-18 (Codex)**: Archived #7393 and deployed approved 119d0d2f isolation check. Four gates, 9 replays, p5 9/9 and #5331 recovery verified. Driver snapshot 39ecb5f on dev. No reboot.
+- **2026-12-19 (Gemini)**: Completed 7-step D39 `cf1fe684` HW qualification (`#8091` stats/TSENS2 `mask=240`, `#8228` preflight PASS, `#8436` cache=1 PASS 58.02%, `#8522` fence PASS, `#8748` W1 PASS `0x110317CB`, `#8850` SE6 `halt=5`, `#8941` SPI `83121a` first-frame `rc=-1`). Synced `AGENT_BOARD.md` and pushed `dev`.
+- **2026-12-19 (Gemini)**: Took over from Codex; shallow-cloned `gaokun3/linux` (`dev@fc0dc32e1`) to `.local/refs/gaokun3-linux`, added Wi-Fi W3b (`GaokunWifiMhiRings.h` + `tests/wifi_w3_rings_host.cpp`) to `check_candidates.py` (9/9 sanitizer suites + D39 `cf1fe684` gates PASS).
+- **2026-12-19 (Codex)** D39 cf1fe684 GPU preflight, W1 RAM checks, GPIO SPI and SE6 survey passed local gates. A1.2/A1.3/C2/W3a contracted only. Locks cleared for Gemini.
+- **2026-12-19 (Codex)** D39 1b13bf2f integrated W1 and the unlinked W2 kernel contract. All local gates, sanitizer tests and #5331 passed.
+- **2026-12-19 (Gemini)**: Implemented standalone Track A1.1 GPU off-lock preflight (`gpu/native/GaokunPreflight.h` + `tests/gpu_preflight.cpp`, ASan/UBSan PASS).
+- **2026-12-19 (Gemini)**: Implemented standalone Track C QUP0 SE6 GENI SPI FIFO/PIO (`GaokunGeniSpi.h` + `tests/geni_spi_host.cpp`, ASan/UBSan PASS).
+- **2026-12-19 (Codex)**: A2b f40d93ab passed all gates and 17 archived replays.
+- **2026-12-19 (Gemini)**: Implemented standalone Wi-Fi W2 SMMUv3 (`GaokunWifiSmmu.h`) and W1 probe (`GaokunWifiProbe.{h,cpp}`) with host ASan/UBSan PASS.

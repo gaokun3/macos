@@ -1,0 +1,420 @@
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -145,6 +145,14 @@
+     uint32_t input_bits=0,output_bits=0;
+     uint32_t opened=0,closed=0;
+ } g;
++}
++
++// The physical A690 has a single address space. No narrowing when a
++// second connection can own mappings in this VM. Called under g.lock.
++bool gkcache::singleClient() {
++    unsigned clients=0;
++    for(bool active:g.slots)clients+=active;
++    return !g.kernel_client && clients==1;
+ }
+ 
+ class NativeAdrenoGpuPublished : public IOService {
+@@ -534,6 +542,13 @@
+     native_adreno_metal_diag.ext_selector=selector;
+     native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;
+     native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;
++    if(selector==gkcache::method && gkcache::stats.enabled()) {
++        static const IOExternalMethodDispatch manifest={
++            &action,0,sizeof(NativeAdrenoAbiSubmit)+sizeof(gkcache::Tail),
++            0,sizeof(NativeAdrenoAbiSubmitReply)};
++        return IOUserClient::externalMethod(selector,arguments,const_cast<IOExternalMethodDispatch *>(&manifest),
++            target?target:this,reference);
++    }
+     if(selector<1 || selector>sizeof(table)/sizeof(table[0])) {
+         native_adreno_metal_diag.ext_status=uint32_t(kIOReturnUnsupported);
+         return kIOReturnUnsupported;
+--- a/NativeAdrenoUserClient.h
++++ b/NativeAdrenoUserClient.h
+@@ -54,6 +54,9 @@
+      * test someone else's jobs. */
+     bool scoped_=false,used_=false;
+     NativeAdrenoSubmitBuffer submit_buffers_[NativeAdrenoAbiMaxBuffers]{};   /* submit()'s list: too large for the kernel stack */
++    gkcache::Tail access_request_{};
++    gkcache::Plan resolved_{};
++    uint64_t lastManifestSequence_=0;
+     NativeAdrenoAbiSubmit submit_request_{};   /* the submit request as copied in, for the same reason */
+     uint64_t window_start_=0,window_bytes_=0,window_peak_=0;
+     uint64_t next_handle_=1;
+@@ -98,7 +101,7 @@
+      * either step keeps the entry live and unmapped where possible. */
+     IOReturn freeBo(const NativeAdrenoAbiBoFree *);
+     IOReturn submit(const NativeAdrenoAbiSubmit *,NativeAdrenoAbiSubmitReply *,
+-        const NativeAdrenoRingClock *);
++        const NativeAdrenoRingClock *,const gkcache::Tail *access=nullptr);
+     IOReturn cpuMap(const NativeAdrenoAbiBoCpuMap *,NativeAdrenoAbiBoCpuMapReply *);
+     IOReturn cpuUnmap(const NativeAdrenoAbiBoCpuUnmap *);
+     IOReturn createQueue(NativeAdrenoAbiQueueReply *);
+--- a/NativeAdrenoUserClient.cpp
++++ b/NativeAdrenoUserClient.cpp
+@@ -154,7 +154,9 @@
+     if(!open_)return kIOReturnNotReady;
+     params->abi_version=NativeAdrenoAbiVersion;
+     params->input_bits=input_bits_;params->output_bits=output_bits_;
+-    params->flags=NativeAdrenoParamsHostImport;params->max_bo_bytes=UINT64_C(1)<<NativeAdrenoAbiMaxBoBytesShift;
++    params->flags=NativeAdrenoParamsHostImport;
++    if(gkcache::stats.enabled())params->flags|=gkcache::capability;
++    params->max_bo_bytes=UINT64_C(1)<<NativeAdrenoAbiMaxBoBytesShift;
+     return kIOReturnSuccess;
+ }
+ /* Per client slot (4, the kernel's own client last): [0] live objects now, [1] their peak, [2] refused BoAllocs, [3] last refusal status,
+@@ -323,7 +325,7 @@
+     return kIOReturnSuccess;
+ }
+ IOReturn NativeAdrenoUserClient::submit(const NativeAdrenoAbiSubmit *request,
+-    NativeAdrenoAbiSubmitReply *reply,const NativeAdrenoRingClock *clock)
++    NativeAdrenoAbiSubmitReply *reply,const NativeAdrenoRingClock *clock,const gkcache::Tail *access)
+ {
+     if(!request || !reply)return kIOReturnBadArgument;reply->fence=0;
+     if(!open_)return kIOReturnNotReady;
+@@ -339,20 +341,45 @@
+         const IOReturn waited=submit_->observeFence((uint32_t)request->wait_fence,clock,wait_us);
+         if(waited)return waited;
+     }
++    bool importedIb=false;
+     NativeAdrenoSubmitBuffer *buffers=submit_buffers_;
+     for(uint32_t i=0;i<request->buffer_count;++i) {
+         const NativeAdrenoAbiSubmitBuffer &wire=request->buffers[i];
+         if(!wire.bytes || (wire.bytes&3))return kIOReturnBadArgument;
+         Entry *entry=find(wire.handle);
+         if(!entry || !entry->mapped_state)return kIOReturnBadArgument;
++        importedIb|=entry->imported;
+         buffers[i]={entry->mapped,wire.iova,(size_t)wire.bytes};
+     }
+     uint32_t fence=0;
+     used_=true;
++    const gkcache::Plan *plan=nullptr;
++    if(access) {
++        gkcache::stats.add(gkcache::Wire);
++        // Resolve only this connection's imported handles. Invalid hints
++        // never authorize a smaller maintenance set or affect IB validation.
++        auto resolve=[&](uint64_t handle,uint64_t &mapping,uint64_t &extent,unsigned &allowed) {
++            Entry *e=find(handle);
++            if(!e || !e->imported || e->unreleasable || !e->mapped_state ||
++               !e->memory.imported() || e->memory.quarantined())return false;
++            uint64_t va=0;size_t bytes=0;
++            if(vm_->describe(e->mapped,&va,&bytes,&allowed) || va!=e->iova ||
++               bytes!=e->memory.bytes())return false;
++            mapping=e->mapped;
++            extent=bytes;
++            return true;
++        };
++        auto cause=(importedIb || access->sequence<=lastManifestSequence_)?gkcache::Invalid:
++            !gkcache::singleClient()?gkcache::Shared:
++            !vm_->cacheIsolated()?gkcache::Alias:resolved_.resolve(*access,resolve);
++        if(cause==gkcache::Complete)plan=&resolved_;
++        else gkcache::stats.reject(cause);
++    }
+     ring_->useContext(context_);
+     const IOReturn status=submit_->submit(buffers,request->buffer_count,
+-        queue_base_+static_cast<uint32_t>(request->queue),&fence);
++        queue_base_+static_cast<uint32_t>(request->queue),&fence,plan);
+     if(status)return status;
++    if(plan)lastManifestSequence_=access->sequence;
+     reply->fence=fence;
+     return kIOReturnSuccess;
+ }
+@@ -413,6 +440,9 @@
+     case NativeAdrenoMethodBoMap:return sizeof(NativeAdrenoAbiBoMap);
+     case NativeAdrenoMethodBoImport:return sizeof(NativeAdrenoAbiBoImport);
+     case NativeAdrenoMethodBoFree:return sizeof(NativeAdrenoAbiBoFree);
++    case gkcache::method:
++        static_assert(sizeof(NativeAdrenoAbiSubmit)+sizeof(gkcache::Tail)==4080);
++        return gkcache::stats.enabled()?sizeof(NativeAdrenoAbiSubmit)+sizeof(gkcache::Tail):SIZE_MAX;
+     case NativeAdrenoMethodSubmit:return sizeof(NativeAdrenoAbiSubmit);
+     case NativeAdrenoMethodSetMetadata:
+     case NativeAdrenoMethodGetMetadata:return sizeof(NativeAdrenoAbiMetadata);
+@@ -431,6 +461,7 @@
+     case NativeAdrenoMethodBoAlloc:return sizeof(NativeAdrenoAbiBoAllocReply);
+     case NativeAdrenoMethodBoMap:return sizeof(NativeAdrenoAbiBoMapReply);
+     case NativeAdrenoMethodBoFree:return 0;
++    case gkcache::method:
+     case NativeAdrenoMethodSubmit:return sizeof(NativeAdrenoAbiSubmitReply);
+     case NativeAdrenoMethodWaitFence:return 0;
+     case NativeAdrenoMethodGetTimestamp:return sizeof(NativeAdrenoAbiTimestamp);
+@@ -512,11 +543,14 @@
+         status=freeBo(&request);
+         break;
+     }
++    case gkcache::method:
+     case NativeAdrenoMethodSubmit: {
+         NativeAdrenoAbiSubmit &request=submit_request_;
+         memcpy(&request,input,sizeof(request));
+         NativeAdrenoAbiSubmitReply reply{};
+-        status=submit(&request,&reply,clock);
++        const bool withList=method==gkcache::method;
++        if(withList)memcpy(&access_request_,static_cast<const uint8_t *>(input)+sizeof(request),sizeof(access_request_));
++        status=submit(&request,&reply,clock,withList?&access_request_:nullptr);
+         if(!status)memcpy(output,&reply,sizeof(reply));
+         break;
+     }
+--- a/NativeAdrenoSubmit.h
++++ b/NativeAdrenoSubmit.h
+@@ -38,6 +38,7 @@
+         uint64_t handles[NativeAdrenoSubmitMaxBuffers]{};
+         uint32_t queue=0;
+         bool active=false;
++        bool scoped=false;
+         uint64_t vm_next=0;   /* NativeAdrenoVm::nextHandle() at submission: a mapping with a handle from it on came later */
+     } jobs_[8];
+     NativeAdrenoVm *vm_=nullptr;
+@@ -65,7 +66,7 @@
+     /* queue is bookkeeping for one shared ring; it never reorders or isolates
+      * submissions and is validated by the caller's open queue set. */
+     IOReturn submit(const NativeAdrenoSubmitBuffer *,size_t,uint32_t queue,
+-        uint32_t *fence);
++        uint32_t *fence,const gkcache::Plan *plan=nullptr);
+     bool queueOutstanding(uint32_t queue) const;
+     /* Queues [first, first+count): whether any of their jobs is outstanding, and a wait for every one of them (oldest first) that
+      * leaves other queues' jobs alone. Each client of the shared ring owns one such range. */
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -69,7 +69,10 @@
+         if(retired)status=retired;else ++stats_.references_retired;
+     }
+     if(status)return poison();
+-    if(vm_->acquireImported())return poison();
++    // g.lock keeps mappings live until this returns. A new alias or client
++    // since submission invalidates the optimization, never the full pass.
++    const bool scoped=job.scoped && vm_->cacheIsolated() && gkcache::singleClient();
++    if(vm_->acquireImported(scoped?job.handles:nullptr,job.count))return poison();
+     job={};return kIOReturnSuccess;
+ }
+ IOReturn NativeAdrenoSubmit::detach()
+@@ -92,7 +95,7 @@
+     size_t count=0;for(const auto &job:jobs_)if(job.active)++count;return count;
+ }
+ IOReturn NativeAdrenoSubmit::submit(const NativeAdrenoSubmitBuffer *buffers,size_t count,
+-    uint32_t queue,uint32_t *fence)
++    uint32_t queue,uint32_t *fence,const gkcache::Plan *plan)
+ {
+     if(!fence)return kIOReturnBadArgument;*fence=0;
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+@@ -130,6 +133,14 @@
+     if(swept)return swept;
+     Job *job=free();
+     if(!job)return kIOReturnBusy;
++    if(plan && plan->count>SubmitMaxBuffers-handle_count) {
++        gkcache::stats.reject(gkcache::Capacity);
++        plan=nullptr;
++    }
++    const bool scoped=plan && gkcache::stats.enabled()==gkcache::scoped;
++    // Access handles are unique imports, IBs are non-imports. Store only
++    // kernel VM handles in the job. Failure unwind uses the same hold list.
++    if(scoped)for(unsigned i=0;i<plan->count;i++)handles[handle_count++]=plan->handles[i];
+     for(size_t i=0;i<handle_count;++i) {
+         IOReturn status=vm_->holdJob(handles[i]);
+         if(status) {
+@@ -185,7 +196,7 @@
+     const bool sample=!(coherence_turn++&63);
+     if(sample)(void)vm_->sampleWord(buffers[0].iova,&cached,&before);
+     gaokun_publish_window(true);
+-    IOReturn status=vm_->publishMapped();
++    IOReturn status=vm_->publishMapped(plan);
+     gaokun_publish_window(false);
+     phase[4]=mach_absolute_time();
+     if(!status && sample) {
+@@ -231,6 +242,9 @@
+     }
+     for(size_t i=0;i<handle_count;++i)job->handles[i]=handles[i];
+     job->count=handle_count;job->fence=value;job->queue=queue;job->active=true;job->vm_next=vm_->nextHandle();
++    job->scoped=scoped;
++    if(plan)gkcache::stats.add(gkcache::Eligible);
++    if(scoped)gkcache::stats.add(gkcache::Applied);
+     ++stats_.submissions;
+     phase[6]=mach_absolute_time();
+     for(unsigned i=0;i<6;++i)native_adreno_submit_phase[i]=native_adreno_submit_phase[i]+(phase[i+1]-phase[i]);
+--- a/NativeAdrenoVm.h
++++ b/NativeAdrenoVm.h
+@@ -4,6 +4,7 @@
+ #include "NativeAdrenoSmmuMemory.h"
+ #include "ArmSmmu4KStreams.h"
+ #include "NativeAdrenoHandleIndex.h"
++#include "GaokunCache.h"
+ struct NativeAdrenoVmRegion {
+     NativeAdrenoTablePages *tables;
+     ArmSmmu4KLiveArena *arena;
+@@ -47,6 +48,12 @@
+         unsigned permissions=0,writeback=0,shareability=0,jobs=0;
+     };
+     Mapping *mappings_=nullptr;
++    uint32_t *cacheOrder_=nullptr;
++    unsigned cacheAliases_=0;
++    static constexpr unsigned cacheOrderCount=65536;
++    // One scratch allocation, with a blocker per VM slot after the order array.
++    static constexpr unsigned cacheWords=cacheOrderCount+NativeAdrenoVmMaxObjects;
++    bool cacheAlias(const NativeAdrenoMemory *) const;
+     NativeAdrenoHandleIndex<NativeAdrenoVmMaxObjects> index_;   /* live handle -> its mappings_ slot */
+     size_t free_hint_=0;   /* no free mappings_ slot below it */
+     size_t high_=0;   /* no live mappings_ slot at or above it: the walks over every mapping stop there */
+@@ -105,7 +112,9 @@
+     /* Cleans and invalidates the CPU caches over every mapped BO (whole objects; imported ones through their physical pages), so
+      * no CPU cache line can hold data the GPU should see or hide what it wrote. Lines are physically tagged, so this also reaches
+      * lines a user mapping of the same pages left behind. int-070 runs it before every submission. */
+-    IOReturn publishMapped();
++    bool prepareCacheIndex();
++    bool cacheIsolated() const;
++    IOReturn publishMapped(const gkcache::Plan *plan=nullptr);
+     /* The submit path saw a CPU-cached word that DRAM did not hold yet in a client's BO: from now on write-combined BOs are maintained
+      * like any other (sticky; the safe behaviour of int-070..097). */
+     void distrustWriteCombined() {distrust_write_combined_=true;}
+@@ -113,7 +122,7 @@
+     /* After a submission completed: cleans and invalidates the CPU caches over every GPU-writable imported BO, so the owner's mapping
+      * (an IOSurface) reads what the GPU wrote, not a line prefetched while the GPU ran. Jobs name only their IBs, so every such BO
+      * is covered. int-071: an imported render target read back 672 of 4096 texels stale. */
+-    IOReturn acquireImported();
++    IOReturn acquireImported(const uint64_t *references=nullptr,size_t count=0);
+     /* Diagnostic, never a proof of coherence: the 32-bit word at a mapped GPU address as the kernel's cacheable alias reads it
+      * and, when the board installed native_adreno_dram_read32, as DRAM reads it through an uncached mapping (else ~0). */
+     IOReturn sampleWord(uint64_t iova,uint32_t *cached,uint32_t *dram) const;
+--- a/NativeAdrenoVm.cpp
++++ b/NativeAdrenoVm.cpp
+@@ -144,6 +144,7 @@
+     if(poisoned_ || objects_ || spanCount())return kIOReturnBusy;
+     if(!attached_)return kIOReturnNotReady;
+     IODeleteData(ranges_,ArmSmmu4KRange,capacity_);IODeleteData(mappings_,Mapping,NativeAdrenoVmMaxObjects);index_.release();
++    if(cacheOrder_){IODeleteData(cacheOrder_,uint32_t,cacheWords);cacheOrder_=nullptr;}
+     attached_=false;regions_[0]={};regions_[1]={};context_=nullptr;streams_=nullptr;capacity_=0;
+     return kIOReturnSuccess;
+ }
+@@ -299,6 +300,44 @@
+     memmove(ranges_+at,ranges_+at+n,(count-at-n)*sizeof(*ranges_));
+     if(upper)upper_count_-=n;else lower_count_-=n;
+ }
++// One pinned index buffer allocated before publishing the service. Never
++// borrow the live translation tables or allocate in submit/retire.
++bool NativeAdrenoVm::prepareCacheIndex() {
++    if(!attached_ || poisoned_ || objects_ || cacheOrder_)return false;
++    cacheOrder_=IONewData(uint32_t,cacheWords);
++    return cacheOrder_!=nullptr;
++}
++bool NativeAdrenoVm::cacheIsolated() const {
++    return cacheOrder_ && !cacheAliases_ && !native_adreno_io_coherent &&
++        !native_adreno_written_imports_owned && !native_adreno_readonly_imports_owned;
++}
++bool NativeAdrenoVm::cacheAlias(const NativeAdrenoMemory *memory) const {
++    if(!cacheOrder_ || !memory->spanCount() || memory->spanCount()>cacheOrderCount)return true;
++    if(!memory->imported()) {
++        size_t imports=0;
++        for(auto n:import_spans_)imports+=n;
++        if(!imports)return false;
++    }
++    const auto *spans=memory->spans();
++    const size_t n=memory->spanCount();
++    // For each possible pair, the later mapping carries a blocker until
++    // unmap. Same-class aliases matter too. Self aliases are covered by
++    // whole-BO maintenance. Owned-to-owned pairs are never narrowed.
++    for(size_t j=0;j<n;j++)cacheOrder_[j]=(uint32_t)j;
++    NativeAdrenoPhysicalIndex index(spans,cacheOrder_,n);
++    if(memory->imported()) {
++        for(size_t i=0;i<spanCount();i++)
++            if(index.overlaps(ranges_[i].physical,ranges_[i].bytes))return true;
++    } else {
++        for(size_t i=0;i<high_;i++) {
++            auto *peer=mappings_[i].memory;
++            if(!peer || !peer->imported())continue;
++            for(size_t j=0;j<peer->spanCount();j++)
++                if(index.overlaps(peer->spans()[j].physical,peer->spans()[j].bytes))return true;
++        }
++    }
++    return false;
++}
+ IOReturn NativeAdrenoVm::map(NativeAdrenoMemory *memory,unsigned upper,uint64_t iova,
+     unsigned permissions,unsigned writeback,unsigned shareability,uint64_t *handle)
+ {
+@@ -309,6 +348,7 @@
+     const bool exclusive=exclusivePages(memory,cls);
+     IOReturn checked=preflight(memory,upper,iova,permissions,writeback,shareability,exclusive);if(checked)return checked;
+     if(next_handle_==UINT64_MAX)return kIOReturnNoResources;
++    const bool blocked=cacheOrder_ && cacheAlias(memory);
+     clock.lap(0,5); /* Previously omitted preflight; map slot 5 was unused. */
+     ArmSmmu4KStatus status=observeCheap();if(status)return fail(status);
+     clock.lap(0,1);
+@@ -348,6 +388,10 @@
+         native_adreno_vm_kind_us[kind][0]=native_adreno_vm_kind_us[kind][0]+1;
+         native_adreno_vm_kind_us[kind][1]=native_adreno_vm_kind_us[kind][1]+clock.elapsed();
+         native_adreno_vm_kind_us[kind][2]=native_adreno_vm_kind_us[kind][2]+spans;
++    }
++    if(cacheOrder_) {
++        cacheOrder_[cacheOrderCount+(record-mappings_)]=blocked;
++        if(blocked)++cacheAliases_;
+     }
+     record->handle=next_handle_++;*handle=record->handle;index_.insert(record->handle,(uint32_t)(record-mappings_));
+     result_.complete=true;return kIOReturnSuccess;
+@@ -400,6 +444,7 @@
+         native_adreno_vm_kind_us[kind][1]=native_adreno_vm_kind_us[kind][1]+clock.elapsed();
+         native_adreno_vm_kind_us[kind][2]=native_adreno_vm_kind_us[kind][2]+spans;
+     }
++    if(cacheOrder_ && cacheOrder_[cacheOrderCount+(record-mappings_)])--cacheAliases_;
+     index_.erase(record->handle);
+     const size_t slot=(size_t)(record-mappings_);if(slot<free_hint_)free_hint_=slot;
+     *record={};--objects_;
+@@ -428,13 +473,15 @@
+         ArmSmmu4KInvalidateAllOwnedContext(&io_,streams_->bank,context_,budget_,&r);
+     return status?fail(status):kIOReturnSuccess;
+ }
+-IOReturn NativeAdrenoVm::publishMapped()
++IOReturn NativeAdrenoVm::publishMapped(const gkcache::Plan *plan)
+ {
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+     /* The read-only imports (the apps' CPU-drawn content, mostly CA's shared memory as no-copy buffers) while their clients own them:
+      * the frontend cleans the IOSurfaces whose seed changed, and the rest are cleaned here at most every 50 ms instead of at every
+      * submission (2026-10-25: about 7 MB and 1.2 ms a submission). Content an owner rewrites in place without a new import then reaches
+      * the GPU within about 50 ms; new content is cleaned when it is mapped. */
++    const unsigned mode=gkcache::stats.enabled();
++    uint64_t total=0,skip=0;
+     bool readonlyDue=false;
+     if(native_adreno_readonly_imports_owned) {
+ #ifdef KERNEL
+@@ -452,18 +499,43 @@
+             const bool readonlyImport=m.memory->imported() && !(m.permissions&ArmSmmu4KWrite) && !native_adreno_io_coherent;
+             if(!(readonlyDue && readonlyImport)) {native_adreno_coherent_skips[2]=native_adreno_coherent_skips[2]+1;continue;}
+         }
++        if(mode && m.memory->imported()) {
++            total+=m.memory->bytes();
++            if(plan && gkcache::absent(plan->handles,plan->count,m.handle)) {
++                skip+=m.memory->bytes();
++                if(mode==gkcache::scoped)continue;
++            }
++        }
+         if(m.memory->publishForDevice(0,m.memory->bytes(),true,distrust_write_combined_))return fail(ArmSmmu4KIoError);
+     }
++    if(mode) {
++        gkcache::stats.add(gkcache::PublishBytes,total);
++        gkcache::stats.add(gkcache::PotentialBytes,skip);
++        if(mode==gkcache::scoped)gkcache::stats.add(gkcache::OmittedBytes,skip);
++    }
+     return kIOReturnSuccess;
+ }
+-IOReturn NativeAdrenoVm::acquireImported()
+-{
+-    if(!attached_ || poisoned_)return kIOReturnNotReady;
++IOReturn NativeAdrenoVm::acquireImported(const uint64_t *references,size_t count)
++{
++    if(!attached_ || poisoned_)return kIOReturnNotReady;
++    uint64_t total=0,skip=0;
++    const unsigned mode=gkcache::stats.enabled();
+     for(size_t i=0;i<high_;++i) {
+         const Mapping &m=mappings_[i];
+         if(!m.memory || !m.memory->imported() || !(m.permissions&ArmSmmu4KWrite))continue;
+         if(coherentMapping(m.writeback) || importedUntouched(m.memory,m.permissions)) {native_adreno_coherent_skips[3]=native_adreno_coherent_skips[3]+1;continue;}
++        if(mode) {
++            total+=m.memory->bytes();
++            if(mode==gkcache::scoped && gkcache::absent(references,count,m.handle)) {
++                skip+=m.memory->bytes();
++                continue;
++            }
++        }
+         if(m.memory->acquireDeviceWrites(0,m.memory->bytes()))return fail(ArmSmmu4KIoError);
++    }
++    if(mode) {
++        gkcache::stats.add(gkcache::AcquireBytes,total);
++        gkcache::stats.add(gkcache::RetireOmitted,skip);
+     }
+     return kIOReturnSuccess;
+ }

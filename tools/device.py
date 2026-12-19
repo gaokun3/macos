@@ -25,6 +25,45 @@ SOURCE = BOARD / "native"
 LLVM = Path("/opt/homebrew/opt/llvm/bin")
 
 
+def compile_readiness(tree, out, cc, includes):
+    """Type-check the independent candidates without adding them to the link."""
+    board = json.loads((R / "board/a690-live.json").read_text())
+    opps = board["soc@0/gpu@3d00000"]["opp"]
+    faults = board["soc@0/iommu@3da0000"]["interrupts"][7::3]
+    _, start, _, length = board["soc@0/clock-controller@3d90000"]["reg"]
+    checks = [
+        '#include "GaokunGmuAcd.h"',
+        '#include "GaokunPresentPin.h"',
+        '#include "Himax/GaokunHimaxFilter.h"',
+        '#include "GaokunWifiMhi.h"',
+        '#include "GaokunWifiSmmu.h"',
+        '#include "GaokunWifiProbe.h"',
+        'using namespace gaokun::acd;',
+        'namespace m = gaokun::wifi::mhi;',
+        'namespace w = GaokunWifi::Smmu;',
+        'static_assert(w::kWifiIova == m::kWifiIovaBase);',
+        'static_assert(w::kWifiIova + 4096ULL*w::kMaxBuffers == m::kWifiIovaLimit);',
+        'static_assert(GaokunWifi::kMhiBhiOff == m::kRegBhiOffset);',
+        'static_assert(GaokunWifi::kBhiStatus == m::kBhiStatus);',
+        'static_assert(gaokun::himax::kPanelSizeX == 2560 && gaokun::himax::kPanelSizeY == 1600);',
+        'static_assert(gaokun::pin::kMaxWriters == 8);',
+        f'static_assert(kSc8280xpOppCount == {len(opps)});',
+        f'static_assert(sizeof(kGpuSmmuContextFaultSpis)/sizeof(uint32_t) == {len(faults)});',
+    ]
+    for i, (hz, corner, peak, acd) in enumerate(opps):
+        entry = f'kSc8280xpOpps[{i}]'
+        checks.append(f'static_assert({entry}.level == {i+1} && {entry}.freqKHz*1000U == {hz}U'
+                      f' && {entry}.corner == {corner}U && {entry}.peakBwKBps == {peak}U'
+                      f' && {entry}.acdLevel == {acd}U);')
+    for i, irq in enumerate(faults):
+        checks.append(f'static_assert(kGpuSmmuContextFaultSpis[{i}] == {irq}U);')
+    # Never infer permission to read beyond the recorded GPUCC resource.
+    checks.append(f'static_assert(kGpuCcAcdRegPhys >= {start+length}ULL, "re-audit ACD resource");')
+    source = out / "GaokunReadiness.cpp"
+    source.write_text("\n".join(checks) + "\n")
+    cc(tree, source, out / "GaokunReadiness.o", [*includes, f"-I{R}/gpu/native"])
+
+
 def modules(tree, out, cc):
     """Build all physical components using the current XNU compilation database."""
     kind = os.environ.get("GK3_BUILD_KIND", "stable")
@@ -37,7 +76,7 @@ def modules(tree, out, cc):
         f"-DGK3_USB_HOST={int(kind == 'stable')}",
         f'-DGK3_RELEASE="{VARIANTS[kind]}"',
         f"-DGK3_NATIVE_TOUCH={int(digitizer)}",
-        f"-DGK3_SPI={int(kind == 'spi')}",
+        f"-DGK3_SPI={int(kind in ('spi','stable'))}",
         f"-DGK3_DISPLAY_IRQ={int(kind == 'display-irq')}",
         f"-I{SOURCE}/Himax",
         f"-I{SOURCE}",
@@ -81,6 +120,14 @@ def modules(tree, out, cc):
         import cover_abi
 
         board_drivers.prepare(out)
+        compile_readiness(tree, out, cc, includes)
+        # W2 must type-check against this kernel, without publishing a
+        # streaming DMA endpoint or supplying a second owner of the CMDQ.
+        cc(tree, R / "tests/wifi_w2_compile.cpp", out / "wifi_w2_compile.o", includes)
+        w2_symbols = read(LLVM / "llvm-nm", "-C", "--defined-only", out / "wifi_w2_compile.o")
+        for operation in ("attachWifi", "detachWifi"):
+            require("GaokunWifi::Smmu::" + operation + "<" in w2_symbols,
+                    "W2 kernel contract did not instantiate " + operation)
         spec = cover_abi.header(out)
         extra.extend(
             [
@@ -90,9 +137,13 @@ def modules(tree, out, cc):
                 compile_obj(SOURCE / "GaokunCoverPhy.cpp"),
                 compile_obj(SOURCE / "GaokunMpCheck.cpp"),
                 compile_obj(SOURCE / "GaokunParallel.cpp"),
+                compile_obj(SOURCE / "GaokunWifiProbe.cpp"),
             ]
         )
         board_hid = compile_obj(SOURCE / "GaokunBoardHid.cpp", True)
+        probe = (out / "GaokunWifiProbe.o").read_bytes()
+        require(b"atu-restore" not in probe and b"atu-verify" not in probe,
+                "W1 included host-only ATU programming")
         host = compile_obj(SOURCE / "GaokunCover.cpp", True)
         extra.extend([board_hid, host])
         cover_links = cover_abi.verify(spec, out / "GaokunCover.o")
@@ -102,12 +153,12 @@ def modules(tree, out, cc):
         import native_touch
 
         native_touch.digitizer(out)
-        if kind == "spi":
+        if kind in ("spi", "stable"):
             sources = native_touch.himax(out) + [
                 SOURCE / "Himax/HimaxFrame.c",
                 SOURCE / "Himax/GaokunSpi.cpp",
             ]
-            extra = [compile_obj(src) for src in sources]
+            extra.extend(compile_obj(src) for src in sources)
     driver = compile_obj(SOURCE / "GaokunNvme.cpp", True)
     metal = desktop_gpu.accelerator(tree)
     make_transport(out)
@@ -221,6 +272,10 @@ def build(kind="stable"):
         rebuild.kernel(prepared=True)
         report = rebuild.inspect_kernel()
         syms = read(LLVM / "llvm-nm", "-C", "--defined-only", rebuild.KERNEL)
+        for name in ("_gaokun_wifi_w1_probe", "_gaokun_wifi_w1_rows"):
+            require((name in syms) == (kind == "stable"), "unexpected W1 linkage " + name)
+        for op in ("attachWifi", "detachWifi", "invalidateWifiStream", "populateWifi"):
+            require("GaokunWifi::Smmu::" + op not in syms, "W2 must stay outside the live kernel")
         for name in (
             "gaokun_isa_emu_sleh",
             "gaokun_log_putc",

@@ -21,6 +21,7 @@ TRUST = "Keyboard.trustcache"
 MARKER = b"/System/Volumes/Data/Library/LaunchAgents/org.gaokun3.osk.plist\0"
 LEGACY_KERNEL = "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3"
 LEGACY_EXE = "72e79df36201c0181e118518642b9e4a82ad6fda486be2f9f7b62bbd81086292"
+UUID_EXE = "f1b724011b568adbbd7e6a0b7a7064c12a429791847e4463b335e8634e925d15"
 
 
 def image_uuid(code):
@@ -134,6 +135,10 @@ def stage(out):
                 "CoreFoundation",
                 "-framework",
                 "Foundation",
+                "-framework",
+                "AppKit",
+                "-framework",
+                "CoreGraphics",
                 "-framework",
                 "IOKit",
                 "-o",

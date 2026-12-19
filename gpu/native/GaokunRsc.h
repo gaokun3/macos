@@ -36,6 +36,7 @@ struct Rsc {
     int error;
 };
 #if GK3_MAIN
+bool dcvsBudget(const Rsc &, const Device &, unsigned);
 int voteCoverRails(const Rsc &,const Image &);
 #endif
 int voteRsc(Rsc &, Vote, const Power &, Grant &);

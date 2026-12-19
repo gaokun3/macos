@@ -21,6 +21,14 @@ from device import OUT
 from device_package import (
     BACKUP,
     D31,
+    GPU_FENCE,
+    GPU_STATS,
+    GPU_DCVS,
+    GPU_CACHE,
+    WIFI_PROBE,
+    GPU_PREFLIGHT,
+    TOUCH_SPI,
+    SE6_PROBE,
     MP_AUDIT,
     MP_CB,
     MP_CHECK,
@@ -30,6 +38,7 @@ from device_package import (
     MP_SWITCHES,
     OSK,
     OSK_FIX,
+    OSK_LOCK,
     PMAP_SLICE,
     menu,
     options,
@@ -175,6 +184,20 @@ print('p5 unmounted. No reboot.')
 """
 
 
+def sudo_password():
+    env_pw = os.environ.get("GK3_UBUNTU_PASS")
+    if env_pw:
+        return (env_pw.rstrip("\r\n") + "\n").encode()
+    pw_file = Path(os.environ.get("GK3_UBUNTU_PASS_FILE", str(R / ".local/ubuntu-sudo-pass")))
+    if pw_file.is_file():
+        st = pw_file.lstat()
+        require(not st.st_mode & 0o077, f"{pw_file} must be chmod 600")
+        val = pw_file.read_text().strip()
+        if val:
+            return (val + "\n").encode()
+    return (getpass.getpass("Ubuntu sudo: ") + "\n").encode()
+
+
 def privileged(ip, script, password, *args, output=None):
     cmd = GUARD + shlex.join(
         [
@@ -234,7 +257,53 @@ def deployment(slot, *, installed, reference=None, flags=""):
         validate_mp_update(options(flags))
     root, m = package(installed=installed, reference=reference)
     keyboard = options(flags).get(OSK)
+    for key, marker in ((GPU_PREFLIGHT,b"PF take="), (SE6_PROBE,b"SPI6 end="),
+                        (TOUCH_SPI,b"GK3Touch: SPI fallback to I2C")):
+        if key in options(flags):
+            image = (root / D31).read_bytes()
+            require(key.encode()+b"\0" in image and marker in image, "selected image lacks " + key)
     folder = OUT / m[D31]
+    if WIFI_PROBE in options(flags):
+        image = (root / D31).read_bytes()
+        require(
+            WIFI_PROBE.encode() + b"\0" in image and b"WIFI1 end=" in image
+            and b"WIFI1 bhi=" in image,
+            "selected image lacks Wi-Fi W1",
+        )
+    if GPU_CACHE in options(flags):
+        image = (root / D31).read_bytes()
+        require(
+            GPU_CACHE.encode() + b"\0" in image and b"A2B req=" in image
+            and b"A2B acqKiB=" in image,
+            "selected image lacks A2b cache controls",
+        )
+    if GPU_DCVS in options(flags):
+        image = (root / D31).read_bytes()
+        require(
+            GPU_DCVS.encode() + b"\0" in image and b"DCVS state=" in image
+            and b"DCVS retire=" in image,
+            "selected image lacks DCVS and shutdown retirement",
+        )
+    if GPU_STATS in options(flags):
+        image = (root / D31).read_bytes()
+        require(
+            GPU_STATS.encode() + b"\0" in image and b"A1 xo=" in image,
+            "selected image predates A1 GPU telemetry",
+        )
+    if GPU_FENCE in options(flags):
+        image = (root / D31).read_bytes()
+        require(
+            GPU_FENCE.encode() + b"\0" in image and b"A2 hit=" in image,
+            "selected image predates A2a fence rechecks",
+        )
+    if OSK_LOCK in options(flags):
+        image = (root / D31).read_bytes()
+        require(
+            OSK_LOCK.encode() + b"\0" in image
+            and bytes.fromhex(osk.UUID_EXE) in image
+            and b"gaokun-osk-lock=\0" in (folder / osk.EXE).read_bytes(),
+            "image lacks lock handling or the #7829 exact replacement check",
+        )
     if OSK_FIX in options(flags):
         require(
             OSK_FIX.encode() + b"\0" in (root / D31).read_bytes(),
@@ -482,7 +551,7 @@ def main():
         timeout=18,
     )
     if args.mode == "logs":
-        password = (getpass.getpass("Ubuntu sudo: ") + "\n").encode()
+        password = sudo_password()
         journal = pull(ip, password)
         boundary = OUT / "journal-before"
         # Only new boots after this deployment can use the installed symbol
@@ -607,7 +676,7 @@ def main():
         if args.mode in ("single", "update")
         else []
     )
-    password = (getpass.getpass("Ubuntu sudo: ") + "\n").encode()
+    password = sudo_password()
     journal = pull(ip, password)
     stage = ""
     try:

@@ -4,6 +4,9 @@
 // and LBA-whitelisted write access strictly limited to Apple_APFS "macOS-Data".
 #include "GaokunNvme.h"
 #include "GaokunNvmeSmmu.h"
+#if GK3_MAIN
+#include "GaokunWifiSmmu.h"
+#endif
 #include "GaokunNvmeGpt.h"
 #include "GaokunBootLog.h"
 #include <stdarg.h>
@@ -420,11 +423,19 @@ extern "C" void gaokun_usb_checkpoint(void) {
 // A marker describes the requested transition. Only firmware can confirm
 // a successful reset and it never returns control to this kernel.
 extern "C" void gaokun_log_transition(const char *);
+#if GK3_MAIN
+extern "C" void gaokun_dcvs_retire(char *,size_t);
+#endif
 extern "C" void gaokun_log_transition(const char *phase) {
+    char retire[96]={};
+#if GK3_MAIN
+    if (!strcmp(phase,"notify-restart") || !strcmp(phase,"notify-halt"))
+        gaokun_dcvs_retire(retire,sizeof(retire));
+#endif
     if (!beginLog()) return;
     LogIO io{LogIO::ms()+150};
     auto *line=journal.out->text;
-    snprintf(line,sizeof(journal.out->text),"GK3Power: %s\n",phase);
+    snprintf(line,sizeof(journal.out->text),"GK3Power: %s\n%s",phase,retire);
     endLog(journal.commit(io,Log::Hud,static_cast<unsigned>(strlen(line))));
 }
 
@@ -503,6 +514,46 @@ void worker(void *mode, wait_result_t) {
     __atomic_store_n(&status, result, __ATOMIC_RELEASE);
 }
 } // namespace
+
+#if GK3_MAIN
+// Only W1 calls this, long after root mount. Re-read physical segments of
+// pinned memory. No new SMMU MMIO or DMA and no address leaves this scope.
+extern "C" void gaokun_wifi_inventory(char *,size_t);
+extern "C" void gaokun_wifi_inventory(char *row,size_t size) {
+    namespace W = GaokunWifi::Smmu;
+    unsigned count=0;
+    bool owner=false, matched=false, vacant=false;
+    if (__atomic_load_n(&gk_storage_verified,__ATOMIC_ACQUIRE) &&
+        pinned && tableMemory && dmaTrace.configured &&
+        tableMemory->getLength()==sizeof(Pcie::Tables)) {
+        const auto *t=static_cast<const Pcie::Tables *>(tableMemory->getBytesNoCopy());
+        const unsigned n=GaokunNvme::pageCount(report);
+        uint64_t pa[Pcie::kTablePages]{}, buffers[Pcie::kMaxBuffers]{};
+        auto list=[](IOBufferMemoryDescriptor *mem,unsigned num,unsigned step,uint64_t *out) {
+            if(mem->getLength()!=size_t(num)*step)return false;
+            for(unsigned i=0;i<num;++i) {
+                IOByteCount length=0;
+                out[i]=mem->getPhysicalSegment(i*step,&length,kIOMemoryMapperNone);
+                if(length<step)return false;
+            }
+            return true;
+        };
+        if(t && n<=Pcie::kMaxBuffers && list(tableMemory,Pcie::kTablePages,Pcie::kPage,pa) &&
+           list(pinned,n,4096,buffers) && Pcie::validPages(pa,buffers,n)) {
+            count=n;
+            owner=t->directory[W::kNvmeL1]==(pa[1]|9ULL) &&
+                  t->streams[Pcie::kSid&255][0]==(pa[2]|11ULL) &&
+                  (t->context[0]>>48)==1 && t->context[1]==pa[2]+0x3000ULL &&
+                  t->l1[Pcie::kIova>>30]==(pa[3]|3ULL) &&
+                  t->l2[(Pcie::kIova>>21)&511]==((pa[3]+4096ULL)|3ULL);
+            matched=W::matchesNvme(*t,buffers,n);
+            vacant=__atomic_load_n(&t->directory[W::kWifiL1],__ATOMIC_ACQUIRE)==0;
+        }
+    }
+    snprintf(row,size,"W1RAM pages=%u layout=%u leaves=%u vacant=%u",count,
+             unsigned(owner),unsigned(matched),unsigned(vacant));
+}
+#endif
 
 const GaokunNvme::Report &GaokunNvmeBlock::reportSnapshot() const {
     return report;

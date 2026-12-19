@@ -291,13 +291,25 @@ bool runSpi() {
     auto *touch=publishHid();
     if(!touch) {gaokun::closeSpi();return true;}
     bool active=false;
+#if GK3_MAIN
+    unsigned consecutiveFailures=0;
+#endif
     while(GaokunTouchStats::get(gTouch.ready)) {
         GaokunTouchStats::bump(gTouch.polls);
         if(count<0) {
             if(active)touch->frame(0,nullptr,nullptr,nullptr,true);
             active=false;
+#if GK3_MAIN
+            // A reset, transport loss or persistent corrupt frame must
+            // leave a working input path without registering a second HID.
+            if(count==-3 || ++consecutiveFailures>=3)break;
+#else
             if(count==-3)break;
+#endif
         } else {
+#if GK3_MAIN
+            consecutiveFailures=0;
+#endif
             GaokunTouchStats::bump(gTouch.packets);
             if(count)GaokunTouchStats::bump(gTouch.contacts);
             if(count || active) {
@@ -326,15 +338,31 @@ bool runSpi() {
         if(!GaokunTouchStats::get(gTouch.ready))break;
         count=gaokun::sampleSpi(track);
     }
-    touch->release();
     gaokun::closeSpi();
+#if GK3_MAIN
+    if(GaokunTouchStats::get(gTouch.ready)) {
+        GaokunTouchStats::set(gTouch.bus,1);
+        const bool restored=configurePanel();
+        IOLog("GK3Touch: SPI fallback to I2C ready=%u\n",unsigned(restored));
+        if(restored)poll(touch);
+    }
+#endif
+    touch->release();
     return true;
 }
 #endif
 void start(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"gaokun-touch");
 #if GK3_SPI
+#if GK3_MAIN
+    unsigned spi=0, digitizer=0, survey=0;
+    PE_parse_boot_argn("gaokun-touch-spi",&spi,sizeof(spi));
+    PE_parse_boot_argn("gaokun-se6-probe",&survey,sizeof(survey));
+    PE_parse_boot_argn("gaokun-digitizer",&digitizer,sizeof(digitizer));
+    if(spi==1 && survey==0 && digitizer==1 && runSpi()) {thread_terminate(current_thread());return;}
+#else
     if(runSpi()) { thread_terminate(current_thread()); return; }
+#endif
 #endif
 #if GK3_NATIVE_TOUCH
     GaokunTouchStats::set(gTouch.bus,1);

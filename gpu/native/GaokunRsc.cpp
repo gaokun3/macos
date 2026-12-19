@@ -146,6 +146,32 @@ int voteRsc(Rsc &r, Vote phase, const Power &p, Grant &g) {
 #if GK3_MAIN
 #include "RawDb.inc"
 namespace gaokun {
+// GaokunCold holds the shared HLOS MX/CX and MC0/SH0 envelope until
+// reboot. Verify it rather than reprogramming another client's BCM vote.
+// The GMU owns the per-OPP ARC vote uploaded at cold start.
+bool dcvsBudget(const Rsc &r, const Device &d, unsigned level) {
+    if (level != 1 && level != 4 && level != 5 && level != 6) return false;
+    const auto &l = r.lease;
+    const auto &g = d.grant;
+    if (!valid(l,d.request) || r.stage != Rsc::Ready || r.error ||
+        r.drvId != 0x20400 || r.confirmed != 9 || !r.healthy || r.healthy(r.cookie) ||
+        g.cx != cxCount-1 || g.mx != mxCount-1 || g.gfx != d.request.gfx_index ||
+        g.mc0 != bcmMax || g.sh0 != bcmMax || !(g.acv & 8u) ||
+        l.average[0] != bcmMax || l.average[1] != bcmMax ||
+        l.peak[0] != bcmMax || l.peak[1] != bcmMax || !(l.peak[2] & 8u) ||
+        d.hfi.gpu_count != 9 || d.hfi.bandwidth_count != 1 ||
+        !d.gmu.startup.completed || d.start.protocol.acknowledged_stages != 0xc6 ||
+        d.hfi.gpu[level].hz != gpu_hz[level] || !gpu_peak[level]) return false;
+    const uint32_t vote = d.hfi.gpu[level].vote;
+    const unsigned primary = vote & 255u, secondary = (vote >> 8) & 255u;
+    auto corner = [](const uint8_t *table, unsigned index) {
+        return unsigned(table[2*index]) | (unsigned(table[2*index+1]) << 8);
+    };
+    return primary && primary < gfxCount && secondary && secondary <= g.mx &&
+           (vote >> 16) == gpu_level[level] && corner(gfx,primary) == gpu_level[level] &&
+           corner(mx,secondary) >= gpu_level[level];
+}
+
 // Same DRV2 lease as the board GPU. The one-shot MP vote runs only after
 // publication, when all cold-start messages have retired. Resolve the entire
 // rail list before programming a TCS. Never use an address from a boot arg.

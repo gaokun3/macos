@@ -10,6 +10,8 @@
 #include <pexpert/pexpert.h>
 #if GK3_MAIN
 #include "../display/GaokunScanout.h"
+#include "GaokunGeniSpi.h"
+#include "GaokunReadBus.h"
 GaokunScanout gkScanout{};
 #endif
 extern "C" {
@@ -42,7 +44,10 @@ extern volatile uint32_t native_legacy_rej_reason;
 extern volatile uint32_t native_legacy_direct[14];
 void gaokun_parallel_start(void);
 void gaokun_parallel_sample(char *,size_t);
-void gaokun_gpu_cost_sample(char (*)[96]);
+unsigned gaokun_gpu_cost_sample(char (*)[96]);
+unsigned gaokun_gpu_telemetry(char (*)[96],bool);
+void gaokun_wifi_w1_probe(void);
+unsigned gaokun_wifi_w1_rows(char (*)[96]);
 void gaokun_pmap_window(unsigned,uint64_t,uint64_t,uint64_t,unsigned,bool);
 #endif
 #if GK3_DISPLAY_IRQ
@@ -158,8 +163,21 @@ extern "C" void gaokun_preempt_summary(char *buf,size_t size) {
 namespace {
 constexpr const char *names[]={"WindowServer","loginwindow","Finder","Dock","SecurityAgent",
                                "Setup Assistant","opendirectoryd","audiomxd","authd","coreauthd"};
-struct Sample { int pid[10]; unsigned wallpaper,osk,assistive; };
+struct Sample { int pid[10]; unsigned wallpaper,osk,assistive; int assistPid; };
 #if GK3_MAIN
+// Run exactly once after the first desktop. The read-only bus has no
+// write, pinmux or DMA methods, so transfer templates cannot use it.
+static void surveySpi(char (*rows)[96]) {
+    gaokun::ReadBus gcc,wrapper,se;
+    GaokunGeniSpi::Info info{};
+    uint32_t halted=0;
+    const char *result=GaokunGeniSpi::survey(gcc,wrapper,se,info,halted);
+    snprintf(rows[0],96,"SPI6 end=%s halt=%x hw=%x fw=%x proto=%u",result,halted,
+             info.qupHwVer,info.fwRev,info.protocol);
+    snprintf(rows[1],96,"SPI6 if=%x state=%x dma=%x depth=%u bits=%u",info.ifDisable,
+             info.geniStatus,info.dmaModeEn,info.txFifoDepth,info.fifoWidthBits);
+}
+
 // p_comm can be truncated. Keep only service-family counters, never
 // identifiers or image contents. The exit() hook does not see fatal signals.
 uint32_t wallExits,wallErrors,wallDenied;
@@ -189,7 +207,11 @@ int visit(proc_t p,void *opaque) {
 #if GK3_MAIN
     if(wallpaper(comm))++static_cast<Sample *>(opaque)->wallpaper;
     if(!strcmp(comm,"gaokun-osk"))++static_cast<Sample *>(opaque)->osk;
-    if(!strncmp(comm,"Assistive Contr",15))++static_cast<Sample *>(opaque)->assistive;
+    if(!strncmp(comm,"Assistive Contr",15)) {
+        auto *sample=static_cast<Sample *>(opaque);
+        ++sample->assistive;
+        sample->assistPid=pid;
+    }
 #endif
     for (unsigned i=0;i<10;++i)
         if (!strcmp(names[i],comm)) static_cast<Sample *>(opaque)->pid[i]=pid;
@@ -205,6 +227,14 @@ void run(void *,wait_result_t) {
         unsigned v=0;
         return PE_parse_boot_argn(key,&v,sizeof(v)) && v==1;
     };
+    const bool oskLock=enabled("gaokun-osk-lock");
+    const bool gpuStats=enabled("gaokun-gpu-stats");
+    const bool gpuDcvs=gpuStats && enabled("gaokun-gpu-dcvs");
+    const bool wifiProbe=enabled("gaokun-wifi");
+    const bool se6=enabled("gaokun-se6-probe") && !enabled("gaokun-touch-spi");
+    static char surveyRows[2][96];
+    unsigned assistChanges=0;
+    int desktopAssist=0;
 #endif
     gaokun_perf_start();
     for (;;) {
@@ -212,8 +242,8 @@ void run(void *,wait_result_t) {
         proc_iterate(1,visit,&now,nullptr,nullptr);
         // This worker owns the snapshot until the synchronous journal write.
         // Keep its growable telemetry off the kernel thread stack.
-        // 19 base, up to 22 mainline, and one each for digitizer, panel IRQ, USB.
-        static char rows[19+22+3+1][96];
+        // Base + mainline, digitizer, panel IRQ, USB, A1, A2b and W1.
+        static char rows[19+23+3+4+4+4+1+2+3][96];
         bzero(rows,sizeof(rows));
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
@@ -236,14 +266,25 @@ void run(void *,wait_result_t) {
         unsigned count=19;
 #if GK3_MAIN
         gaokun_parallel_sample(rows[count++],96);
-        gaokun_gpu_cost_sample(rows+count);
-        count+=4;
+        count+=gaokun_gpu_cost_sample(rows+count);
         gaokun_bl_stats(rows[count++],96);
         gaokun_ec_stats(rows[count++],96);
         gaokun_btn_stats(rows[count++],96);
-        if(gaokun_osk_mode)snprintf(rows[count++],96,
-            "OSK mode=%u rc=%d changed=%u agent=%u assist=%u",
-            gaokun_osk_mode,gaokun_osk_result,gaokun_osk_changed,now.osk,now.assistive);
+        if(gaokun_osk_mode) {
+            char *row=rows[count++];
+            int n=snprintf(row,96,"OSK mode=%u rc=%d changed=%u agent=%u assist=%u",
+                gaokun_osk_mode,gaokun_osk_result,gaokun_osk_changed,now.osk,now.assistive);
+            if(oskLock && n>0 && n<96) {
+                // Count observed helper changes within one desktop only.
+                // A process sighting does not establish keyboard visibility.
+                if(!p[2] || !p[3])desktopAssist=0;
+                else if(now.assistive==1) {
+                    if(desktopAssist && desktopAssist!=now.assistPid)++assistChanges;
+                    desktopAssist=now.assistPid;
+                }
+                snprintf(row+n,96-n," turns=%u",assistChanges);
+            }
+        }
         count+=gaokun_cover_sample(rows+count);
         gaokun_hid_stats(rows[count++],96);
         gaokun_cover_input_stats(rows[count++],96);
@@ -277,6 +318,14 @@ void run(void *,wait_result_t) {
 #endif
         gaokun_usb_sample(rows[count++],96);
 #endif
+#if GK3_MAIN
+        if(gpuStats)count+=gaokun_gpu_telemetry(rows+count,gpuDcvs);
+        if(wifiProbe)count+=gaokun_wifi_w1_rows(rows+count);
+        if(se6 && surveyRows[0][0]) {
+            memcpy(rows+count,surveyRows,sizeof(surveyRows));
+            count+=2;
+        }
+#endif
         gaokun_log_tick(rows,count);
 #if GK3_MAIN
         if(!keyboardStarted && (loginCover || desktop)) {
@@ -288,6 +337,8 @@ void run(void *,wait_result_t) {
         }
         if(desktop && !launched) {
             launched=true;
+            if(wifiProbe)gaokun_wifi_w1_probe();
+            if(se6)surveySpi(surveyRows);
             gaokun_parallel_start();
             gaokun_backlight_probe();
             gaokun_ec_battery_probe();

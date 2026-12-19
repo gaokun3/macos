@@ -14,6 +14,15 @@
 #include <mach/kmod.h>
 #include <kern/clock.h>
 #include <libkern/c++/OSSymbol.h>
+#if GK3_MAIN
+#include "GaokunCache.h"
+#include "GaokunPreflight.h"
+namespace gkpreflight { Gate gate{}; }
+namespace gkcache {
+Counters stats{};
+static unsigned requested;
+}
+#endif
 #if GK3_WC_BUDGET
 #include <mach/vm_statistics.h>
 #include <vm/vm_kern_xnu.h>
@@ -44,7 +53,8 @@ extern uint32_t gk_present[6];
 extern volatile uint32_t native_adreno_client_stats[5][6];
 extern volatile uint64_t native_adreno_submit_phase[7],native_adreno_cache_stats[5];
 extern uint32_t gk_query[4];
-void gaokun_gpu_cost_sample(char (*)[96]);
+extern uint32_t gk_fast_query[5], gk_fast_enabled;
+unsigned gaokun_gpu_cost_sample(char (*)[96]);
 #endif
 void gaokun_gpu_sample(char (*)[96]);
 void gaokun_client_sample(char *,size_t);
@@ -180,6 +190,21 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
     acceleratorInit();
     if(OSMetaClass::postModLoad(token))return -213;
     if(s.vm.poisoned() || s.smmu.observe() || faulted(p.events))return -214;
+#if GK3_MAIN
+    unsigned prepare=0;
+    if(PE_parse_boot_argn("gaokun-gpu-preflight",&prepare,sizeof(prepare)))
+        gkpreflight::gate.setRequested(prepare);
+    unsigned fast=0;
+    if(PE_parse_boot_argn("gaokun-gpu-fence",&fast,sizeof(fast)) && fast==1)
+        __atomic_store_n(&gk_fast_enabled,1u,__ATOMIC_RELEASE);
+    unsigned cache=0;
+    if(PE_parse_boot_argn("gaokun-gpu-cache",&cache,sizeof(cache)) &&
+       (cache==gkcache::observe || cache==gkcache::scoped)) {
+        if(s.vm.prepareCacheIndex())
+            __atomic_store_n(&gkcache::stats.mode,cache,__ATOMIC_RELEASE);
+        __atomic_store_n(&gkcache::requested,cache,__ATOMIC_RELEASE);
+    }
+#endif
     auto rc=native_adreno_publish(&s.vm,&s.submit,s.ring,&clock,&s.timer,&info,34,36);
     auto *parent=native_adreno_published_service();
     if(rc || !parent || !parent->getRegistryEntryID())return -215;
@@ -192,6 +217,9 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
        !acc->start(parent) || !acc->metaCast(base) || !acc->getRegistryEntryID())return -217;
     acc->registerService(kIOServiceAsynchronous);
     __atomic_store_n(&published,&s,__ATOMIC_RELEASE);
+#if GK3_MAIN
+    gkpreflight::gate.publishReady();
+#endif
     gk_metal_stage=6;
     gaokun_gpu_log("AGXAccelerator registered id=%llx plugin=NativeAdrenoMetal",
         (unsigned long long)acc->getRegistryEntryID());
@@ -201,6 +229,9 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
 extern "C" bool gaokun_desktop_live(void) {
     return __atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE)!=nullptr;
 }
+#if GK3_MAIN
+#include "GaokunGpuTelemetry.inc"
+#endif
 extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
     auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
     uint32_t seq=0,done=0;
@@ -218,9 +249,16 @@ extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
         gk_ws_map_pid,gk_ws_map_bits,seq,done,s?s->platform->events.first:0);
     if(!s)return;
     auto &m=native_adreno_method_stats;
+    uint32_t submits=m[5][0],errors=m[5][1];
+#if GK3_MAIN
+    if(gkcache::stats.enabled()) {
+        submits+=m[gkcache::method][0];
+        errors+=m[gkcache::method][1];
+    }
+#endif
     snprintf(rows[1],96,"GPU alloc=%u/%u map=%u/%u import=%u/%u submit=%u/%u wait=%u/%u",
         m[2][0],m[2][1],m[3][0],m[3][1],unsigned(native_adreno_import_diag[0]),
-        unsigned(native_adreno_import_diag[1]),m[5][0],m[5][1],m[6][0],m[6][1]);
+        unsigned(native_adreno_import_diag[1]),submits,errors,m[6][0],m[6][1]);
     gaokun_client_sample(rows[2],96);
     gaokun_wait_sample(rows[4],96);
     snprintf(rows[5],96,"GPU requests=%llu waitUs=%llu pauses=%llu longestUs=%llu",
@@ -254,7 +292,7 @@ extern "C" int gaokun_cover_supply(void) {
 #endif
 
 #if GK3_MAIN
-extern "C" void gaokun_gpu_cost_sample(char (*rows)[96]) {
+extern "C" unsigned gaokun_gpu_cost_sample(char (*rows)[96]) {
     auto us=[](uint64_t ticks) {
         uint64_t ns=0;
         absolutetime_to_nanoseconds(ticks,&ns);
@@ -279,5 +317,34 @@ extern "C" void gaokun_gpu_cost_sample(char (*rows)[96]) {
     auto query=[](unsigned n){return __atomic_load_n(&gk_query[n],__ATOMIC_RELAXED);};
     snprintf(rows[3],96,"PROBE lockBusy=%u ready=%u inFlight=%u invalid=%u",
         query(0),query(1),query(2),query(3));
+    unsigned count=4;
+    if(gkpreflight::gate.active()) {
+        using namespace gkpreflight;
+        auto val=[](Metric k){return unsigned(gkpreflight::gate.read(k));};
+        snprintf(rows[count++],96,"PF take=%u adopted=%u back=%u miss=%u closed=%u",
+                 val(AllocAttempt),val(AllocAdopted),val(AllocReclaimed),val(AllocPrepFail),val(RaceClosed));
+        snprintf(rows[count++],96,"PF KiB=%llu us=%llu wait=%u defer=%u",
+                 (unsigned long long)gkpreflight::gate.read(ClearKiB),(unsigned long long)gkpreflight::gate.read(ClearUs),
+                 val(WaitAttempt),val(WaitSkipped));
+    }
+    if(__atomic_load_n(&gk_fast_enabled,__ATOMIC_ACQUIRE)) {
+        auto fast=[](unsigned n){return __atomic_load_n(&gk_fast_query[n],__ATOMIC_RELAXED);};
+        snprintf(rows[count++],96,"A2 hit=%u wait=%u reject=%u first=%u poll=%u",
+                 fast(0),fast(1),fast(2),fast(3),fast(4));
+    }
+    using namespace gkcache;
+    const unsigned req=__atomic_load_n(&requested,__ATOMIC_ACQUIRE);
+    if(req) {
+        auto n=[](Metric k){return unsigned(stats.read(k));};
+        auto kib=[](Metric k){return (unsigned long long)(stats.read(k)>>10);};
+        snprintf(rows[count++],96,"A2B req=%u mode=%u wire=%u ok=%u use=%u old=%u",
+            req,stats.enabled(),n(Wire),n(Eligible),n(Applied),native_adreno_method_stats[5][0]);
+        snprintf(rows[count++],96,"A2B partial=%u empty=%u bad=%u alias=%u cap=%u peer=%u",
+            n(Partial),n(NoAccess),n(Bad),n(Aliased),n(TooMany),n(Foreign));
+        snprintf(rows[count++],96,"A2B pubKiB=%llu couldKiB=%llu skipKiB=%llu",
+            kib(PublishBytes),kib(PotentialBytes),kib(OmittedBytes));
+        snprintf(rows[count++],96,"A2B acqKiB=%llu savedKiB=%llu",kib(AcquireBytes),kib(RetireOmitted));
+    }
+    return count;
 }
 #endif

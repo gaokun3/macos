@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2026 yzddMr6 and contributors. See ../LICENSE-oneplus.
 // Gaokun3 adaptation of 43924be userland/osk/erhai-osk.m. No event taps,
-// keystrokes or device identities. Only IORegistry service state is used.
+// keystrokes, screen images, window titles or device identities.
 #include <sys/sysctl.h>
 #import <Foundation/Foundation.h>
+#import <AppKit/NSRunningApplication.h>
+#import <AppKit/NSWorkspace.h>
+#import <CoreGraphics/CoreGraphics.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/hid/IOHIDKeys.h>
@@ -31,6 +34,9 @@ _Static_assert(ERHAI_OSK_HID_PAGE_GENERIC_DESKTOP == kHIDPage_GenericDesktop &&
 // with the poster's pid in userInfo (libUAPreferences UAPreferencesSendNotification).
 #define UA_DOMAIN CFSTR("com.apple.universalaccess")
 #define UA_CHANGED CFSTR("UniversalAccessDomainAssistiveControlSettingsDidChangeNotification")
+#define SCREEN_LOCK CFSTR("com.apple.screenIsLocked")
+#define SCREEN_UNLOCK CFSTR("com.apple.screenIsUnlocked")
+#define ASSIST_ID @"com.apple.inputmethod.AssistiveControl"
 
 typedef Boolean (*UABoolGetFn)(void);
 typedef void (*UAVirtualKeyboardSetFn)(Boolean enabled,
@@ -45,6 +51,10 @@ typedef struct {
     UAVirtualKeyboardSetFn setEnabled;
     UABoolGetFn switchControlEnabled;
     UABoolGetFn outsideLoginWindow;
+    UABoolGetFn dwellEnabled;
+    UABoolGetFn touchEnabled;
+    void (*syncAssistive)(void);
+    void (*stopAssistive)(void);
     char error[160];
 } UaBackend;
 
@@ -55,6 +65,7 @@ static io_iterator_t added, removed;
 static io_service_t cover;
 static io_object_t interest;
 static bool openedByUs;
+static GaokunOskLock gLock;
 
 static bool loadUaBackend(void) {
     static const char *const kLibs[] = {
@@ -76,6 +87,8 @@ static bool loadUaBackend(void) {
         gUa.setEnabled = setEn;
         gUa.switchControlEnabled = (UABoolGetFn)dlsym(handle, "UASwitchControlIsEnabled");
         gUa.outsideLoginWindow = (UABoolGetFn)dlsym(handle, "UAIsRunningOutsideLoginWindowSession");
+        gUa.dwellEnabled = (UABoolGetFn)dlsym(handle, "UADwellIsEnabled");
+        gUa.syncAssistive = (void (*)(void))dlsym(handle, "UAStartStopAssistiveControlProcessAsNeeded");
         return true;
     }
     snprintf(gUa.error, sizeof(gUa.error),
@@ -141,18 +154,18 @@ static void readStringProperty(io_service_t service, CFStringRef key, bool searc
     }
 }
 
-static void reconcile(void);
+static bool reconcile(void);
 static void coverChanged(void *ref, io_service_t service, natural_t message, void *arg) {
     (void)ref; (void)service; (void)arg;
     if (message == kIOMessageServicePropertyChange || message == kIOMessageServiceIsTerminated)
         dispatch_async(dispatch_get_main_queue(), ^{ reconcile(); });
 }
 
-static void reconcile(void) {
+static bool reconcile(void) {
     @autoreleasepool {
         io_iterator_t it = 0;
         if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOHIDDevice"), &it)
-            != KERN_SUCCESS) return;
+            != KERN_SUCCESS) return false;
         unsigned physical = 0;
         bool live = false;
         io_service_t found = 0;
@@ -173,7 +186,12 @@ static void reconcile(void) {
             physical += erhai_osk_is_external_keyboard(builtIn, vid, pid, transport, page, usage);
             IOObjectRelease(s);
         }
+        const bool complete = IOIteratorIsValid(it);
         IOObjectRelease(it);
+        if (!complete) {
+            if (found) IOObjectRelease(found);
+            return false;
+        }
         if (cover != found || (cover && !interest)) {
             if (interest) IOObjectRelease(interest);
             interest = 0;
@@ -193,7 +211,135 @@ static void reconcile(void) {
             gUa.setEnabled(false, false, true, true);
             openedByUs = false;
         }
+        return !d.hasKeyboard && !switches && d.action == ERHAI_OSK_NONE && enabled;
     }
+}
+
+// The same Aqua session can lock without a HID or UA preference change.
+// Distributed notifications are hints only. Check WindowServer's session
+// again before taking any action, including when starting already locked.
+static bool lockedConsole(void) {
+    NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    NSNumber *uid = session[(__bridge NSString *)kCGSessionUserIDKey];
+    return uid && uid.unsignedIntValue == getuid() &&
+        [session[(__bridge NSString *)kCGSessionOnConsoleKey] boolValue] &&
+        [session[(__bridge NSString *)kCGSessionLoginDoneKey] boolValue] &&
+        [session[@"CGSSessionScreenIsLocked"] boolValue];
+}
+
+static enum GaokunPanel panelState(pid_t helper) {
+    // Only the system keyboard and loginwindow geometry are considered.
+    // An unavailable list cannot justify a service restart.
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+    if (!windows.count) return GK_PANEL_UNKNOWN;
+    CGRect display = CGDisplayBounds(CGMainDisplayID());
+    if (CGRectIsEmpty(display)) return GK_PANEL_UNKNOWN;
+    NSArray<NSRunningApplication *> *logins =
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.loginwindow"];
+    pid_t login = logins.count == 1 ? logins.firstObject.processIdentifier : -1;
+    for (NSDictionary *w in windows) {
+        pid_t owner = [w[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+        if (owner <= 0 || (owner != helper && owner != login)) continue;
+        CGRect frame;
+        NSDictionary *bounds = w[(__bridge NSString *)kCGWindowBounds];
+        NSNumber *alpha = w[(__bridge NSString *)kCGWindowAlpha];
+        if (!bounds || !alpha ||
+            !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &frame))
+            return GK_PANEL_UNKNOWN;
+        // CGWindow lists on-screen windows front to back, including those
+        // behind loginwindow. This is a visibility hint, not pixel evidence.
+        if (owner == login && alpha.doubleValue == 1 && CGRectContainsRect(frame, display))
+            return GK_PANEL_MISSING;
+        if (owner == helper && alpha.doubleValue > 0 && CGRectIntersectsRect(display, frame))
+            return GK_PANEL_PRESENT;
+    }
+    return GK_PANEL_MISSING;
+}
+
+static void inspectLock(unsigned generation) {
+    @autoreleasepool {
+        if (generation != gLock.generation || !lockedConsole()) return;
+        CFPreferencesAppSynchronize(UA_DOMAIN);
+        if (!reconcile() || !gUa.syncAssistive) return;
+        NSArray<NSRunningApplication *> *apps =
+            [NSRunningApplication runningApplicationsWithBundleIdentifier:ASSIST_ID];
+        if (!apps.count) {
+            // SetEnabled(true, ...) alone skips the notification if already enabled.
+            gUa.syncAssistive();
+            return;
+        }
+        if (apps.count != 1) return;
+        NSRunningApplication *app = apps.firstObject;
+        if (app.processIdentifier <= 0 || app.terminated || !app.finishedLaunching ||
+            ![app.executableURL.path isEqualToString:
+                @"/System/Library/Input Methods/Assistive Control.app/Contents/MacOS/Assistive Control"]) return;
+        if (app.hidden) { [app unhide]; return; }
+        enum GaokunPanel panel = panelState(app.processIdentifier);
+        bool shared = !gUa.dwellEnabled || gUa.dwellEnabled() ||
+                      !gUa.touchEnabled || gUa.touchEnabled() || gUa.switchControlEnabled();
+        os_log_info(OS_LOG_DEFAULT, "Gaokun OSK lock panel=%d shared=%d", (int)panel, shared);
+        if (!gUa.stopAssistive || !lockedConsole() || app.terminated ||
+            !gaokun_osk_recover(&gLock, generation, gPolicy.lastHasKeyboard,
+                                 gUa.isEnabled(), shared, panel)) return;
+        // Use the same service lifecycle as UniversalAccessCore (26C5035r).
+        // Preserve the enabled preference across the transition. No kill,
+        // password field access, custom lock window or synthetic events.
+        dispatch_source_t exitSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC,
+            (uintptr_t)app.processIdentifier, DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+        if (!exitSource) return;
+        dispatch_source_set_event_handler(exitSource, ^{
+            dispatch_source_cancel(exitSource);
+            gUa.syncAssistive();
+        });
+        dispatch_resume(exitSource);
+        gUa.stopAssistive();
+        // Bound the lifetime of the exit observation if the service stays up.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
+                       dispatch_get_main_queue(), ^{
+            if (!dispatch_source_testcancel(exitSource)) {
+                dispatch_source_cancel(exitSource);
+                gUa.syncAssistive();
+            }
+        });
+    }
+}
+
+static void checkSession(void) {
+    static unsigned event;
+    const unsigned current = ++event;
+    if (!lockedConsole()) gaokun_osk_transition(&gLock, false);
+    // The notification can precede the session dictionary update. Confirm
+    // it after the system's Space transition and discard superseded work.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (event != current) return;
+        gaokun_osk_transition(&gLock, lockedConsole());
+        if (gLock.locked && !gLock.requested) inspectLock(gLock.generation);
+    });
+}
+
+static void screenChanged(CFNotificationCenterRef center, void *observer, CFNotificationName name,
+                          const void *object, CFDictionaryRef info) {
+    (void)center; (void)observer; (void)name; (void)object; (void)info;
+    dispatch_async(dispatch_get_main_queue(), ^{ checkSession(); });
+}
+
+static void monitorLock(void) {
+    void *ua = dlopen("/usr/lib/libUniversalAccess.dylib", RTLD_LAZY | RTLD_LOCAL);
+    if (ua) gUa.stopAssistive = (void (*)(void))dlsym(ua, "_UniversalAccessAssistiveControlStop");
+    void *ax = dlopen("/usr/lib/libAccessibility.dylib", RTLD_LAZY | RTLD_LOCAL);
+    if (ax) gUa.touchEnabled = (UABoolGetFn)dlsym(ax, "_AXSAssistiveTouchEnabled");
+    CFNotificationCenterRef center = CFNotificationCenterGetDistributedCenter();
+    CFNotificationCenterAddObserver(center, &gLock, screenChanged, SCREEN_LOCK,
+        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    CFNotificationCenterAddObserver(center, &gLock, screenChanged, SCREEN_UNLOCK,
+        NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    [NSWorkspace.sharedWorkspace.notificationCenter
+        addObserverForName:NSWorkspaceScreensDidWakeNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            (void)note; checkSession();
+        }];
+    checkSession();
 }
 
 static void changed(void *ref, io_iterator_t it) {
@@ -216,6 +362,7 @@ static void uaChanged(CFNotificationCenterRef center, void *observer, CFNotifica
 int main(int argc, char **argv) {
     @autoreleasepool {
         const bool probe = argc == 2 && !strcmp(argv[1], "--probe");
+        bool lockRecovery = false;
         if (argc > 1 && !probe) return 2;
         // An installed agent is inert on all previous kernels and when opted out.
         if (!probe) {
@@ -223,6 +370,7 @@ int main(int argc, char **argv) {
             size_t n = sizeof(args);
             if (sysctlbyname("kern.bootargs", args, &n, NULL, 0) ||
                 n >= sizeof(args) || !gaokun_osk_boot(args)) return 0;
+            lockRecovery = gaokun_osk_flag(args, "gaokun-osk-lock=");
         }
         if (!loadUaBackend() || !gUa.switchControlEnabled) return 0;
         if (probe) {
@@ -240,6 +388,8 @@ int main(int argc, char **argv) {
         CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), NULL,
             uaChanged, UA_CHANGED, NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
         changed(NULL, added);
+        if (lockRecovery && gUa.outsideLoginWindow && gUa.outsideLoginWindow())
+            monitorLock();
         CFRunLoopRun();
         return 0;
     }

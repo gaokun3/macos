@@ -16,6 +16,9 @@ void gaokun_perf_start(void);
 void gaokun_input_activity(void);
 void gaokun_frame_timing(uint64_t,uint64_t,uint64_t);
 void gaokun_perf_sample(char (*)[96]);
+#if GK3_MAIN
+unsigned gaokun_gpuss_temperature(int *);
+#endif
 extern volatile uint32_t native_legacy_swap_accepted_count;
 extern volatile uint32_t gk_ws_jit_seen;
 }
@@ -34,12 +37,14 @@ uint32_t mode,temperature,requested[2],observed[2],cacheKHz,perCpu;
 struct Region {
     IOMemoryMap *map;
     volatile uint32_t *base;
-    bool init(unsigned pa,unsigned bytes) {
+    bool init(unsigned pa,unsigned bytes,bool readOnly=false) {
         auto *desc=IODeviceMemory::withRange(pa,bytes);
         if (!desc) return false;
-        map=desc->map(kIOMapAnywhere|kIOMapInhibitCache);
+        map=desc->map(kIOMapAnywhere|kIOMapInhibitCache|(readOnly?kIOMapReadOnly:0));
         desc->release();
         if (!map || map->getPhysicalAddress()!=pa || map->getLength()!=bytes) return false;
+        if (readOnly && (!(map->getMapOptions()&kIOMapReadOnly) ||
+            (map->getMapOptions()&kIOMapCacheMask)!=kIOMapInhibitCache)) return false;
         base=reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
         return base!=nullptr;
     }
@@ -186,6 +191,35 @@ void run(void *,wait_result_t) {
     thread_terminate(current_thread());
 }
 }
+#if GK3_MAIN
+// Sole caller is the opt-in journal worker. TSENS2/3 share a native
+// 16 KiB page. Map the TM page once read-only. No SROT or IRQ writes.
+extern "C" unsigned gaokun_gpuss_temperature(int *peak) {
+    static Region tm{};
+    static bool attempted;
+    if (!attempted) {
+        attempted=true;
+        if (!tm.init(0x0c250000,0x4000,true)) return 0;
+    }
+    if (!tm.base) return 0;
+    unsigned mask=0;
+    // Linux sc8280xp.dtsi gpuss-0..7, tsens-v2.c TM_Sn_STATUS and TRDY.
+    for (unsigned bank=0;bank<2;bank++) {
+        const unsigned off=0x1000*(bank+1);
+        uint32_t ready=tm.read(off+0xe4);
+        if (ready==UINT32_MAX || !(ready&1)) continue;
+        for (unsigned id=1;id<=4;id++) {
+            const uint32_t status=tm.read(off+0xa0+id*4);
+            if (status==UINT32_MAX || !(status&(1u<<21))) continue;
+            const int deciC=int((status&0xfff)^0x800)-0x800;
+            if (deciC < -2040 || deciC > 2040) continue;
+            if (!mask || deciC>*peak) *peak=deciC;
+            mask|=1u<<(4*bank+id-1);
+        }
+    }
+    return mask;
+}
+#endif
 extern "C" void gaokun_perf_start(void) {
     unsigned enable=0;
     if (!PE_parse_boot_argn("gaokun3-cpufreq",&enable,sizeof(enable)) || enable!=1) return;

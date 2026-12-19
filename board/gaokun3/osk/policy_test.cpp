@@ -23,4 +23,28 @@ int main() {
     assert(action(false,1,false)==ERHAI_OSK_NONE);
     assert(action(false,0,false)==ERHAI_OSK_SHOW);
     assert(action(false,0,false,true)==ERHAI_OSK_NONE);
+    assert(gaokun_osk_flag("gaokun-osk=1 gaokun-osk-lock=1","gaokun-osk-lock="));
+    assert(!gaokun_osk_flag("gaokun-osk=1 gaokun-osk-fix=1","gaokun-osk-lock="));
+    assert(!gaokun_osk_flag("gaokun-osk-lock=1 gaokun-osk-lock=1","gaokun-osk-lock="));
+    GaokunOskLock lock{};
+    auto recover=[&](unsigned generation, GaokunPanel panel=GK_PANEL_MISSING,
+                     bool physical=false, bool enabled=true, bool shared=false) {
+        return gaokun_osk_recover(&lock,generation,physical,enabled,shared,panel);
+    };
+    assert(!recover(0));
+    gaokun_osk_transition(&lock,true);
+    unsigned first=lock.generation;
+    assert(!recover(first,GK_PANEL_UNKNOWN));
+    assert(!recover(first,GK_PANEL_PRESENT));
+    assert(!recover(first,GK_PANEL_MISSING,true));
+    assert(!recover(first,GK_PANEL_MISSING,false,false));
+    assert(!recover(first,GK_PANEL_MISSING,false,true,true));
+    assert(recover(first));
+    gaokun_osk_transition(&lock,true);
+    assert(!recover(first));
+    gaokun_osk_transition(&lock,false);
+    assert(!recover(first));
+    gaokun_osk_transition(&lock,true);
+    assert(!recover(first));
+    assert(recover(lock.generation));
 }

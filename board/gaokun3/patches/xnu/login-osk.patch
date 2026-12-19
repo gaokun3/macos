@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9617,6 +9617,175 @@
+@@ -9617,6 +9617,182 @@
  	native_bindfs_boot_mount = 0;
  	return error;
  }
@@ -35,15 +35,20 @@
 +	return error;
 +}
 +
-+/* The original #7713 image is the only permitted replacement target.
-+ * Match the entire signed file, not just the name or its code directory. */
++/* Select one known predecessor per migration. Never accept an arbitrary
++ * installed image by name, length or code directory alone. */
 +static int
-+gaokun_osk_legacy(const char *path, mount_t data)
++gaokun_osk_legacy(const char *path, mount_t data, bool lock_upgrade)
 +{
-+	static const uint8_t expected[SHA256_DIGEST_LENGTH] = {
++	static const uint8_t before_uuid[SHA256_DIGEST_LENGTH] = {
 +		0x72,0xe7,0x9d,0xf3,0x62,0x01,0xc0,0x18,0x1e,0x11,0x85,0x18,0x64,0x2b,0x9e,0x4a,
 +		0x82,0xad,0x6f,0xda,0x48,0x6b,0xe2,0xf9,0xf7,0xb6,0x2b,0xbd,0x81,0x08,0x62,0x92
 +	};
++	static const uint8_t with_uuid[SHA256_DIGEST_LENGTH] = {
++		0xf1,0xb7,0x24,0x01,0x1b,0x56,0x8a,0xdb,0xbd,0x7e,0x6a,0x0b,0x7a,0x70,0x64,0xc1,
++		0x2a,0x42,0x97,0x91,0x84,0x7e,0x44,0x63,0xb3,0x35,0xe8,0x63,0x4e,0x92,0x5d,0x15
++	};
++	const uint8_t *expected = lock_upgrade ? with_uuid : before_uuid;
 +	const int length = 37376;
 +	vfs_context_t ctx = vfs_context_current();
 +	vnode_t vp = NULLVP;
@@ -101,6 +106,8 @@
 +	static const char staging[] = NATIVE_OWNER_DATA_MOUNT_POINT "/Library/Gaokun3/.gaokun-osk.uuid-new";
 +	unsigned fix = 0;
 +	bool migrate = action == 1 && PE_parse_boot_argn("gaokun-osk-fix", &fix, sizeof(fix)) && fix == 1;
++	unsigned lock = 0;
++	bool lock_upgrade = migrate && PE_parse_boot_argn("gaokun-osk-lock", &lock, sizeof(lock)) && lock == 1;
 +	vfs_context_t ctx = vfs_context_current();
 +	user_addr_t name = scratch + 0xc00;
 +	int32_t result = 0;
@@ -129,7 +136,7 @@
 +	 * have been verified. Interrupted staging may resume only on a byte match. */
 +	if (migrate) {
 +		if (!status[0]) return 0;
-+		if ((error = gaokun_osk_legacy(paths[0], data))) return error;
++		if ((error = gaokun_osk_legacy(paths[0], data, lock_upgrade))) return error;
 +		status[0] = gaokun_osk_check(staging, data, bytes[0], lengths[0], modes[0]);
 +		if (status[0] && status[0] != ENOENT) return status[0];
 +	}
@@ -165,7 +172,7 @@
 +		if ((error = copyout(staging, move.from, sizeof(staging))) ||
 +		    (error = copyout(paths[0], move.to, strlen(paths[0]) + 1)) ||
 +		    (error = gaokun_osk_check(staging, data, bytes[0], lengths[0], modes[0])) ||
-+		    (error = gaokun_osk_legacy(paths[0], data)) ||
++		    (error = gaokun_osk_legacy(paths[0], data, lock_upgrade)) ||
 +		    (error = renameatx_np(p, &move, &result))) return error;
 +		gaokun_osk_changed = 1;
 +		return gaokun_osk_check(paths[0], data, bytes[0], lengths[0], modes[0]);
@@ -176,7 +183,7 @@
  static void
  native_owner_macos_gpu_addon(proc_t p, user_addr_t scratch)
  {
-@@ -9808,6 +9977,13 @@
+@@ -9808,6 +9984,13 @@
  #ifdef XNU_OWNER_APP_VOLUME_UUID
  	if (!error) native_owner_macos_app_cryptex(p, scratch);
  #endif

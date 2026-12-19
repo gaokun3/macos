@@ -1,9 +1,9 @@
 {
   "release": "D39",
-  "qualification": "D39 UUID repair installed and independently verified on p5 after #7713. Next macOS boot may atomically replace the exact #7713 agent only. No new hardware result or screen keyboard validation yet.",
+  "qualification": "D39 installed after #7829, p5 independently verified. Await a new macOS boot for the exact-match p9 agent replacement and a manual locked-screen typing check.",
   "kernel": {
     "build": "26C5035r",
-    "sha256": "f018575a1958e6f598fc1a2a2766a44574913ad77d1632759013915d979e6fbd",
+    "sha256": "2292b887a7d7722e834fcbf601a8d4ec7823349ceaf0d5a0404c7e5737c323eb",
     "bytes": 143081472,
     "closure_count": 88,
     "page_bytes": 16384,
@@ -12,8 +12,8 @@
     "prelink_stubs": 0
   },
   "packaged_local": {
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "f018575a1958e6f598fc1a2a2766a44574913ad77d1632759013915d979e6fbd",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "a2403d0debfb9b401dbebedde7ae359ebe3e121687a7beb249b6c29047bb8466",
+    "EFI/UniXNU/Payloads/kernel-d31.macho": "2292b887a7d7722e834fcbf601a8d4ec7823349ceaf0d5a0404c7e5737c323eb",
+    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "8844158315b74f6ef69d6ad4244ea0820e749f4676c9c60c49ed7f35822e9f29",
     "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "65506c0925c60c208672472bd6538dc540d88fa578d8350d655d877391c9d2ec",
     "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
@@ -68,7 +68,8 @@
     "gaokun-ec=1",
     "gaokun-buttons=1",
     "gaokun-osk=1",
-    "gaokun-osk-fix=1"
+    "gaokun-osk-fix=1",
+    "gaokun-osk-lock=1"
   ],
   "usb_c_host_enabled": false,
   "local_test_menus": {
@@ -127,22 +128,23 @@
     "EFI/BOOT/BOOTAA64.EFI": "73db76bf1c825021f8e13eef3257f4496c03726d9d6c366545c1b4c93e9afbca",
     "EFI/UniXNU/Drivers/Gaokun3SlBounce.efi": "73cb17533dfdf2032a5b1319ed0372fe95bc885e0f01fb0f1fc061cd279b6899",
     "EFI/UniXNU/Drivers/DarwinBoot.efi": "2c607d8e48baafd72ba521f443a0af03a43f78afa3764b1bb273ef5e503a546d",
-    "EFI/UniXNU/Payloads/kernel-d31.macho": "f018575a1958e6f598fc1a2a2766a44574913ad77d1632759013915d979e6fbd",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.adt": "a2403d0debfb9b401dbebedde7ae359ebe3e121687a7beb249b6c29047bb8466",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.trustcache": "0096f731aa1c0d86578140c01adc388724cb9a3b243e886c464592ecded5fca8",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
-    "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
-    "EFI/UniXNU/unixnu.toml": "de78bff1157c9f16144266fb6c6b0c8063d0e9ac5de012a99dd446ed84fdb94f"
+    "EFI/UniXNU/Payloads/kernel-d32.macho": "2292b887a7d7722e834fcbf601a8d4ec7823349ceaf0d5a0404c7e5737c323eb",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.adt": "8844158315b74f6ef69d6ad4244ea0820e749f4676c9c60c49ed7f35822e9f29",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.trustcache": "2122f1baac3488555008bc54f769ea5c0060dc3af48cf205a0aab7dbe8915897",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.vroot": "28049aa9e77accad412730d2b9bc1a2dc68bcc9fefd7f7e8c47bb558245d6450",
+    "EFI/UniXNU/Payloads/kernel-d32.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1",
+    "EFI/UniXNU/unixnu.toml": "658f07f91ed68b6753edf85f681d8cf69d131aebc304c63c025d2ff4e62a9b17"
   },
   "selected_options": [
     "gaokun-digitizer=1",
     "gaokun-ec=1",
     "gaokun-buttons=1",
     "gaokun-osk=1",
-    "gaokun-osk-fix=1"
+    "gaokun-osk-fix=1",
+    "gaokun-osk-lock=1"
   ],
-  "journal_after": 7713,
-  "journal_sha256_before": "a2a35429fc4a4e6c4a989dcdfd2a89d783528c64f65b32af6ea2581e9f6e1ab7",
+  "journal_after": 7829,
+  "journal_sha256_before": "47236915939d47469b24a896015654f9a540ed748bbcab2bbb166c59b2ed317e",
   "journal_unchanged": true,
   "verified_files": 9,
   "free_bytes_after": 186044416,
@@ -2649,6 +2651,246 @@
         }
       },
       "note": "Owner saw no on-screen keyboard. File install and six trust modules succeeded. Console shows gaokun-osk exec and status 0x6, missing LC_UUID load command. None of 49 samples saw a resident agent or Assistive Control. USB survey only. C0 idle, no DMA or HID test."
+    },
+    {
+      "boot": 7829,
+      "sha256": "47236915939d47469b24a896015654f9a540ed748bbcab2bbb166c59b2ed317e",
+      "records": 94,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 97978,
+      "panics": 0,
+      "resets": 0,
+      "first_windowserver_ms": 27095,
+      "first_login_ms": 27095,
+      "first_finder_ms": 45866,
+      "first_dock_ms": 45866,
+      "pm4_observed": true,
+      "a690_verified": true,
+      "last_completed_cpu_copies": 700,
+      "cover_input": {
+        "host_started_ms": null,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "power_transitions": [],
+      "kernel_sha256": "f018575a1958e6f598fc1a2a2766a44574913ad77d1632759013915d979e6fbd",
+      "menu_sha256": "de78bff1157c9f16144266fb6c6b0c8063d0e9ac5de012a99dd446ed84fdb94f",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-osk=1",
+        "gaokun-osk-fix=1"
+      ],
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "cover": {
+        "stage": 0,
+        "rc": 0,
+        "irq": 0
+      },
+      "last_gpu_submit": [
+        1057,
+        0
+      ],
+      "login_keyboard": {
+        "mode": "install",
+        "file_rc": 0,
+        "console_exec_count": 1,
+        "console_exit_count": 0,
+        "console_missing_lc_uuid": false,
+        "changed": [
+          "agent"
+        ],
+        "samples": 27,
+        "agent_first_ms": 32472,
+        "assist_first_ms": 34702,
+        "both_before_desktop_ms": 34702,
+        "both_samples": 20,
+        "both_with_desktop_first_ms": 52552,
+        "both_with_desktop_last_ms": 97978,
+        "both_with_desktop_samples": 18,
+        "desktop_helper_changes": null
+      },
+      "screen_keyboard_visible": true,
+      "screen_keyboard_visible_locked": false,
+      "typing_verified": false,
+      "peripherals": {
+        "BL": {
+          "stage": 0,
+          "req": 0,
+          "level": 0,
+          "ok": 0,
+          "failed": 0
+        },
+        "EC": {
+          "stage": 4,
+          "read": 11,
+          "err": 0,
+          "pct": 45,
+          "ac": 1,
+          "lid": 1,
+          "edges": 0
+        },
+        "BTN": {
+          "stage": 2,
+          "pon": 389,
+          "up": 423,
+          "events": 5
+        },
+        "COVER": {
+          "stage": 0,
+          "rc": 0,
+          "irq": 0
+        },
+        "HID": {
+          "reg": 0,
+          "ifs": 0,
+          "kb": 0,
+          "pad": 0,
+          "err": 0,
+          "blocked": 0,
+          "btn": 5
+        },
+        "PAD": {
+          "seen": 0,
+          "cfg": 0,
+          "fail": 0,
+          "raw": 0,
+          "wheel": 0,
+          "click": 0,
+          "pipe": 0
+        },
+        "OSK": {
+          "mode": 1,
+          "rc": 0,
+          "changed": 1,
+          "agent": 1,
+          "assist": 1
+        }
+      },
+      "touch_digitizer": {
+        "transport": "I2C",
+        "display_bound": true,
+        "peak_fingers": 1,
+        "multiple_contacts_observed": false,
+        "valid_scans": 0,
+        "rejected_scans": 0,
+        "last_scan_us": 0,
+        "firmware_resets": 0
+      },
+      "scanout": {
+        "blank": 0,
+        "bgra": 0,
+        "bga": 0,
+        "half": 701,
+        "rejected": 0,
+        "reason": 0,
+        "badFmt": 0,
+        "fourcc": 0,
+        "gated": 700,
+        "ahead": 332,
+        "afterGate": 21,
+        "duringCopy": 15,
+        "reuse": 0
+      },
+      "presentation": {
+        "active_profile_copies": 386,
+        "active_scanout_us_per_copy": 13563.7,
+        "active_fence_us_per_copy": 42671.8,
+        "active_publish_us_per_submit": 16040.6,
+        "active_sweep_us_per_submit": 29.7,
+        "unavailable_fence_samples": 13,
+        "active_intervals": 10,
+        "active_ms": 31406,
+        "active_copies": 386,
+        "active_copies_per_second": 12.29,
+        "mean_flush_us": 5233.2,
+        "mean_rotate_us": 8431.0,
+        "half_frames": 700,
+        "gate_ready": true,
+        "gate_checked": 700,
+        "gate_waited": 640,
+        "gate_peak_us": 191899,
+        "display_fence_waits": 640,
+        "display_fence_sum_us_u32": 29396652,
+        "display_waits_at_least_8ms": 471,
+        "gate_slow": 0,
+        "panel_armed": null,
+        "panel_irqs": null,
+        "panel_arm_races": null,
+        "panel_wakes": null,
+        "panel_timer_fallbacks": null,
+        "irq332_flush": 1057,
+        "wait_requests": 5672,
+        "polls": 12932,
+        "polls_incomplete_or_error": 10893,
+        "polls_per_request": 2.28,
+        "wakeups": 576,
+        "deadline_wakes": 6684,
+        "race_avoided": 0
+      },
+      "console_last_ms": 32472,
+      "last_gpu_ring_sample": [
+        93974,
+        971,
+        969
+      ],
+      "last_input": {
+        "EPSS.mode": 3,
+        "EPSS.per": 3,
+        "EPSS.req": [
+          2112000,
+          2400000
+        ],
+        "EPSS.state": [
+          2112000,
+          2400000
+        ],
+        "EPSS.L3": 1689600,
+        "EPSS.temp_dC": 407,
+        "TP.ready": 1,
+        "TP.match": 1,
+        "TP.irq": 371,
+        "TP.pkt": 371,
+        "TP.tip": 361,
+        "TP.hid": 371,
+        "TP.down": 10,
+        "TP.up": 10,
+        "TPERR.bus": 0,
+        "TPERR.len": 0,
+        "TPERR.id": 0,
+        "TPERR.hid": 0,
+        "TPERR.last": 0
+      },
+      "peak_temp_dC": 411,
+      "passive_usb": {
+        "mp": {
+          "released": 0,
+          "used": 14,
+          "role": 1,
+          "clocks": 1023
+        },
+        "c0": {
+          "released": 0,
+          "used": 14,
+          "role": 1,
+          "clocks": 1023
+        },
+        "c1": {
+          "released": 0,
+          "used": 14,
+          "role": 1,
+          "clocks": 1023
+        }
+      },
+      "note": "Owner saw the keyboard briefly, reached the desktop and lost the keyboard on locking. Both processes were sampled before Finder, absent at 45866 ms, then seen together with Finder and Dock from 52552 through 97978 ms. The 18 desktop samples do not establish window visibility, lock timing or typing. No active USB host."
     }
   ],
   "local_timeout_comparison": {
@@ -3629,8 +3871,8 @@
     "kernel": "f018575a1958e6f598fc1a2a2766a44574913ad77d1632759013915d979e6fbd",
     "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
     "deployed": true,
-    "boot_tested": false,
-    "qualification": "D39 UUID repair installed and independently verified on p5 after #7713. Next macOS boot may atomically replace the exact #7713 agent only. No new hardware result or screen keyboard validation yet.",
+    "boot_tested": true,
+    "qualification": "D39 #7829 verified agent upgrade and desktop rendering. Owner reports the keyboard disappeared on locking after seeing the desktop. No confirmed typing.",
     "options": [
       "gaokun-digitizer=1",
       "gaokun-ec=1",
@@ -3664,6 +3906,57 @@
     },
     "verified_files": 9,
     "journal_after": 7713,
-    "journal_unchanged": true
+    "journal_unchanged": true,
+    "observed_boot": 7829,
+    "lock_keyboard_verified": false
+  },
+  "osk_lock_recovery": {
+    "previous_boot": 7829,
+    "qualification": "D39 installed after #7829, p5 independently verified. Await a new macOS boot for the exact-match p9 agent replacement and a manual locked-screen typing check.",
+    "deployed": true,
+    "boot_tested": false,
+    "kernel": "2292b887a7d7722e834fcbf601a8d4ec7823349ceaf0d5a0404c7e5737c323eb",
+    "slot": "EFI/UniXNU/Payloads/kernel-d32.macho",
+    "options": [
+      "gaokun-digitizer=1",
+      "gaokun-ec=1",
+      "gaokun-buttons=1",
+      "gaokun-osk=1",
+      "gaokun-osk-fix=1",
+      "gaokun-osk-lock=1"
+    ],
+    "menu_sha256": "658f07f91ed68b6753edf85f681d8cf69d131aebc304c63c025d2ff4e62a9b17",
+    "trust_sha256": "2122f1baac3488555008bc54f769ea5c0060dc3af48cf205a0aab7dbe8915897",
+    "expected_old_agent_sha256": "f1b724011b568adbbd7e6a0b7a7064c12a429791847e4463b335e8634e925d15",
+    "agent_sha256": "9743fc5b4208fb30c56e95f1f4d782b7de3d95e67d59b78f907cddc3fedafda1",
+    "agent_uuid": "166ec819-b8dd-3b29-a73b-68d8a55d17ef",
+    "plist_sha256": "c7d77ec64801364fabb9bc2f9be93293cff0583df1a7212484c8c5e7cc5b7897",
+    "cdhash": "39822b7358a5c056f1bf2b0fe105d34ea512da87",
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "single_entry_packages": 9,
+      "verified_local_files": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 176,
+      "native_imports": 303,
+      "usb_pipe_methods": 4,
+      "old_kernel_rejected": true,
+      "boot_replays": 17,
+      "rollback_boot": 5331,
+      "rollback_verified_both_slots": true,
+      "plist_unchanged": true,
+      "hardware_adt_unchanged_except_seed": true
+    },
+    "pre_update_verified_files": 9,
+    "pre_update_journal_sha256": "47236915939d47469b24a896015654f9a540ed748bbcab2bbb166c59b2ed317e",
+    "verified_files": 9,
+    "journal_after": 7829,
+    "journal_unchanged": true,
+    "both_fat_chains_verified": true,
+    "free_bytes_after": 186044416,
+    "p5_unmounted": true,
+    "automatic_reboot": false
   }
 }

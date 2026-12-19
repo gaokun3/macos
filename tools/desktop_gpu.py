@@ -103,6 +103,19 @@ def core(ring):
 """,
     )
     if os.environ.get("GK3_BUILD_KIND") == "stable":
+        # These callbacks run inside the original dispatch lock. Invalidate
+        # before quarantining even if publishMapped returns via fail().
+        hook = 'extern "C" void gaokun_publish_window(bool);\n'
+        code = vm.read_text()
+        fail = "poisoned_=true;result_.operation=status;"
+        require(code.count(fail) == 1, "A690 VM quarantine entry changed")
+        vm.write_text(hook + code.replace(fail, "gaokun_publish_window(false);" + fail))
+        publish = "IOReturn status=vm_->publishMapped();"
+        require(s.count(publish) == 1, "A690 publish interval changed")
+        s = hook + s.replace(
+            publish,
+            "gaokun_publish_window(true);\n    " + publish + "\n    gaokun_publish_window(false);",
+        )
         # Mirror the single A690 FIFO's successful user submits. The display
         # reads this for diagnostics only, without entering the global lock.
         issue = "status=ring_->submitFramed(words,word_count,&value);"
@@ -228,6 +241,11 @@ static bool desktopTask() {
         "g.published=true;", "__atomic_store_n(&g.published,true,__ATOMIC_RELEASE);"
     )
     pub.write_text(s + '\n#include "GaokunStats.inc"\n')
+    if os.environ.get("GK3_BUILD_KIND") == "stable":
+        # Reuse the installed Turnip legacy manifest format. This patch
+        # applies to the staged A690 driver only, after the A2a hooks.
+        run("git", "apply", "--no-index", GPU / "cache-scope.patch", cwd=ring)
+        run("git", "apply", "--no-index", GPU / "preflight.patch", cwd=ring)
     return [ring / f"NativeAdreno{name}.cpp" for name in names]
 
 

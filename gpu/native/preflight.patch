@@ -1,0 +1,268 @@
+--- a/NativeAdrenoMemory.h
++++ b/NativeAdrenoMemory.h
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: MIT */
+ #ifndef NATIVE_ADRENO_MEMORY_H
+ #define NATIVE_ADRENO_MEMORY_H
++#include "GaokunPreflight.h"
+ #include <IOKit/IOTypes.h>
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -43,6 +44,9 @@
+     size_t pool_offset_=0;
+     IOReturn maintainImported(size_t offset,size_t bytes,NativeAdrenoCacheOperation);
+ public:
++    static bool reserveZero(gkpreflight::Ticket &, size_t);
++    static void cancelZero(const gkpreflight::Ticket &);
++    IOReturn adoptZero(const gkpreflight::Ticket &, size_t, unsigned);
+     NativeAdrenoMemory()=default;
+     ~NativeAdrenoMemory()=default;
+     NativeAdrenoMemory(const NativeAdrenoMemory &)=delete;
+--- a/NativeAdrenoMemory.cpp
++++ b/NativeAdrenoMemory.cpp
+@@ -56,6 +56,39 @@
+     pool.used-=bytes;native_adreno_pool_stats[3]=(uint32_t)(pool.used>>20);
+ }
+ }
++// Free-list mutation and span allocation remain serialized by g.lock.
++// The reservation has no handle, page table, user mapping or client entry.
++bool NativeAdrenoMemory::reserveZero(gkpreflight::Ticket &t,size_t bytes)
++{
++    if(!pool.descriptor || !pool.virt || !pool.write_combined || bytes>pool.bytes ||
++       !gkpreflight::Ticket::eligible(bytes,12,0))return false;
++    NativeAdrenoCpuState cpu{};
++    if(NativeAdrenoQueryCpu4K(&cpu))return false;
++    size_t offset=0;
++    if(!poolTake(hostBytes(bytes),&offset))return false;
++    t={offset,bytes,hostBytes(bytes),pool.virt+offset,false};
++    return true;
++}
++void NativeAdrenoMemory::cancelZero(const gkpreflight::Ticket &t)
++{
++    poolGive(t.offset,t.padded);
++}
++IOReturn NativeAdrenoMemory::adoptZero(const gkpreflight::Ticket &t,size_t bytes,unsigned bits)
++{
++    if(!t.matches(bytes) || !pool.write_combined || t.padded>pool.bytes ||
++       t.offset>pool.bytes-t.padded || t.address!=pool.virt+t.offset ||
++       !outputWidth(bits) || backed() || spans_ || quarantined_ || device_references_)
++        return kIOReturnNotReady;
++    const uint64_t pa=pool.physical+t.offset,limit=UINT64_C(1)<<bits;
++    if(pa>=limit || t.padded>limit-pa)return kIOReturnUnsupported;
++    spans_=IONewData(NativeAdrenoPhysicalSpan,1);
++    if(!spans_)return kIOReturnNoMemory;
++    span_capacity_=span_count_=1;spans_[0]={0,pa,bytes};
++    mapping_=t.address;bytes_=bytes;pool_offset_=t.offset;
++    pooled_=prepared_=write_combined_=true;
++    native_adreno_pool_stats[1]=native_adreno_pool_stats[1]+1;
++    return kIOReturnSuccess;
++}
+ size_t NativeAdrenoMemory::poolBytes() {return pool.bytes;}
+ uint64_t NativeAdrenoMemory::poolPhysical() {return pool.descriptor?pool.physical:0;}
+ /* int-152: a user BO's pages changed attribute one pmap_set_cache_attributes call at a time (each walks the page's mappings, flushes the
+--- a/NativeAdrenoUserClient.h
++++ b/NativeAdrenoUserClient.h
+@@ -90,8 +90,9 @@
+     /* CPU mappings of the BO of this token that BoCpuMap handed out and BoCpuUnmap has not given back; 0 for no such BO. */
+     uint32_t mappingLeases(uint32_t token) const;
+     IOReturn query(NativeAdrenoAbiParams *);
+-    IOReturn allocBo(const NativeAdrenoAbiBoAlloc *,NativeAdrenoAbiBoAllocReply *);
+-    IOReturn allocBoInner(const NativeAdrenoAbiBoAlloc *,NativeAdrenoAbiBoAllocReply *);
++    bool hasAllocationSlot() {return open_ && live_<entry_count_ && free();}
++    IOReturn allocBo(const NativeAdrenoAbiBoAlloc *,NativeAdrenoAbiBoAllocReply *,const gkpreflight::Ticket *ticket=nullptr);
++    IOReturn allocBoInner(const NativeAdrenoAbiBoAlloc *,NativeAdrenoAbiBoAllocReply *,const gkpreflight::Ticket *);
+     IOReturn mapBo(const NativeAdrenoAbiBoMap *,NativeAdrenoAbiBoMapReply *);
+     /* BoImport: pins the caller's pages. Only the IOKit wrapper can call it, with the calling task; dispatch() refuses the method
+      * because it has no task (the kernel mailbox path cannot import). */
+@@ -112,7 +113,7 @@
+      * methods are unsupported and no output byte is modified on failure. The
+      * IOKit wrapper should only copy these buffers and call this function. */
+     IOReturn dispatch(uint32_t method,const void *input,size_t input_size,
+-        void *output,size_t output_size,const NativeAdrenoRingClock *);
++        void *output,size_t output_size,const NativeAdrenoRingClock *,const gkpreflight::Ticket *ticket=nullptr);
+     static size_t inputSize(uint32_t method);
+     static size_t outputSize(uint32_t method);
+     size_t liveObjects() const;
+--- a/NativeAdrenoUserClient.cpp
++++ b/NativeAdrenoUserClient.cpp
+@@ -172,9 +172,9 @@
+     stats[0]=(uint32_t)live;if(live>stats[1])stats[1]=(uint32_t)live;
+ }
+ IOReturn NativeAdrenoUserClient::allocBo(const NativeAdrenoAbiBoAlloc *request,
+-    NativeAdrenoAbiBoAllocReply *reply)
+-{
+-    const IOReturn status=allocBoInner(request,reply);
++    NativeAdrenoAbiBoAllocReply *reply,const gkpreflight::Ticket *ticket)
++{
++    const IOReturn status=allocBoInner(request,reply,ticket);
+     if(status && request) {
+         volatile uint32_t *stats=clientStats(queue_base_,window_bytes_);
+         stats[2]=stats[2]+1;stats[3]=(uint32_t)status;stats[4]=(uint32_t)request->bytes;
+@@ -183,7 +183,7 @@
+     return status;
+ }
+ IOReturn NativeAdrenoUserClient::allocBoInner(const NativeAdrenoAbiBoAlloc *request,
+-    NativeAdrenoAbiBoAllocReply *reply)
++    NativeAdrenoAbiBoAllocReply *reply,const gkpreflight::Ticket *ticket)
+ {
+     if(!request || !reply)return kIOReturnBadArgument;reply->handle=0;
+     if(!open_)return kIOReturnNotReady;
+@@ -193,6 +193,17 @@
+         return kIOReturnBadArgument;
+     Entry *entry=free();
+     if(!entry)return kIOReturnNoResources;
++    if(ticket) {
++        if(!native_adreno_wc_enabled ||
++           !gkpreflight::Ticket::eligible(request->bytes,request->align_log2,request->contiguous))
++            return kIOReturnBadArgument;
++        const auto adopted=entry->memory.adoptZero(*ticket,request->bytes,output_bits_);
++        if(adopted)return adopted;
++        publish(*entry);
++        entry->mapped=0;entry->iova=0;entry->mapped_state=false;
++        reply->handle=entry->handle;
++        return kIOReturnSuccess;
++    }
+     /* A scattered allocation costs one VM span per physical page (int-030: 16 MiB came back as 4096 single-page spans, the
+      * whole span table), so larger objects try one contiguous run first and fall back to scattered pages unless the
+      * caller demanded contiguity. */
+@@ -477,7 +488,8 @@
+     }
+ }
+ IOReturn NativeAdrenoUserClient::dispatch(uint32_t method,const void *input,
+-    size_t input_size,void *output,size_t output_size,const NativeAdrenoRingClock *clock)
++    size_t input_size,void *output,size_t output_size,const NativeAdrenoRingClock *clock,
++    const gkpreflight::Ticket *ticket)
+ {
+     struct Tally {
+         uint32_t method;uint64_t began;IOReturn *result;const NativeAdrenoRingClock *clock;
+@@ -513,7 +525,7 @@
+         NativeAdrenoAbiBoAlloc request{};
+         memcpy(&request,input,sizeof(request));
+         NativeAdrenoAbiBoAllocReply reply{};
+-        status=allocBo(&request,&reply);
++        status=allocBo(&request,&reply,ticket);
+         if(!status)memcpy(output,&reply,sizeof(reply));
+         break;
+     }
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -166,6 +166,7 @@
+ class AGXDeviceUserClient : public IOUserClient {
+     OSDeclareDefaultStructors(AGXDeviceUserClient)
+     bool live_=false;
++    bool draining_=false,clearing_=false; // g.lock only
+     bool handoffOnly_=false;
+     bool kernel_=false;
+     NativeAdrenoUserClient *core_=nullptr;   /* own core; deleted in free(), so a call that raced the close sees live_ false, never freed memory */
+@@ -292,6 +293,11 @@
+ }
+ IOReturn AGXDeviceUserClient::clientClose()
+ {
++    if(gkpreflight::gate.active()) {
++        IOLockLock(g.lock);
++        draining_=true;
++        IOLockUnlock(g.lock);
++    }
+     dropViews(0);
+     IOLockLock(g.lock);
+     IOReturn status=kIOReturnSuccess;
+@@ -400,6 +406,7 @@
+ /* Fence waits as the callers see them (int-147; method 6's own statistics count every poll): [0] waits, [1] us waited in total, [2] pauses
+  * taken outside the connection lock, [3] the longest wait in us. */
+ extern "C" {volatile uint64_t native_adreno_wait_outer[4];}
++extern "C" volatile uint32_t native_adreno_wc_enabled;
+ static IOReturn runCore(AGXDeviceUserClient *connection,uint32_t method,const void *input,size_t input_size,void *output,size_t output_size)
+ {
+     if(method==NativeAdrenoMethodSetMetadata && input && input_size==sizeof(NativeAdrenoAbiMetadata)) {
+@@ -416,8 +423,10 @@
+      * kernel is attributable to one ABI method. */
+     native_adreno_metal_diag.inflight=method+1;
+     native_adreno_metal_diag.inflight_since_calls=native_adreno_metal_diag.calls;
+-    IOReturn status;
+-    if(method==NativeAdrenoMethodWaitFence && connection->live_ && input && input_size==sizeof(NativeAdrenoAbiWaitFence) && g.clock.now_us) {
++    IOReturn status=kIOReturnNotReady;
++    auto &pf=gkpreflight::gate;
++    bool retained=false;
++    if(method==NativeAdrenoMethodWaitFence && input && input_size==sizeof(NativeAdrenoAbiWaitFence) && g.clock.now_us) {
+         /* int-147: a fence wait polls under the lock but pauses outside it. int-146 slept inside the lock (up to the caller's 1 ms slice per
+          * call), so every other thread's submit, map or allocation waited for the GPU to finish unrelated work: a frame could not be queued
+          * while the previous one ran. Each poll is the core's own zero-timeout wait (same checks, retirement and statistics); the pause is the
+@@ -425,6 +434,8 @@
+         NativeAdrenoAbiWaitFence poll{};
+         memcpy(&poll,input,sizeof(poll));
+         const uint64_t timeout_us=poll.timeout_ns/1000,began=g.clock.now_us(g.clock.cookie);
++        const bool watch=timeout_us && pf.active();
++        if(watch)pf.add(gkpreflight::WaitAttempt);
+         poll.timeout_ns=0;
+         uint64_t waited=0;
+         for(;;) {
+@@ -437,17 +448,67 @@
+             if(status!=kIOReturnTimeout || waited>=timeout_us)break;
+             native_adreno_wait_outer[2]=native_adreno_wait_outer[2]+1;
+             if(!gaokun_await_flush(epoch,timeout_us-waited))break;
+-        }
++            // After a coalesced timeout only, sample the pinned CP word.
++            // The next poll ALWAYS uses the owning client's real wait path.
++            if(watch && timeout_us-waited>1000 && gaokun_flush_epoch()==epoch) {
++                uint32_t value=0;
++                if(!g.ring->fenceValue(&value)) {
++                    waited=g.clock.now_us(g.clock.cookie)-began;
++                    if(waited<timeout_us && gkpreflight::deferPoll(poll.fence,value,
++                            timeout_us-waited,gaokun_flush_epoch()!=epoch,false)) {
++                        pf.add(gkpreflight::WaitSkipped);
++                        (void)gaokun_await_flush(epoch,timeout_us-waited);
++                    }
++                }
++            }
++        }
++        if(watch)pf.add(!status?gkpreflight::WaitDone:status==kIOReturnTimeout?
++                        gkpreflight::WaitTimeout:gkpreflight::WaitErr);
+         native_adreno_wait_outer[0]=native_adreno_wait_outer[0]+1;native_adreno_wait_outer[1]=native_adreno_wait_outer[1]+waited;
+         if(waited>native_adreno_wait_outer[3])native_adreno_wait_outer[3]=waited;
+     } else {
+         IOLockLock(g.lock);
+-        status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;
++        bool handled=false;
++        if(method==NativeAdrenoMethodBoAlloc && input && output && pf.active() &&
++           input_size==sizeof(NativeAdrenoAbiBoAlloc) && output_size==sizeof(NativeAdrenoAbiBoAllocReply) &&
++           connection->live_ && !connection->kernel_ && !connection->draining_ &&
++           !connection->clearing_ && native_adreno_wc_enabled && g.clock.now_us) {
++            NativeAdrenoAbiBoAlloc request{};
++            memcpy(&request,input,sizeof(request));
++            if(gkpreflight::Ticket::eligible(request.bytes,request.align_log2,request.contiguous) &&
++               connection->core_->hasAllocationSlot()) {
++                gkpreflight::Ticket t{};
++                status=kIOReturnNotReady;
++                handled=t.run(pf,
++                    [&](auto &ticket){return NativeAdrenoMemory::reserveZero(ticket,request.bytes);},
++                    [&](){connection->retain();retained=true;connection->clearing_=true;IOLockUnlock(g.lock);},
++                    [&](void *p,size_t n){
++                        const auto before=g.clock.now_us(g.clock.cookie);
++                        bzero(p,n);
++                        __asm__ volatile("dsb sy":::"memory");
++                        pf.add(gkpreflight::ClearUs,g.clock.now_us(g.clock.cookie)-before);
++                    },
++                    [&](){IOLockLock(g.lock);connection->clearing_=false;},
++                    [&](const auto &ticket){
++                        if(!connection->live_ || connection->draining_) {
++                            pf.add(gkpreflight::RaceClosed);
++                            return false;
++                        }
++                        status=connection->core_->dispatch(method,&request,sizeof(request),
++                            output,output_size,&g.clock,&ticket);
++                        return status==kIOReturnSuccess;
++                    },
++                    [](const auto &ticket){NativeAdrenoMemory::cancelZero(ticket);});
++                if(!handled)pf.add(gkpreflight::AllocPrepFail);
++            }
++        }
++        if(!handled)status=connection->live_?connection->core_->dispatch(method,input,input_size,output,output_size,&g.clock):kIOReturnNotReady;
+         if(method==NativeAdrenoMethodBoMap && !status && connection->live_ && !connection->kernel_)
+             if(NativeAdrenoClientRecord *record=clientRecord(connection->name_))
+                 if(connection->core_->windowPeak()>>20>record->peak_mib)record->peak_mib=uint32_t(connection->core_->windowPeak()>>20);
+         IOLockUnlock(g.lock);
+     }
++    if(retained)connection->release();
+     native_adreno_metal_diag.inflight=0;
+     native_adreno_metal_diag.calls=native_adreno_metal_diag.calls+1;
+     native_adreno_metal_diag.last_selector=method;

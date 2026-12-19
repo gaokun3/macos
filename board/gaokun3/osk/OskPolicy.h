@@ -50,19 +50,48 @@ static inline bool erhai_osk_is_external_keyboard(bool builtIn, uint32_t vendorI
            erhai_osk_streq(transport, "Bluetooth Low Energy");
 }
 
-static inline bool gaokun_osk_boot(const char *args) {
+static inline bool gaokun_osk_flag(const char *args, const char *key) {
     if (!args) return false;
+    const size_t len = strlen(key);
     unsigned matches = 0;
     while (*args) {
         args += strspn(args, " \t\r\n");
         const size_t n = strcspn(args, " \t\r\n");
-        if (n >= 11 && !memcmp(args, "gaokun-osk=", 11)) {
-            if (n != 12 || args[11] != '1') return false;
+        if (n >= len && !memcmp(args, key, len)) {
+            if (n != len + 1 || args[len] != '1') return false;
             ++matches;
         }
         args += n;
     }
     return matches == 1;
+}
+
+static inline bool gaokun_osk_boot(const char *args) {
+    return gaokun_osk_flag(args, "gaokun-osk=");
+}
+
+// A preference is not evidence of a visible panel. One recovery per confirmed
+// lock, even if loginwindow posts more than one notification for the transition.
+typedef struct {
+    bool locked;
+    bool requested;
+    unsigned generation;
+} GaokunOskLock;
+
+static inline void gaokun_osk_transition(GaokunOskLock *s, bool locked) {
+    if (s->locked == locked) return;
+    ++s->generation;
+    s->locked = locked;
+    s->requested = false;
+}
+
+enum GaokunPanel { GK_PANEL_UNKNOWN, GK_PANEL_PRESENT, GK_PANEL_MISSING };
+static inline bool gaokun_osk_recover(GaokunOskLock *s, unsigned generation,
+    bool hasKeyboard, bool enabled, bool shared, enum GaokunPanel panel) {
+    if (generation != s->generation || !s->locked || s->requested ||
+        hasKeyboard || !enabled || shared || panel != GK_PANEL_MISSING) return false;
+    s->requested = true;
+    return true;
 }
 
 // Without a physical keyboard the on-screen keyboard is the only way to type, at the login window too, so it comes
