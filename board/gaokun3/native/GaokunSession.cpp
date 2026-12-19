@@ -231,7 +231,9 @@ void run(void *,wait_result_t) {
     const bool oskLock=enabled("gaokun-osk-lock");
     const bool gpuStats=enabled("gaokun-gpu-stats");
     const bool gpuDcvs=gpuStats && enabled("gaokun-gpu-dcvs");
-    const bool wifiProbe=enabled("gaokun-wifi");
+    unsigned wifiMode=0;
+    const bool wifiProbe=PE_parse_boot_argn("gaokun-wifi",&wifiMode,sizeof(wifiMode)) &&
+        (wifiMode==1 || wifiMode==2);
     const bool se6=enabled("gaokun-se6-probe") && !enabled("gaokun-touch-spi");
     static char surveyRows[2][96];
     unsigned assistChanges=0;
