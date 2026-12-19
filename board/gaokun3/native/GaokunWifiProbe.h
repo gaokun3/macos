@@ -210,8 +210,14 @@ struct NonDeduced {
 // Strict W1 read-only probe of SC8280XP PCIe4 -> WCN6855 hw2.1 (17cb:1103).
 // Stops immediately if PCIe4 is unpowered, link is down, RC or endpoint BME
 // is already set, PCI ID mismatches, or BAR0/MHI/BHI bounds are invalid.
-template <typename Bus>
-const char *probeReadOnly(Bus &bus, Report &r, typename NonDeduced<Bus>::type *dbi = nullptr) {
+// When `cfgWrite` is non-null (W2 mode, gaokun-wifi=2), and the endpoint only
+// lacks kCmdMem (with BME=0, RC decode=1, and an existing active MEM ATU),
+// temporarily sets ONLY kCmdMem on CFG0+0x04, reads BAR0 MHI/BHI read-only,
+// and unconditionally restores CFG0+0x04 before returning.
+template <typename Bus, typename CfgBus = Bus>
+const char *probeInternal(Bus &bus, Report &r,
+                          typename NonDeduced<Bus>::type *dbi,
+                          CfgBus *cfgWrite) {
     r = {};
 
     // 1. TLMM GPIO snapshot (read-only).
@@ -299,7 +305,8 @@ const char *probeReadOnly(Bus &bus, Report &r, typename NonDeduced<Bus>::type *d
     const uint32_t kind = r.bar & 7U;
     if ((kind != 0U && kind != 4U) || (kind == 4U && bus.read(0x14U) != 0U)) return "bar-type";
     const uint32_t addr = r.bar & ~0xfU;
-    if (!addr || (addr & 0xfffU) || !rcDecode || !(r.epCommand & kCmdMem)) return "decode";
+    const bool needEpMem = !(r.epCommand & kCmdMem);
+    if (!addr || (addr & 0xfffU) || !rcDecode || (needEpMem && !cfgWrite)) return "decode";
     const uint32_t bridgeLimit = bridge | 0xfffffU;
     if (addr < ((bridge & 0xfff0U) << 16) || addr > bridgeLimit) return "bridge-mem";
 
@@ -321,16 +328,48 @@ const char *probeReadOnly(Bus &bus, Report &r, typename NonDeduced<Bus>::type *d
         r.mapLen = static_cast<uint32_t>(span);
     }
     if (r.mapped) {
+        if (needEpMem && cfgWrite) {
+            // W2 gated path: temporarily enable ONLY kCmdMem (BME stays 0),
+            // read BAR0 MHI/BHI via read-only bus, then restore CFG0+0x04.
+            if (!cfgWrite->map(kCfgBase, kCfgSize)) return "cfg-rw";
+            if (cfgWrite->read(0x00U) != kExpectedId) return "device";
+            const uint32_t origCmd = cfgWrite->read(0x04U) & 0xffffU;
+            if (origCmd != r.epCommand || (origCmd & kCmdBme)) return "ep-command";
+            if (cfgWrite->read(0x10U) != r.bar || (kind == 4U && cfgWrite->read(0x14U))) return "bar-changed";
+            const uint32_t wantCmd = origCmd | kCmdMem;
+            cfgWrite->write(0x04U, wantCmd);
+            const uint32_t activeCmd = cfgWrite->read(0x04U) & 0xffffU;
+            const char *res = "ep-enable";
+            if ((activeCmd & (kCmdMem | kCmdBme)) == kCmdMem &&
+                cfgWrite->read(0x10U) == r.bar && (kind != 4U || cfgWrite->read(0x14U) == 0U)) {
+                r.epCommand = activeCmd;
+                res = readMhiBhi(bus, r);
+            }
+            cfgWrite->write(0x04U, origCmd);
+            const uint32_t restoredCmd = cfgWrite->read(0x04U) & 0xffffU;
+            if (restoredCmd != origCmd) return "ep-restore";
+            return res;
+        }
         if ((bus.read(0x04U) & (kCmdMem | kCmdBme)) != kCmdMem) return "ep-command";
         if (bus.read(0x10U) != r.bar || (kind == 4U && bus.read(0x14U))) return "bar-changed";
         return readMhiBhi(bus, r);
     }
 #if !defined(KERNEL) && !defined(GK3_MAIN)
-    return dbi ? temporaryProbe(bus, *dbi, r, addr) : "mem-atu";
+    return (dbi && !needEpMem) ? temporaryProbe(bus, *dbi, r, addr) : "mem-atu";
 #else
     (void)dbi;
     return "mem-atu";
 #endif
+}
+
+template <typename Bus>
+const char *probeReadOnly(Bus &bus, Report &r, typename NonDeduced<Bus>::type *dbi = nullptr) {
+    return probeInternal<Bus, Bus>(bus, r, dbi, nullptr);
+}
+
+template <typename Bus, typename CfgBus>
+const char *probeWithEpMem(Bus &bus, CfgBus &cfgWrite, Report &r) {
+    return probeInternal<Bus, CfgBus>(bus, r, nullptr, &cfgWrite);
 }
 
 inline size_t formatLine(const char *result, const Report &r, char *buf, size_t n) {

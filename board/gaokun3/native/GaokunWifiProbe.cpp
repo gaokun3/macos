@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// GaokunWifiProbe.cpp: Kernel wrapper for W1 read-only WCN6855 PCIe4 / MHI / BHI
+// GaokunWifiProbe.cpp: Kernel wrapper for W1/W2 WCN6855 PCIe4 / MHI / BHI
 // probe on Huawei MateBook E Go (SC8280XP). Strictly boot-arg gated:
-//   gaokun-wifi=1  -> pure read-only probe (existing ATU mappings only)
-// No temporary ATU fallback. Mode 2 is reserved and not reachable here.
+//   gaokun-wifi=1  -> pure read-only probe (zero writes, existing ATU only)
+//   gaokun-wifi=2  -> reversible EP MSE-only toggle (BME=0, zero DMA/SMMU/ATU
+//                     writes) to read BAR0 MHI/BHI, then restores EP command.
 // Default off (0). Never sets BME, never allocates DMA, never modifies BAR0/ASPM.
 #include "GaokunWifiProbe.h"
 #include "GaokunWifiSmmu.h"
@@ -17,24 +18,64 @@ extern "C" void gaokun_wifi_inventory(char *,size_t);
 
 namespace {
 
-// Share the checked PCIe identity, but never call W2 from this W1 worker.
 static_assert(GaokunWifi::Smmu::kWifiSid == GaokunWifi::kExpectedSid);
 static_assert(GaokunWifi::Smmu::kWifiL1 == 0x601U);
+
+// Strictly scoped CFG0 command-register writer for W2 (gaokun-wifi=2).
+// Can ONLY map kCfgBase/kCfgSize and ONLY write offset 0x04 with BME=0.
+struct CfgCommandBus {
+    IOMemoryMap *window = nullptr;
+    ~CfgCommandBus() {
+        if (window) window->release();
+    }
+    bool map(uint32_t address, uint32_t length) {
+        if (address != GaokunWifi::kCfgBase || length != GaokunWifi::kCfgSize) return false;
+        if (window) {
+            window->release();
+            window = nullptr;
+        }
+        IODeviceMemory *mem = IODeviceMemory::withRange(address, length);
+        window = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        if (mem) mem->release();
+        return window && window->getVirtualAddress() && window->getPhysicalAddress() == address &&
+               window->getLength() == length &&
+               (window->getMapOptions() & kIOMapCacheMask) == kIOMapInhibitCache;
+    }
+    uint32_t read(unsigned offset) const {
+        if (!window || (offset & 3U) || uint64_t(offset) + 4 > window->getLength()) return UINT32_MAX;
+        const auto v = reinterpret_cast<volatile const uint32_t *>(window->getVirtualAddress())[offset / 4U];
+        __asm__ volatile("dsb ld" ::: "memory");
+        return v;
+    }
+    void write(unsigned offset, uint32_t value) {
+        // Hard hardware-enforced guard: only PCI Command (0x04), never BME, never upper bits.
+        if (!window || offset != 0x04U || (value & GaokunWifi::kCmdBme) || (value & ~0xffffU)) return;
+        reinterpret_cast<volatile uint32_t *>(window->getVirtualAddress())[offset / 4U] = value;
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+};
 
 char gInventory[96] = {};
 GaokunWifi::Report gReport = {};
 const char *gStatus = nullptr;
+unsigned gMode = 0U;
 constexpr char kPending[] = "pending";
 char gSummary[256] = {};
 
 void wifiProbeWorker(void *, wait_result_t) {
-    thread_set_thread_name(current_thread(), "gaokun-wifi-w1");
+    thread_set_thread_name(current_thread(), gMode == 2U ? "gaokun-wifi-w2" : "gaokun-wifi-w1");
     {
         gaokun::ReadBus bus;
         gaokun_wifi_inventory(gInventory,sizeof(gInventory));
-        const char *result = GaokunWifi::probeReadOnly(bus, gReport);
+        const char *result = nullptr;
+        if (gMode == 2U) {
+            CfgCommandBus cfgWrite;
+            result = GaokunWifi::probeWithEpMem(bus, cfgWrite, gReport);
+        } else {
+            result = GaokunWifi::probeReadOnly(bus, gReport);
+        }
         GaokunWifi::formatLine(result, gReport, gSummary, sizeof(gSummary));
-        IOLog("[GAOKUN-WIFI] %s\n", gSummary);
+        IOLog("[GAOKUN-WIFI] mode=%u %s\n", gMode, gSummary);
         __atomic_store_n(&gStatus, result, __ATOMIC_RELEASE);
     }
     thread_terminate(current_thread());
@@ -46,12 +87,13 @@ extern "C" void gaokun_wifi_w1_probe(void);
 extern "C" unsigned gaokun_wifi_w1_rows(char (*)[96]);
 extern "C" void gaokun_wifi_w1_probe(void) {
     unsigned mode = 0U;
-    if (!PE_parse_boot_argn("gaokun-wifi", &mode, sizeof(mode)) || mode != 1U)
+    if (!PE_parse_boot_argn("gaokun-wifi", &mode, sizeof(mode)) || (mode != 1U && mode != 2U))
         return;
     const char *expected = nullptr;
     if (!__atomic_compare_exchange_n(&gStatus, &expected, kPending, false,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return;
+    gMode = mode;
 
     thread_t thread = THREAD_NULL;
     if (kernel_thread_start(wifiProbeWorker, nullptr, &thread) == KERN_SUCCESS) {

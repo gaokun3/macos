@@ -108,6 +108,7 @@ def options(raw):
                 or token == "gaokun-cover=2"
                 or token == "gaokun-osk=2"
                 or token == GPU_CACHE + "=2"
+                or token == WIFI_PROBE + "=2"
                 or token == D30_MASKED_BSD
             ),
             "invalid or duplicate board option " + token,

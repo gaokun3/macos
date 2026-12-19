@@ -373,12 +373,79 @@ void testSafetyRejections() {
     }
 }
 
+void testW2EpMemToggleAndRestore() {
+    // Mirrors Boot #8748 real hardware state: RC=3 (MEM+IO), EP=0 (MEM=0, BME=0),
+    // BAR0=0x31c00004 covered by existing ATU2 MEM window.
+    auto hw = makeBaselineHw(/*mapMemAtu=*/true);
+    hw.set(kDbiBase + 0x04U, 3U);
+    hw.set(kCfgBase + 0x04U, 0U);
+
+    // 1. W1 pure RO still stops cleanly at "decode" with zero writes.
+    {
+        MockBus roBus{&hw, 0, 0, false, false};
+        Report r = {};
+        assert(strcmp(probeReadOnly(roBus, r), "decode") == 0);
+        assert(hw.writes.empty());
+    }
+
+    // 2. W2 enables ONLY kCmdMem on CFG0+0x04, reads BAR0 MHI/BHI, and restores EP=0.
+    {
+        MockBus roBus{&hw, 0, 0, false, false};
+        MockBus cfgBus{&hw, 0, 0, false, true};
+        Report r = {};
+        const char *res = probeWithEpMem(roBus, cfgBus, r);
+        assert(strcmp(res, "ready") == 0);
+        assert(r.epCommand == kCmdMem);
+        assert(r.mhiVer == 0x01000000U && r.bhiEe == 0x2U && r.tcsrSoc == 0x40072100U);
+        assert(r.temporary == 0U);
+        assert(hw.writes.size() == 2U);
+        assert(hw.writes[0].pa == kCfgBase + 0x04U && hw.writes[0].val == kCmdMem);
+        assert(hw.writes[1].pa == kCfgBase + 0x04U && hw.writes[1].val == 0U);
+        assert(hw.get(kCfgBase + 0x04U) == 0U);
+    }
+
+    // 3. W2 still restores EP=0 even if BAR0 MHI read returns invalid.
+    {
+        auto hwBad = hw;
+        hwBad.writes.clear();
+        hwBad.set(0x30400000U + kMhiVer, UINT32_MAX);
+        MockBus roBus{&hwBad, 0, 0, false, false};
+        MockBus cfgBus{&hwBad, 0, 0, false, true};
+        Report r = {};
+        assert(strcmp(probeWithEpMem(roBus, cfgBus, r), "mhi-invalid") == 0);
+        assert(hwBad.get(kCfgBase + 0x04U) == 0U);
+        assert(hwBad.writes.size() == 2U);
+    }
+
+    // 4. W2 rejects EP BME=1 or missing MEM ATU with ZERO writes.
+    {
+        auto hwBme = hw;
+        hwBme.writes.clear();
+        hwBme.set(kCfgBase + 0x04U, kCmdBme);
+        MockBus roBus{&hwBme, 0, 0, false, false};
+        MockBus cfgBus{&hwBme, 0, 0, false, true};
+        Report r = {};
+        assert(strcmp(probeWithEpMem(roBus, cfgBus, r), "ep-bme") == 0);
+        assert(hwBme.writes.empty());
+    }
+    {
+        auto hwNoAtu = makeBaselineHw(/*mapMemAtu=*/false);
+        hwNoAtu.set(kCfgBase + 0x04U, 0U);
+        MockBus roBus{&hwNoAtu, 0, 0, false, false};
+        MockBus cfgBus{&hwNoAtu, 0, 0, false, true};
+        Report r = {};
+        assert(strcmp(probeWithEpMem(roBus, cfgBus, r), "mem-atu") == 0);
+        assert(hwNoAtu.writes.empty());
+    }
+}
+
 } // namespace
 
 int main() {
     testHappyExistingAtu();
     testHappyTemporaryAtuAndFullRestore();
     testSafetyRejections();
-    puts("PASS host W1: existing ATU, invalid/overlapping windows, BME and BHI bounds");
+    testW2EpMemToggleAndRestore();
+    puts("PASS host W1/W2: existing ATU, W2 EP MSE toggle/restore, BME and BHI bounds");
     return 0;
 }

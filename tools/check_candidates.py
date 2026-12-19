@@ -388,8 +388,8 @@ def check():
     with tempfile.TemporaryDirectory() as temp:
         for name in (
             "wifi_w1_host", "wifi_w2_smmu_host", "gpu_preflight", "geni_spi_host",
-            "gpu_present_pin", "gpu_gmu_acd", "himax_filter_host", "wifi_w3_mhi_host",
-            "wifi_w3_rings_host",
+            "gpu_present_pin", "gpu_gmu_acd", "himax_filter_host", "himax_spi_retry_host",
+            "landscape_viewport_host", "wifi_w3_mhi_host", "wifi_w3_rings_host",
         ):
             binary = temp + "/" + name
             run("xcrun", "clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
@@ -440,7 +440,12 @@ def check():
                 trial = tomllib.loads(menu(release, single=True, flags=token).decode())
                 require(trial["entry"][0]["args"] == original + " " + token,
                         "DCVS changed unrelated flags")
-            for option in (GPU_FENCE, GPU_STATS, WIFI_PROBE, GPU_PREFLIGHT, SE6_PROBE):
+            for value in (0, 1, 2):
+                token = f"{WIFI_PROBE}={value}"
+                trial = tomllib.loads(menu(release, single=True, flags=token).decode())
+                require(trial["entry"][0]["args"] == original + " " + token,
+                        "Wi-Fi probe changed unrelated flags")
+            for option in (GPU_FENCE, GPU_STATS, GPU_PREFLIGHT, SE6_PROBE):
                 for value in (0, 1):
                     token = f"{option}={value}"
                     trial = tomllib.loads(menu(release, single=True, flags=token).decode())
@@ -468,13 +473,14 @@ def check():
                 ("D38", f"{GPU_DCVS}=0"),
                 ("D38", f"{GPU_CACHE}=1"),
                 ("D38", f"{WIFI_PROBE}=1"),
+                ("D38", f"{WIFI_PROBE}=2"),
                 ("D38", f"{GPU_PREFLIGHT}=1"),
                 ("D38", f"{SE6_PROBE}=1"),
                 ("D38", f"gaokun-digitizer=1 {TOUCH_SPI}=1"),
                 (release, f"{TOUCH_SPI}=1"),
                 (release, f"gaokun-digitizer=1 {locked} {TOUCH_SPI}=1 {SE6_PROBE}=1"),
                 (release, f"{GPU_PREFLIGHT}=2"),
-                (release, f"{WIFI_PROBE}=2"),
+                (release, f"{WIFI_PROBE}=3"),
                 (release, f"{WIFI_PROBE}=1 {WIFI_PROBE}=0"),
                 (release, f"{GPU_CACHE}=3"),
                 (release, f"{GPU_CACHE}=2 {GPU_CACHE}=1"),
