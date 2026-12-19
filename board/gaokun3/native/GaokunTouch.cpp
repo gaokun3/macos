@@ -311,7 +311,7 @@ bool runSpi() {
 #if GK3_MAIN
             // A reset, transport loss or persistent corrupt frame must
             // leave a working input path without registering a second HID.
-            if(count==-3 || ++consecutiveFailures>=3)break;
+            if(count==-3 || ++consecutiveFailures>=8)break;
 #else
             if(count==-3)break;
 #endif

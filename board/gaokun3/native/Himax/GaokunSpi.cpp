@@ -140,9 +140,9 @@ int sampleSpi(GkContact contacts[10]) {
     if(!bus.solver || !bus.claimed)return -1;
     SpiRetryOutcome outcome=kSpiBadFrame;
     const int rc=sampleSpiWithRetry(
-        3,0,
+        5,4,
         [&]{return readAndDecodeOnce(contacts,nullptr);},
-        [](unsigned){},
+        [](unsigned ms){IOSleep(ms);},
         outcome);
     if(outcome==kSpiOk)GaokunTouchStats::bump(gTouch.rawOk);
     else if(outcome==kSpiFwReset)GaokunTouchStats::bump(gTouch.fwReset);
