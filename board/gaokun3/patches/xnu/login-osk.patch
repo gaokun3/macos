@@ -1,9 +1,10 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -9617,6 +9617,100 @@
+@@ -9617,6 +9617,175 @@
  	native_bindfs_boot_mount = 0;
  	return error;
  }
++#include <sys/stdio.h>
 +/* Fixed paths in the validated owner Data mount. PID 1, before user launch.
 + * An existing file is accepted only when its bytes, mode, type, link count
 + * and owner match. Never overwrite a foreign file, even on rollback. */
@@ -34,6 +35,56 @@
 +	return error;
 +}
 +
++/* The original #7713 image is the only permitted replacement target.
++ * Match the entire signed file, not just the name or its code directory. */
++static int
++gaokun_osk_legacy(const char *path, mount_t data)
++{
++	static const uint8_t expected[SHA256_DIGEST_LENGTH] = {
++		0x72,0xe7,0x9d,0xf3,0x62,0x01,0xc0,0x18,0x1e,0x11,0x85,0x18,0x64,0x2b,0x9e,0x4a,
++		0x82,0xad,0x6f,0xda,0x48,0x6b,0xe2,0xf9,0xf7,0xb6,0x2b,0xbd,0x81,0x08,0x62,0x92
++	};
++	const int length = 37376;
++	vfs_context_t ctx = vfs_context_current();
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++	if (error) return error;
++	struct vnode_attr va;
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_uid);
++	VATTR_WANTED(&va, va_nlink);
++	VATTR_WANTED(&va, va_mode);
++	VATTR_WANTED(&va, va_data_size);
++	if (vnode_mount(vp) != data || vnode_vtype(vp) != VREG ||
++	    vnode_getattr(vp, &va, ctx) || !VATTR_IS_SUPPORTED(&va, va_uid) ||
++	    !VATTR_IS_SUPPORTED(&va, va_mode) || !VATTR_IS_SUPPORTED(&va, va_nlink) ||
++	    !VATTR_IS_SUPPORTED(&va, va_data_size) || va.va_uid || va.va_nlink != 1 ||
++	    (va.va_mode & 07777) != 0755 || va.va_data_size != (uint64_t)length) {
++		vnode_put(vp);
++		return EEXIST;
++	}
++	uint8_t *bytes = kalloc_data(length, Z_WAITOK);
++	if (!bytes) {
++		vnode_put(vp);
++		return ENOMEM;
++	}
++	int resid = 0;
++	error = vn_rdwr(UIO_READ, vp, (caddr_t)bytes, length, 0, UIO_SYSSPACE, 0,
++	    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++	if (!error && resid) error = EIO;
++	if (!error) {
++		SHA256_CTX sha;
++		uint8_t hash[SHA256_DIGEST_LENGTH];
++		SHA256_Init(&sha);
++		SHA256_Update(&sha, bytes, length);
++		SHA256_Final(hash, &sha);
++		if (memcmp(hash, expected, sizeof(hash))) error = EEXIST;
++	}
++	kfree_data(bytes, length);
++	vnode_put(vp);
++	return error;
++}
++
 +static int
 +gaokun_osk_prepare(proc_t p, user_addr_t scratch, mount_t data, unsigned action)
 +{
@@ -47,13 +98,16 @@
 +		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/LaunchAgents/org.gaokun3.osk.plist"
 +	};
 +	const int modes[] = {0755, 0644};
++	static const char staging[] = NATIVE_OWNER_DATA_MOUNT_POINT "/Library/Gaokun3/.gaokun-osk.uuid-new";
++	unsigned fix = 0;
++	bool migrate = action == 1 && PE_parse_boot_argn("gaokun-osk-fix", &fix, sizeof(fix)) && fix == 1;
 +	vfs_context_t ctx = vfs_context_current();
 +	user_addr_t name = scratch + 0xc00;
 +	int32_t result = 0;
 +	int error;
 +	for (unsigned i = 0; i < 3; ++i) {
 +		error = gaokun_osk_check(dirs[i], data, NULL, 0, 0);
-+		if (error == ENOENT && i && action == 1) {
++		if (error == ENOENT && i && action == 1 && !migrate) {
 +			struct mkdir_args mk = { .path = name, .mode = 0755 };
 +			if ((error = copyout(dirs[i], name, strlen(dirs[i]) + 1))) return error;
 +			if ((error = mkdir(p, &mk, &result)) && error != EEXIST) return error;
@@ -68,7 +122,16 @@
 +		bytes[i] = gaokun_osk_item(i, &lengths[i]);
 +		if (!bytes[i] || !lengths[i] || lengths[i] > 131072) return EINVAL;
 +		status[i] = gaokun_osk_check(paths[i], data, bytes[i], lengths[i], modes[i]);
-+		if (status[i] && status[i] != ENOENT) return status[i];
++		if (migrate && i == 0 && status[i] == EEXIST) continue;
++		if (status[i] && (migrate || status[i] != ENOENT)) return status[i];
++	}
++	/* Repair only after the unchanged LaunchAgent and both directories
++	 * have been verified. Interrupted staging may resume only on a byte match. */
++	if (migrate) {
++		if (!status[0]) return 0;
++		if ((error = gaokun_osk_legacy(paths[0], data))) return error;
++		status[0] = gaokun_osk_check(staging, data, bytes[0], lengths[0], modes[0]);
++		if (status[0] && status[0] != ENOENT) return status[0];
 +	}
 +	for (unsigned step = 0; step < 2; ++step) {
 +		const unsigned i = action == 1 ? step : 1 - step;
@@ -79,8 +142,9 @@
 +			if ((error = unlink(p, &del, &result))) return error;
 +		} else {
 +			if (!status[i]) continue;
++			const char *destination = migrate ? staging : paths[i];
 +			vnode_t vp = NULLVP;
-+			error = vnode_open(paths[i], O_CREAT | O_EXCL | FWRITE, modes[i], VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++			error = vnode_open(destination, O_CREAT | O_EXCL | FWRITE, modes[i], VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
 +			if (error) return error;
 +			int resid = 0;
 +			if (vnode_mount(vp) != data || vnode_vtype(vp) != VREG) error = EPERM;
@@ -90,10 +154,21 @@
 +			if (!error) error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
 +			int close_error = vnode_close(vp, FWRITE, ctx);
 +			if (!error) error = close_error;
-+			if (!error) error = gaokun_osk_check(paths[i], data, bytes[i], lengths[i], modes[i]);
++			if (!error) error = gaokun_osk_check(destination, data, bytes[i], lengths[i], modes[i]);
 +			if (error) return error;
 +		}
-+		gaokun_osk_changed |= 1u << i;
++		if (!migrate) gaokun_osk_changed |= 1u << i;
++	}
++	if (migrate) {
++		struct renameatx_np_args move = { .fromfd = AT_FDCWD, .from = name,
++		    .tofd = AT_FDCWD, .to = name + 0x100, .flags = RENAME_NOFOLLOW_ANY };
++		if ((error = copyout(staging, move.from, sizeof(staging))) ||
++		    (error = copyout(paths[0], move.to, strlen(paths[0]) + 1)) ||
++		    (error = gaokun_osk_check(staging, data, bytes[0], lengths[0], modes[0])) ||
++		    (error = gaokun_osk_legacy(paths[0], data)) ||
++		    (error = renameatx_np(p, &move, &result))) return error;
++		gaokun_osk_changed = 1;
++		return gaokun_osk_check(paths[0], data, bytes[0], lengths[0], modes[0]);
 +	}
 +	return 0;
 +}
@@ -101,7 +176,7 @@
  static void
  native_owner_macos_gpu_addon(proc_t p, user_addr_t scratch)
  {
-@@ -9808,6 +9902,13 @@
+@@ -9808,6 +9977,13 @@
  #ifdef XNU_OWNER_APP_VOLUME_UUID
  	if (!error) native_owner_macos_app_cryptex(p, scratch);
  #endif

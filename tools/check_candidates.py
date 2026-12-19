@@ -282,11 +282,21 @@ def check():
                     trial["entry"][0]["args"] == original + " " + token,
                     "OSK changed other flags",
                 )
+            repair = "gaokun-osk=1 gaokun-osk-fix=1"
+            repaired = tomllib.loads(menu(release, single=True, flags=repair).decode())
+            require(
+                repaired["entry"][0]["args"] == original + " " + repair,
+                "OSK repair menu drift",
+            )
             for v, flags in (
                 ("D37", "gaokun-osk=1"),
                 ("D38", "gaokun-osk=2"),
                 (release, "gaokun-osk=3"),
                 (release, "gaokun-osk=1 gaokun-osk=0"),
+                (release, "gaokun-osk-fix=1"),
+                (release, "gaokun-osk=2 gaokun-osk-fix=1"),
+                (release, repair + " gaokun-cover=2"),
+                (release, repair + " gaokun-cover=1"),
             ):
                 try:
                     menu(v, single=True, flags=flags)
@@ -340,6 +350,8 @@ def check():
             require(
                 b"GK3BT n=" in contents
                 and osk.MARKER in contents
+                and b"gaokun-osk-fix\0" in contents
+                and bytes.fromhex(osk.LEGACY_EXE) in contents
                 and b"GaokunKeyboardReady" in contents
                 and b"OSK mode=%u rc=%d changed=%u agent=%u assist=%u" in contents
                 and b"GK3CoverIRQ irq=" in contents

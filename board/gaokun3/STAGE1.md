@@ -4,11 +4,27 @@
 
 ## 当前部署与验证范围
 
-D39 `a7a3a1ac` 是 p5 唯一启动项。已在 #7607 后经授权完成预检、更新和独立回读，9/9 文件一致，双 FAT 日志簇链与日志内容未变，p5 已卸载。未设置 BootNext，未主动重启。实机键盘效果待确认，尚无新登录记录。
+D39 `a7a3a1ac` 是 p5 唯一启动项。#7713 后只读回查 9/9，双 FAT 日志簇链与日志内容未变，p5 已卸载。屏幕键盘未显示。修复版 `f018575a` 已完成本地核验，未部署。
+
+## #7713 屏幕键盘启动失败
+
+[实机记录](../../evidence/d39.json) SHA-256 为 `a2a35429fc4a4e6c4a989dcdfd2a89d783528c64f65b32af6ea2581e9f6e1ab7`。116 条记录至 137.140 秒，无丢失、CRC 错误或 panic。七核上线，51.481 秒首次采到 Finder 和 Dock。触屏送出 493 次 HID 报告，按下与抬起各 35 次，未见传输或 HID 错误。电池读取 17 次，错误 0，实体键 7 次事件。USB 只读调查，未启动主控。
+
+六个外部信任模块均加载成功。`OSK mode=1 rc=0 changed=3` 证明程序和配置文件都已写入并回读。控制台记录了 PID 311 的 `gaokun-osk` 执行和退出，状态 0x6，原因为 `missing LC_UUID load command`。49 次定期采样均未见常驻代理或 Assistive Control。控制台截至 32.631 秒，不能推断之后是否再次拉起。生成脚本的 `-Wl,-no_uuid` 造成缺失，原始文件可在本机用 `xcrun dyld_info -validate_only` 复现，退出码 1。
+
+离屏自检和 WindowServer 硬件渲染都通过。用户提交 1938 次、提交错误 0，完成拷屏 1231 次，未采到 SMMU 故障。最后一个完整环计数在 131.135 秒，为 1812/1811，末次采样没有拿到环计数。不能宣称全部提交都已退休。21 个含触摸报告的桌面区间共 45.627 秒，564 次拷屏，12.36 次/秒。每次拷屏分摊 53.86 ms 等待和 13.80 ms 刷新旋转。不同线程的耗时可能重叠。AppCryptex 已挂载且通过设备核验，挂载时 Safari 的 Info.plist 查询仍返回 ENOENT，独立于屏幕键盘的启动错误。
+
+### 单独修复已有代理
+
+仅在明确授权后使用 `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1 gaokun-osk-fix=1`。新程序保留链接器生成的 UUID。构建校验命令表、签名、信任条目和 dyld 格式。已安装的旧版本只允许按已知哈希回读，不能再作为新候选部署。
+
+原版只允许新增或逐字节匹配，因此需要独立修复开关。仅当原 plist 保持一致、旧程序的完整 SHA-256 与 #7713 匹配、文件位于同一个已验证的 Data 卷、常规文件属主为 root、权限及硬链接数符合预期时才更新。在同一目录排他创建临时文件，同步后逐字节回读，复核旧文件，再原子替换并回读。若新程序已匹配则不再写入。拒绝未知版本、链接和冲突，不改 plist、账号或密码验证。
+
+下一次判读只认大于 #7713 的新记录。首次成功替换应为 `OSK rc=0 changed=1`，已匹配为 `changed=0`。检查控制台中的执行和退出原因及代理进程采样，最后由实机点击字符及退格确认。不得把缺少退出日志或本地校验通过计为实机输入成功。
 
 ## 登录输入 · D39 `a7a3a1ac`
 
-当前已部署屏幕键盘，授权下次 macOS 启动时在 p9 新增两个项目文件。选用 `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1`。不打开磁吸盖主控或背光。备选 USB 单页检查保留上述开关并追加 `gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-proof=1`，不混用旧的 audit/pool。只有获得相应授权后才部署。
+#7713 在 p9 安装两个项目文件，选用 `gaokun-digitizer=1 gaokun-ec=1 gaokun-buttons=1 gaokun-osk=1`。不打开磁吸盖主控或背光。备选 USB 单页检查保留上述开关并追加 `gaokun-cover=2 gaokun-usb-gfsr=1 gaokun-usb-check=1 gaokun-usb-cb=1 gaokun-usb-s2=1 gaokun-usb-proof=1`，不混用旧的 audit/pool。只有获得相应授权后才部署。
 
 [代理](osk/gaokun-osk.m)改编自[一加的屏幕键盘](https://github.com/yzddmr6/onepluspad-2pro-macos/tree/43924be7749f865430edbfbf91ecc5a96e1469f3/userland/osk)，沿用[许可](LICENSE-oneplus)。从 26C5035r 的系统镜像核实 Assistive Control.app，从对应的 arm64e dyld 缓存核实 UniversalAccessCore 的四个接口。只监听 HID 服务状态与辅助功能通知，不读取用户的按键内容。内置按键和触屏不算可打字的键盘。磁吸盖需成功发送普通按键报告才发布就绪状态。启动 Switch Control 时不干预。物理键盘接入时只隐藏本次由代理打开的屏幕键盘。
 
@@ -22,7 +38,7 @@ D39 `a7a3a1ac` 是 p5 唯一启动项。已在 #7607 后经授权完成预检、
 
 **验收** 手动启动，在登录框用屏幕键盘输入一个无关字符再退格，不发送密码。若直接进桌面，可在搜索框做相同测试。约 10 秒后回 p12，若卡住、重启或发热就结束。日志 `OSK rc=0` 表示文件检查完成，`changed` 位 0/1 分别对应程序/配置，`agent` 与 `assist` 是当前进程计数。实际可点击、可输入仍需本人确认。屏幕键盘只覆盖 macOS 的 LoginWindow/Aqua，不覆盖固件和 FileVault 预启动。
 
-当前 Mac 的默认路由曾将目标送入隧道，SSH 握手超时。本轮单独对平板的 SSH 连接绑定 Wi-Fi 接口成功，主机密钥检查保留。回 p12 后可运行 `GK3_SSH_IFACE=en0 make logs HOST=192.168.6.188`。默认不指定接口时沿用系统路由。只判读大于 #7607 的新头。`login_keyboard` 区分安装返回值、首次出现进程，以及 WindowServer 和 loginwindow 在场且 Finder 与 Dock 尚未出现时两个进程同帧出现的时间。进程同帧出现不能证明输入成功。
+当前 Mac 的默认路由曾将目标送入隧道，SSH 握手超时。本轮单独对平板的 SSH 连接绑定 Wi-Fi 接口成功，主机密钥检查保留。回 p12 后可运行 `GK3_SSH_IFACE=en0 make logs HOST=192.168.6.188`。默认不指定接口时沿用系统路由。只判读大于 #7713 的新头。`login_keyboard` 区分安装返回值、首次出现进程，以及 WindowServer 和 loginwindow 在场且 Finder 与 Dock 尚未出现时两个进程同帧出现的时间。进程同帧出现不能证明输入成功。
 
 **USB 变更** [GaokunUsb.h](native/GaokunUsb.h) 与 [GaokunMpCheck.cpp](native/GaokunMpCheck.cpp) 采用本板 [Linux 的常规低位先写](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci.h#L1756-L1774)和[仅 ERSTBA 初始化高位先写的处理](https://github.com/gaokun3-dev/linux/blob/63f4921e1189c5f6b5686feb732efdaf31d4b557/drivers/usb/host/xhci-mem.c#L2353-L2369)。按 Linux 先写 ERSTBA 再写 ERDP。Apple 主控尚未识别 MMIO 基址时保留原顺序。IF2 补上同板 R35 的 29/58 字节报告，保留带 ID 的 30 字节格式。尚未接管端口或验证手势。
 

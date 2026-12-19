@@ -29,6 +29,7 @@ from device_package import (
     MP_S2,
     MP_SWITCHES,
     OSK,
+    OSK_FIX,
     PMAP_SLICE,
     menu,
     options,
@@ -234,6 +235,11 @@ def deployment(slot, *, installed, reference=None, flags=""):
     root, m = package(installed=installed, reference=reference)
     keyboard = options(flags).get(OSK)
     folder = OUT / m[D31]
+    if OSK_FIX in options(flags):
+        require(
+            OSK_FIX.encode() + b"\0" in (root / D31).read_bytes(),
+            "image lacks the #7713 OSK repair",
+        )
     if keyboard in ("1", "2"):
         require(
             (folder / osk.TRUST).is_file() and osk.MARKER in (root / D31).read_bytes(),

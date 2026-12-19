@@ -1,6 +1,6 @@
 {
   "release": "D39",
-  "qualification": "Installed on p5 and independently verified after #7607. OSK only, no USB host, pool or proof. Creation of the two OSK files on Data is authorized for the next boot. No hardware or UI result for this kernel yet.",
+  "qualification": "Hardware #7713: two files installed. dyld rejected the original OSK image without LC_UUID. No visible keyboard. p5 reverified 9/9 after boot.",
   "kernel": {
     "build": "26C5035r",
     "sha256": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
@@ -19,7 +19,7 @@
     "EFI/UniXNU/unixnu.toml": "6bbbb7d177e22e6269d11cb7e6506b4809b5ab98d2fd7e17cf2df9aa8056ca0c",
     "EFI/UniXNU/Payloads/kernel-d31.macho.gpuaddon": "fdebef805f7604c3ec27ea68f6daff30f38017a825f4491dfbce1996f6c026d1"
   },
-  "boot_tested": false,
+  "boot_tested": true,
   "boot_verified": false,
   "unlogged_attempts": [
     {
@@ -2413,6 +2413,240 @@
       "halted_samples": 13,
       "connected_samples": 13,
       "note": "MPPOOL excluded all 105 indices by reference or CBAR policy. No MPBAND, MPLOOK, MPBANK or MPTEST. No new candidate SCTLR was read. This is not evidence that all 105 were enabled. Shared CB6 and active CB126 left intact. The attached cover was detected on port 3 but never enumerated."
+    },
+    {
+      "boot": 7713,
+      "sha256": "a2a35429fc4a4e6c4a989dcdfd2a89d783528c64f65b32af6ea2581e9f6e1ab7",
+      "records": 116,
+      "missing_records": 0,
+      "invalid_slots": [],
+      "last_ms": 137140,
+      "panics": 0,
+      "resets": 0,
+      "first_windowserver_ms": 28429,
+      "first_login_ms": 28429,
+      "first_finder_ms": 51481,
+      "first_dock_ms": 51481,
+      "pm4_observed": true,
+      "a690_verified": true,
+      "last_completed_cpu_copies": 1231,
+      "cover_input": {
+        "host_started_ms": null,
+        "interface2_ms": null,
+        "keyboard_reports_ms": null,
+        "touchpad_frames_ms": null,
+        "pointer_reports_ms": null,
+        "scroll_reports_ms": null,
+        "click_edges_ms": null
+      },
+      "all_secondaries_observed": true,
+      "power_transitions": [],
+      "kernel_sha256": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
+      "menu_sha256": "ad9ae14cfbb0a03a8169bd2d5e0320e96fe6b392aa2b9f717b8a07f0491fadc9",
+      "selected_options": [
+        "gaokun-digitizer=1",
+        "gaokun-ec=1",
+        "gaokun-buttons=1",
+        "gaokun-osk=1"
+      ],
+      "desktop_gpu_verified": true,
+      "gpu_fault_ms": [],
+      "cover": {
+        "stage": 0,
+        "rc": 0,
+        "irq": 0
+      },
+      "last_gpu_submit": [
+        1938,
+        0
+      ],
+      "login_keyboard": {
+        "mode": "install",
+        "file_rc": 0,
+        "console_exec_count": 1,
+        "console_exit_count": 1,
+        "console_missing_lc_uuid": true,
+        "changed": [
+          "agent",
+          "plist"
+        ],
+        "samples": 49,
+        "agent_first_ms": null,
+        "assist_first_ms": null,
+        "both_before_desktop_ms": null,
+        "both_samples": 0
+      },
+      "screen_keyboard_visible": false,
+      "peripherals": {
+        "BL": {
+          "stage": 0,
+          "req": 0,
+          "level": 0,
+          "ok": 0,
+          "failed": 0
+        },
+        "EC": {
+          "stage": 4,
+          "read": 17,
+          "err": 0,
+          "pct": 48,
+          "ac": 0,
+          "lid": 1,
+          "edges": 0
+        },
+        "BTN": {
+          "stage": 2,
+          "pon": 389,
+          "up": 423,
+          "events": 7
+        },
+        "COVER": {
+          "stage": 0,
+          "rc": 0,
+          "irq": 0
+        },
+        "HID": {
+          "reg": 0,
+          "ifs": 0,
+          "kb": 0,
+          "pad": 0,
+          "err": 0,
+          "blocked": 0,
+          "btn": 7
+        },
+        "PAD": {
+          "seen": 0,
+          "cfg": 0,
+          "fail": 0,
+          "raw": 0,
+          "wheel": 0,
+          "click": 0,
+          "pipe": 0
+        },
+        "OSK": {
+          "mode": 1,
+          "rc": 0,
+          "changed": 3,
+          "agent": 0,
+          "assist": 0
+        }
+      },
+      "touch_digitizer": {
+        "transport": "I2C",
+        "display_bound": true,
+        "peak_fingers": 1,
+        "multiple_contacts_observed": false,
+        "valid_scans": 0,
+        "rejected_scans": 0,
+        "last_scan_us": 0,
+        "firmware_resets": 0
+      },
+      "scanout": {
+        "blank": 0,
+        "bgra": 0,
+        "bga": 0,
+        "half": 1233,
+        "rejected": 0,
+        "reason": 0,
+        "badFmt": 0,
+        "fourcc": 0,
+        "gated": 1231,
+        "ahead": 687,
+        "afterGate": 38,
+        "duringCopy": 32,
+        "reuse": 0
+      },
+      "presentation": {
+        "active_profile_copies": 564,
+        "active_scanout_us_per_copy": 13801.8,
+        "active_fence_us_per_copy": 53858.6,
+        "active_publish_us_per_submit": 18143.4,
+        "active_sweep_us_per_submit": 1.3,
+        "unavailable_fence_samples": 32,
+        "active_intervals": 21,
+        "active_ms": 45627,
+        "active_copies": 564,
+        "active_copies_per_second": 12.36,
+        "mean_flush_us": 5123.1,
+        "mean_rotate_us": 8562.2,
+        "half_frames": 1231,
+        "gate_ready": true,
+        "gate_checked": 1231,
+        "gate_waited": 1124,
+        "gate_peak_us": 226767,
+        "display_fence_waits": 1124,
+        "display_fence_sum_us_u32": 60204681,
+        "display_waits_at_least_8ms": 893,
+        "gate_slow": 0,
+        "panel_armed": null,
+        "panel_irqs": null,
+        "panel_arm_races": null,
+        "panel_wakes": null,
+        "panel_timer_fallbacks": null,
+        "irq332_flush": 1939,
+        "wait_requests": 10680,
+        "polls": 25732,
+        "polls_incomplete_or_error": 22107,
+        "polls_per_request": 2.41,
+        "wakeups": 1046,
+        "deadline_wakes": 14005,
+        "race_avoided": 1
+      },
+      "console_last_ms": 32631,
+      "last_gpu_ring_sample": [
+        131135,
+        1812,
+        1811
+      ],
+      "last_input": {
+        "EPSS.mode": 3,
+        "EPSS.per": 3,
+        "EPSS.req": [
+          2112000,
+          2400000
+        ],
+        "EPSS.state": [
+          2112000,
+          2400000
+        ],
+        "EPSS.L3": 1689600,
+        "EPSS.temp_dC": 357,
+        "TP.ready": 1,
+        "TP.match": 1,
+        "TP.irq": 493,
+        "TP.pkt": 493,
+        "TP.tip": 458,
+        "TP.hid": 493,
+        "TP.down": 35,
+        "TP.up": 35,
+        "TPERR.bus": 0,
+        "TPERR.len": 0,
+        "TPERR.id": 0,
+        "TPERR.hid": 0,
+        "TPERR.last": 0
+      },
+      "peak_temp_dC": 397,
+      "passive_usb": {
+        "mp": {
+          "released": 0,
+          "used": 14,
+          "role": 1,
+          "clocks": 1023
+        },
+        "c0": {
+          "released": 1,
+          "used": 0,
+          "role": 1,
+          "clocks": 1023
+        },
+        "c1": {
+          "released": 0,
+          "used": 14,
+          "role": 1,
+          "clocks": 1023
+        }
+      },
+      "note": "Owner saw no on-screen keyboard. File install and six trust modules succeeded. Console shows gaokun-osk exec and status 0x6, missing LC_UUID load command. None of 49 samples saw a resident agent or Assistive Control. USB survey only. C0 idle, no DMA or HID test."
     }
   ],
   "local_timeout_comparison": {
@@ -2438,7 +2672,7 @@
     "effective_limit_measured": false,
     "kernel_sha256": "cd3b64e22684b19f3e86fa90b1bef07fe8234c4164ebcbbbb9993ac5bdb05291"
   },
-  "current_options_boot_tested": false,
+  "current_options_boot_tested": true,
   "pmap_slice": {
     "baseline_boot": 6474,
     "kernel": {
@@ -3287,9 +3521,9 @@
   "login_osk": {
     "kernel": "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3",
     "deployed": true,
-    "boot_tested": false,
+    "boot_tested": true,
     "previous_boot": 7607,
-    "qualification": "Installed on p5 and independently verified after #7607. OSK only, no USB host, pool or proof. Creation of the two OSK files on Data is authorized for the next boot. No hardware or UI result for this kernel yet.",
+    "qualification": "Hardware #7713: two files installed. dyld rejected the original OSK image without LC_UUID. No visible keyboard. p5 reverified 9/9 after boot.",
     "source": "yzddmr6/onepluspad-2pro-macos 43924be7749f865430edbfbf91ecc5a96e1469f3 userland/osk, adapted for Gaokun3",
     "cdhash": "0d1a7d9c3c3bbb23076c5984c58c1d9388325c58",
     "agent_sha256": "72e79df36201c0181e118518642b9e4a82ad6fda486be2f9f7b62bbd81086292",
@@ -3385,6 +3619,46 @@
     "selection": "login",
     "verified_files": 9,
     "journal_unchanged": true,
-    "journal_after": 7607
+    "journal_after": 7607,
+    "observed_boot": 7713
+  },
+  "osk_uuid_repair": {
+    "previous_boot": 7713,
+    "kernel": "f018575a1958e6f598fc1a2a2766a44574913ad77d1632759013915d979e6fbd",
+    "slot": "EFI/UniXNU/Payloads/kernel-d31.macho",
+    "deployed": false,
+    "boot_tested": false,
+    "qualification": "Local validation only. On opt-in, only the exact signed #7713 agent may be replaced after checking its metadata, digest and unchanged plist. No hardware UI result.",
+    "options": [
+      "gaokun-digitizer=1",
+      "gaokun-ec=1",
+      "gaokun-buttons=1",
+      "gaokun-osk=1",
+      "gaokun-osk-fix=1"
+    ],
+    "menu_sha256": "de78bff1157c9f16144266fb6c6b0c8063d0e9ac5de012a99dd446ed84fdb94f",
+    "trust_sha256": "0096f731aa1c0d86578140c01adc388724cb9a3b243e886c464592ecded5fca8",
+    "agent_sha256": "f1b724011b568adbbd7e6a0b7a7064c12a429791847e4463b335e8634e925d15",
+    "plist_sha256": "c7d77ec64801364fabb9bc2f9be93293cff0583df1a7212484c8c5e7cc5b7897",
+    "agent_uuid": "43361756-4fa7-3b90-8ae8-f38e2e3c7570",
+    "cdhash": "ac129eb3f1d34a97922d4cf4a5b646b8d7e4cdf2",
+    "checks": {
+      "missing": 0,
+      "prelink_stubs": 0,
+      "single_entry_packages": 9,
+      "verified_local_files": 9,
+      "xhci_slots": 427,
+      "usb_hid_inherited_slots": 334,
+      "host_bindings": 176,
+      "native_imports": 303,
+      "usb_pipe_methods": 4,
+      "old_kernel_rejected": true,
+      "boot_replays": 16,
+      "rollback_boot": 5331,
+      "rollback_verified_both_slots": true,
+      "dyld_legacy_rc": 1,
+      "dyld_corrected_rc": 0,
+      "plist_unchanged": true
+    }
   }
 }

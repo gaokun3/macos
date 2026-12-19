@@ -139,6 +139,13 @@ def cover_runtime(hud, samples):
 
 def login_keyboard_evidence(console, hud):
     """Separate installation from process sightings. No keystroke or UI inference."""
+    # Launches shorter than a regular sample can still have a dyld reason.
+    # AMFI sometimes prefixes the exit on the same line. Only count this
+    # executable, never xpcproxy using the same PID or unrelated services.
+    launches = re.findall(rb"\bexec: pid \d+ gaokun-osk(?=\s|$)", console)
+    exits = re.findall(
+        rb"\bexit: pid \d+ gaokun-osk status (0x[0-9a-fA-F]+|\d+)([^\r\n]*)", console
+    )
     checkpoints = {
         tuple(map(int, hit))
         for hit in re.findall(
@@ -173,6 +180,11 @@ def login_keyboard_evidence(console, hud):
     return {
         "mode": "install" if mode == 1 else "remove",
         "file_rc": rc,
+        "console_exec_count": len(launches),
+        "console_exit_count": len(exits),
+        "console_missing_lc_uuid": any(
+            b"missing LC_UUID load command" in line for _, line in exits
+        ),
         "changed": [key for bit, key in ((1, "agent"), (2, "plist")) if changed & bit],
         "samples": len(sightings),
         "agent_first_ms": next((ms for ms, a, _, _ in sightings if a), None),

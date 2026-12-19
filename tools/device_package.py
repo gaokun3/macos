@@ -58,6 +58,7 @@ MP_AUDIT = "gaokun-usb-audit"
 MP_POOL = "gaokun-usb-pool"
 MP_PROOF = "gaokun-usb-proof"
 OSK = "gaokun-osk"
+OSK_FIX = "gaokun-osk-fix"
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -83,6 +84,7 @@ def options(raw):
                         MP_POOL,
                         MP_PROOF,
                         OSK,
+                        OSK_FIX,
                     )
                     and v in ("0", "1")
                 )
@@ -94,6 +96,14 @@ def options(raw):
         )
         values[key] = v
     mode = values.get("gaokun-cover")
+    if OSK_FIX in values:
+        require(
+            values[OSK_FIX] == "1"
+            and values.get(OSK) == "1"
+            and mode in (None, "0")
+            and MP_PROOF not in values,
+            "OSK repair requires the login-only menu",
+        )
     if MP_PROOF in values:
         require(
             mode == "2"
@@ -145,6 +155,7 @@ def options(raw):
             MP_POOL,
             MP_PROOF,
             OSK,
+            OSK_FIX,
         )
         if key in values
     }
@@ -642,7 +653,9 @@ def package(*, installed=False, reference=None):
         if (folder / osk.TRUST).exists() or osk.MARKER in (
             folder / "kernel.macho"
         ).read_bytes():
-            osk.validate_cache(folder, (folder / "kernel.macho").read_bytes())
+            osk.validate_cache(
+                folder, (folder / "kernel.macho").read_bytes(), installed=installed
+            )
         require(
             bytes.fromhex(digest(addon)) in (folder / "kernel.macho").read_bytes(),
             "unbound GPU addon",

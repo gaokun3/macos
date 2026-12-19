@@ -7,9 +7,10 @@ import struct
 import subprocess as sp
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
-from d30 import R, require
+from d30 import R, digest, require
 
 SOURCE = R / "board/gaokun3/osk"
 EXE = "gaokun-osk"
@@ -18,9 +19,35 @@ PLIST = LABEL + ".plist"
 ENT = {"com.apple.private.accessibility.visuals": True}
 TRUST = "Keyboard.trustcache"
 MARKER = b"/System/Volumes/Data/Library/LaunchAgents/org.gaokun3.osk.plist\0"
+LEGACY_KERNEL = "a7a3a1acdbadd1f8fa21ba019a31f6cbfdc4672f708f187c28c4f4ebacbb07c3"
+LEGACY_EXE = "72e79df36201c0181e118518642b9e4a82ad6fda486be2f9f7b62bbd81086292"
 
 
-def validate(directory, kernel=None):
+def image_uuid(code):
+    """The #7713 agent passed codesign but dyld rejected its missing LC_UUID."""
+    require(len(code) >= 32, "truncated OSK image")
+    magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", code)
+    require(
+        (magic, cpu, subtype & 0xFFFFFF, kind) == (0xFEEDFACF, 0x100000C, 2, 2),
+        "OSK requires an arm64e executable",
+    )
+    off, end = 32, 32 + size
+    require(end <= len(code) and count <= size // 8, "OSK load command bounds")
+    identity = None
+    for _ in range(count):
+        require(off + 8 <= end, "truncated OSK command")
+        cmd, n = struct.unpack_from("<II", code, off)
+        require(n >= 8 and n % 8 == 0 and off + n <= end, "invalid OSK command")
+        if cmd == 0x1B:  # LC_UUID, mach-o/loader.h
+            require(n == 24 and identity is None, "invalid or duplicate LC_UUID")
+            identity = uuid.UUID(bytes=code[off + 8 : off + n])
+        off += n
+    require(off == end, "OSK load commands do not fill sizeofcmds")
+    require(identity is not None and identity.int, "missing or null LC_UUID")
+    return str(identity)
+
+
+def validate(directory, kernel=None, *, installed=False):
     exe = directory / EXE
     plist = directory / PLIST
     config = plistlib.loads(plist.read_bytes())
@@ -48,6 +75,14 @@ def validate(directory, kernel=None):
         "unexpected OSK signature or entitlements",
     )
     code = exe.read_bytes()
+    if installed and directory.name == LEGACY_KERNEL and digest(exe) == LEGACY_EXE:
+        # Only permit comparison with the known failed image already on p5.
+        print("Readback of #7713 OSK without LC_UUID (not a deployable candidate)")
+    else:
+        print("Verified OSK LC_UUID", image_uuid(code))
+        # #7713 also passed strict codesign verification. Ask the loader's
+        # validator to check the signed executable without running it.
+        sp.run(["xcrun", "dyld_info", "-validate_only", exe], check=True)
     require(
         len(code) < 128 * 1024
         and all(
@@ -101,7 +136,6 @@ def stage(out):
                 "Foundation",
                 "-framework",
                 "IOKit",
-                "-Wl,-no_uuid",
                 "-o",
                 work / EXE,
             ],
@@ -153,10 +187,10 @@ def build_cache(out):
     )
 
 
-def validate_cache(directory, kernel):
+def validate_cache(directory, kernel, *, installed=False):
     from desktop_addon import modules
 
-    cd = validate(directory, kernel)
+    cd = validate(directory, kernel, installed=installed)
     old = modules((directory / "Desktop.trustcache").read_bytes())
     new = modules((directory / TRUST).read_bytes())
     require(
