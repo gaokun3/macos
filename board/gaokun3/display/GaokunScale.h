@@ -13,15 +13,24 @@ inline unsigned ratio(const uint32_t *src,const uint32_t *dst,uint32_t w,uint32_
     return w<=8192 && h<=8192 && src[2]==2*w && src[3]==2*h ? 2 : 0;
 }
 
-inline bool sourceRect(const uint32_t *src,const uint32_t *dst,uint32_t w,uint32_t h,
-                       uint32_t &sw,uint32_t &sh,unsigned &scale) {
-    sw=0; sh=0; scale=0;
-    if (!w || !h || w>16384 || h>16384 || src[0] || src[1] || dst[0] || dst[1] ||
-        dst[2]!=w || dst[3]!=h || !src[2] || !src[3] || src[2]>8192 || src[3]>8192)
+struct Rect { uint32_t x, y, w, h; };
+
+inline bool swapRects(const uint32_t *src,const uint32_t *dst,uint32_t w,uint32_t h,
+                      Rect &s,Rect &d,unsigned &scale) {
+    s={}; d={}; scale=0;
+    if (!w || !h || w>16384 || h>16384 ||
+        !src[2] || !src[3] || src[0]>8192 || src[1]>8192 ||
+        src[2]>8192 || src[3]>8192 ||
+        uint64_t(src[0])+src[2]>8192 || uint64_t(src[1])+src[3]>8192 ||
+        !dst[2] || !dst[3] ||
+        uint64_t(dst[0])+dst[2]>w || uint64_t(dst[1])+dst[3]>h)
         return false;
-    sw=src[2]; sh=src[3];
-    if (sw==w && sh==h) scale=1;
-    else if (w<=8192 && h<=8192 && sw==2*w && sh==2*h) scale=2;
+    s={src[0],src[1],src[2],src[3]};
+    d={dst[0],dst[1],dst[2],dst[3]};
+    if (!s.x && !s.y && !d.x && !d.y && d.w==w && d.h==h) {
+        if (s.w==w && s.h==h) scale=1;
+        else if (w<=8192 && h<=8192 && s.w==2*w && s.h==2*h) scale=2;
+    }
     return true;
 }
 
