@@ -1,0 +1,9 @@
+{
+  "chip_id": 281470782996480,
+  "gmem_bytes": 4194304,
+  "gmem_base": 0,
+  "highest_bank_bit": 16,
+  "ubwc_swizzle": 6,
+  "macrotile_mode": 1,
+  "uche_trap_base": 562949953417216
+}

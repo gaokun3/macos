@@ -1,0 +1,64 @@
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -18,7 +18,10 @@
+ #define __ARM_DEBUG__             7
+ #define XNU_BOARD_GAOKUN3         1
+ #define __ARM_16K_PG__            1
+-#define __ARM64_PMAP_SUBPAGE_L1__ 1
++/* D30: 47-bit TTBR0 for the macOS ObjC ISA layout, 39-bit TTBR1. */
++#define ARM_PARAMETERIZED_PMAP   1
++#define HAS_ARM_INDEPENDENT_TNSZ  1
++#define __ARM64_PMAP_KERN_SUBPAGE_L1__ 1
+ 
+ /* Native ARMv8.1+ targets select PAN explicitly; the original A53 target has none. */
+ #if defined(XNU_NATIVE_PAN) && XNU_NATIVE_PAN
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -125,7 +125,8 @@
+ #include <IOKit/IOHibernatePrivate.h>
+ #endif /* HIBERNATION */
+ 
+-#define PMAP_L1_MAX_ENTRY (ARM_PTE_T1_REGION_MASK(TCR_EL1_BOOT) >> ARM_TT_L1_SHIFT)
++/* User L1 allocation follows TTBR0. The boot kernel tables still use TTBR1. */
++#define PMAP_L1_MAX_ENTRY (ARM_PTE_T0_REGION_MASK(TCR_EL1_BOOT) >> ARM_TT_L1_SHIFT)
+ #define PMAP_ROOT_ALLOC_SIZE ((PMAP_L1_MAX_ENTRY + 1) * sizeof(tt_entry_t))
+ 
+ #ifndef __ARM64_PMAP_SUBPAGE_L1__
+@@ -327,6 +328,28 @@
+ 	.pta_pagezero_size = 16384,
+ 	.pta_page_shift = 14,
+ 	.pta_va_valid_mask = ARM_PTE_T0_REGION_MASK(TCR_EL1_16KB),
++};
++
++/* TTBR1 walks must index the smaller, 39-bit kernel root. */
++static const struct page_table_attr gaokun3_kernel_pt_attr = {
++	.pta_level_info = pmap_table_level_info_16k,
++	.pta_root_level = PMAP_TT_L1_LEVEL,
++	.pta_commpage_level = PMAP_TT_L2_LEVEL,
++	.pta_max_level  = PMAP_TT_L3_LEVEL,
++	.pta_ops = &native_pt_ops,
++	.ap_ro = ARM_PTE_AP(AP_RORO),
++	.ap_rw = ARM_PTE_AP(AP_RWRW),
++	.ap_rona = ARM_PTE_AP(AP_RONA),
++	.ap_rwna = ARM_PTE_AP(AP_RWNA),
++	.ap_xn = ARM_PTE_PNX | ARM_PTE_NX,
++	.ap_x = ARM_PTE_PNX,
++#if __ARM_MIXED_PAGE_SIZE__
++	.pta_tcr_value  = TCR_EL1_16KB,
++#endif /* __ARM_MIXED_PAGE_SIZE__ */
++	.pta_page_size  = 16384,
++	.pta_pagezero_size = 16384,
++	.pta_page_shift = 14,
++	.pta_va_valid_mask = ARM_PTE_T1_REGION_MASK(TCR_EL1_16KB),
+ };
+ 
+ #if __ARM_16K_PG__
+@@ -2293,7 +2316,7 @@
+ 	 *	Initialize the kernel pmap.
+ 	 */
+ #if ARM_PARAMETERIZED_PMAP
+-	kernel_pmap->pmap_pt_attr = native_pt_attr;
++	kernel_pmap->pmap_pt_attr = &gaokun3_kernel_pt_attr;
+ #endif /* ARM_PARAMETERIZED_PMAP */
+ #if HAS_APPLE_PAC
+ 	kernel_pmap->disable_jop = 0;

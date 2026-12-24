@@ -1,0 +1,102 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9793,6 +9793,86 @@
+ 	return 0;
+ }
+ 
++/* D39 ath11k. Only immutable, trust-cached payloads. Verify all destinations
++ * first, install the job last and never replace existing data. */
++extern const uint8_t *gaokun_wifi_item(unsigned, size_t *);
++int gaokun_wifi_service_result = ENXIO;
++static int
++gaokun_wifi_install(proc_t p, user_addr_t scratch, mount_t data, uint8_t *exe, size_t len)
++{
++	static const char *const dirs[] = {
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library",
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/Gaokun3",
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/LaunchDaemons"
++	};
++	static const char *const files[] = {
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/Gaokun3/unixnu-absentd",
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/Gaokun3/unixnu-wpa_supplicant",
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/Gaokun3/gaokun-wpa.conf",
++		NATIVE_OWNER_DATA_MOUNT_POINT "/Library/LaunchDaemons/org.gaokun3.wifi.supplicant.plist"
++	};
++	static const int modes[] = {0755, 0755, 0644, 0644};
++	int status[4], error;
++	size_t size[4];
++	const uint8_t *src[4];
++	user_addr_t name = scratch + 0xc00;
++	vfs_context_t ctx = vfs_context_current();
++	for (unsigned i = 0; i < 3; i++) {
++		if ((error = gaokun_osk_check(dirs[i], data, NULL, 0, 0))) return error;
++	}
++	for (unsigned i = 0; i < 4; i++) {
++		if (i == 1) { src[i] = exe; size[i] = len; }
++		else src[i] = gaokun_wifi_item(i, &size[i]);
++		if (!src[i] || !size[i] || size[i] > 2 * 1024 * 1024) return EINVAL;
++		status[i] = gaokun_osk_check(files[i], data, src[i], size[i], modes[i]);
++		if (status[i] && status[i] != ENOENT) return status[i];
++	}
++	for (unsigned i = 0; i < 4; i++) {
++		if (!status[i]) continue;
++		char tmp[256];
++		int n = snprintf(tmp, sizeof(tmp), "%s/.wifi-%u.new", dirs[1], i);
++		if (n <= 0 || n >= (int)sizeof(tmp) || strlen(files[i]) >= 256) return EINVAL;
++		error = gaokun_osk_check(tmp, data, src[i], size[i], modes[i]);
++		if (error == ENOENT) {
++			vnode_t vp = NULLVP;
++			error = vnode_open(tmp, O_CREAT | O_EXCL | FWRITE, modes[i], VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
++			if (error) return error;
++			int resid = 0;
++			if (vnode_mount(vp) != data || vnode_vtype(vp) != VREG) error = EPERM;
++			if (!error) error = vn_rdwr(UIO_WRITE, vp, (caddr_t)(uintptr_t)src[i], (int)size[i],
++			    0, UIO_SYSSPACE, IO_UNIT, vfs_context_ucred(ctx), &resid, p);
++			if (!error && resid) error = EIO;
++			if (!error) error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
++			int close_error = vnode_close(vp, FWRITE, ctx);
++			if (!error) error = close_error;
++		}
++		if (error) return error;
++		int32_t result = 0;
++		struct renameatx_np_args move = { .fromfd = AT_FDCWD, .from = name, .tofd = AT_FDCWD,
++		    .to = name + 0x100, .flags = RENAME_NOFOLLOW_ANY | RENAME_EXCL };
++		if ((error = copyout(tmp, move.from, strlen(tmp) + 1)) ||
++		    (error = copyout(files[i], move.to, strlen(files[i]) + 1)) ||
++		    (error = gaokun_osk_check(tmp, data, src[i], size[i], modes[i])) ||
++		    (error = renameatx_np(p, &move, &result)) ||
++		    (error = gaokun_osk_check(files[i], data, src[i], size[i], modes[i]))) return error;
++	}
++	return 0;
++}
++
++extern size_t gaokun_wifi_unpack(uint8_t *, size_t);
++static int
++gaokun_wifi_prepare(proc_t p, user_addr_t scratch, mount_t data)
++{
++	size_t len = gaokun_wifi_unpack(NULL, 0);
++	if (!len || len >= 2 * 1024 * 1024) return EINVAL;
++	uint8_t *exe = kalloc_data(len + 1, Z_WAITOK);
++	if (!exe) return ENOMEM;
++	int error = gaokun_wifi_unpack(exe, len + 1) == len ?
++	    gaokun_wifi_install(p, scratch, data, exe, len) : EINVAL;
++	kfree_data(exe, len + 1);
++	return error;
++}
++
+ static void
+ native_owner_macos_gpu_addon(proc_t p, user_addr_t scratch)
+ {
+@@ -9991,6 +10071,12 @@
+ 		gaokun_osk_result = gaokun_osk_prepare(p, scratch, data_mount, osk_mode);
+ 		printf("GK3OSK mode=%u rc=%d changed=%u\n", osk_mode, gaokun_osk_result, gaokun_osk_changed);
+ 	}
++	unsigned gk_radio = 0;
++	if (!error && osk_mode == 1 && !gaokun_osk_result &&
++	    PE_parse_boot_argn("gaokun-wifi", &gk_radio, sizeof(gk_radio)) && gk_radio == 5) {
++		gaokun_wifi_service_result = gaokun_wifi_prepare(p, scratch, data_mount);
++		printf("GK3WIFI services=%d\n", gaokun_wifi_service_result);
++	}
+ 	if (!error) native_owner_macos_gpu_addon(p, scratch);
+ 	if (!error) native_owner_macos_addon_sbin(p, scratch);
+ 	if (!error) native_owner_macos_boot_shims(p, scratch);

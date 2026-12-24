@@ -1,0 +1,91 @@
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ #include <IOKit/IOCPU.h>
++#include <IOKit/IOLib.h>
+ #include <IOKit/IODeviceTreeSupport.h>
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <IOKit/IOLocks.h>
+@@ -594,8 +595,10 @@
+   gIdleLatencyNs = idleLatencyUs > 4000000U ? 4000000000U : idleLatencyUs * 1000U;
+   uint32_t physical;
+   OSData *reg = OSDynamicCast (OSData, provider->getProperty ("reg"));
++  if (!reg || reg->getLength () < sizeof (physical)) { return false; }
+   memcpy (&physical, reg->getBytesNoCopy (), sizeof (physical));
+   logicalId = static_cast<uint32_t> (ml_get_cpu_number (physical));
++  if (logicalId >= ARMCPU_SMP_SLOTS || logicalId > static_cast<uint32_t> (ml_get_max_cpu_number ())) { return false; }
+   secondary = logicalId != static_cast<uint32_t> (ml_get_boot_cpu_number ());
+   if (secondary) {
+     if (!IOCPU::start (provider)) { return false; }
+@@ -605,8 +607,10 @@
+     cpuName = OSSymbol::withCStringNoCopy ("ARM architectural secondary CPU");
+     if (cpuName == nullptr) { return false; }
+     retain ();
+-    __atomic_store_n (&gPending[logicalId], this, __ATOMIC_RELEASE);
+-    if (gBootRegistered != 0) { drainPending (); }
++    // Publish the pending CPU and recheck the boot flag in one global
++    // order with the boot CPU's publication and drain.
++    __atomic_store_n (&gPending[logicalId], this, __ATOMIC_SEQ_CST);
++    if (__atomic_load_n (&gBootRegistered, __ATOMIC_SEQ_CST) != 0) { drainPending (); }
+     return true;
+   } else {
+     uint64_t bootMpidr;
+@@ -649,12 +653,17 @@
+   if ((controller == nullptr) || (controller->initCPUInterruptController (cpuCount, 1) != kIOReturnSuccess)) {
+     panic ("ArmCpu: CPU interrupt controller allocation failed");
+   }
+-  controller->registerCPUInterruptController ();
++  // IOService::registerService requires a service-plane parent. Attach
++  // before making the controller discoverable, and publish only after
++  // the boot vector can dispatch interrupts.
++  if (!controller->attach (this)) { panic ("ArmCpu: controller attach failed"); }
+   controller->enableCPUInterrupt (this);
+   if (controller->registerInterrupt (provider, logicalId, this, &ArmCpu::dispatch, nullptr) != kIOReturnSuccess) {
+     panic ("ArmCpu: CPU IRQ action registration failed");
+   }
++  controller->registerCPUInterruptController ();
+   gController = controller;
++  IOLog ("GK3SMP: controller attached, boot vector ready cpu=%u\n", logicalId);
+   // Newer kernels boot the processor from ml_processor_register, which calls initCPU and enables the GIC and
+   // timer; the handler above must already be installed. Older kernels leave initCPU to the driver.
+   perfmon_interrupt_handler_func pmi = nullptr;
+@@ -663,7 +672,8 @@
+   armcpu_registered = 1;
+   if (!bootInitialized) { initCPU (true); }
+   registerService ();
+-  __atomic_store_n (&gBootRegistered, 1U, __ATOMIC_RELEASE);
++  IOLog ("GK3SMP: boot CPU registered, starting secondaries\n");
++  __atomic_store_n (&gBootRegistered, 1U, __ATOMIC_SEQ_CST);
+   drainPending ();
+   return true;
+ }
+@@ -671,7 +681,7 @@
+ void ArmCpu::drainPending (void)
+ {
+   for (unsigned id = 1; id < ARMCPU_SMP_SLOTS; id++) {
+-    ArmCpu *cpu = __atomic_exchange_n (&gPending[id], static_cast<ArmCpu *> (nullptr), __ATOMIC_ACQ_REL);
++    ArmCpu *cpu = __atomic_exchange_n (&gPending[id], static_cast<ArmCpu *> (nullptr), __ATOMIC_SEQ_CST);
+     if (cpu != nullptr) { cpu->finishSecondary (); }
+   }
+ }
+@@ -754,6 +764,7 @@
+   if (__atomic_add_fetch (&started, 1U, __ATOMIC_ACQ_REL) + 1 == ml_get_topology_info ()->num_cpus && edge != 0) {
+     ml_cpu_init_completed ();
+     armcpu_cpu_init_completed = 1;
++    IOLog ("GK3SMP: scheduler ready, secondary init count=%u\n", __atomic_load_n (&armcpu_smp_running, __ATOMIC_ACQUIRE));
+   }
+   thread_terminate (current_thread ());
+ }
+@@ -781,10 +792,10 @@
+     if ((mpidr & 0xffff) != (affinity & 0xffff)) { armcpu_smp_fail[logicalId] = 1; parkCore (); }
+     if (!gRemoteGic && !wakeRedistributor (true)) { armcpu_smp_fail[logicalId] = 2; parkCore (); }
+     __atomic_store_n (&armcpu_smp_step[logicalId], 6U, __ATOMIC_RELEASE);
+-    enableGic ();
+     // The shared IOCPUInterruptController blocks registrations until every core is enabled, so the secondary cores
+     // install their handler directly. ml_install_interrupt_handler() records it in the calling core's cpu_data.
+     ml_install_interrupt_handler (this, static_cast<int> (logicalId), this, reinterpret_cast<IOInterruptHandler> (&ArmCpu::dispatch), nullptr);
++    enableGic ();
+     enableCPUTimeBase (true);
+     setCPUState (kIOCPUStateRunning);
+     __atomic_store_n (&armcpu_smp_step[logicalId], 7U, __ATOMIC_RELEASE);

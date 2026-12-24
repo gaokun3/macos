@@ -1,0 +1,57 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -55,6 +55,9 @@
+ extern "C" bool native_legacy_prepare_scanout(void);
+ extern "C" void native_legacy_transfer_observed(IOReturn,const void *,uint64_t);
+ extern "C" void gaokun_frame_timing(uint64_t,uint64_t,uint64_t);
++extern "C" bool gaokun_desktop_live(void);
++// Timer readiness, producer waits, checked frames, half frames, wait peak and slow fences.
++extern "C" { uint32_t gk_present[6]; }
+ extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);
+ extern "C" void native_legacy_retirement_observed(IOService *);
+ // GPU hand-off (boot-arg fb-gpu=1): the frame is offered to the privileged GPU client instead of being copied; the swap retires when the
+@@ -734,6 +737,19 @@
+ #endif
+     }
+     void startDirect() {
++        unsigned copyFence=0;
++        if(!PE_parse_boot_argn("gaokun-present-fence",&copyFence,sizeof(copyFence)))
++            PE_parse_boot_argn("gkpf",&copyFence,sizeof(copyFence));
++        if(copyFence==1) {
++            // Reuse the family's work-loop fence handling. No DPU mapping or
++            // address flip is involved in a rotated copy to the firmware GOP.
++            auto *loop=getWorkLoop();
++            fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;
++            if(fenceTimer && loop->addEventSource(fenceTimer)!=kIOReturnSuccess)
++                OSSafeReleaseNULL(fenceTimer);
++            __atomic_store_n(&gk_present[0],fenceTimer?1u:2u,__ATOMIC_RELEASE);
++            return;
++        }
+         unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+         if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
+         IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+@@ -1618,9 +1634,24 @@
+         if(!gpuBypass) {
+             if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+         }
++        // Capture the producer's single-ring target once per validated swap,
++        // before any sampling, cache management, or CPU load of the surface.
++        if(landscapeGop(video) && fenceTimer && !directOn && gaokun_desktop_live()) {
++            const bool first=fenceFor!=request;
++            if(!gpuWrote(request,nullptr,&pendingE1)) {
++                if(first)__atomic_fetch_add(&gk_present[1],1u,__ATOMIC_RELAXED);
++                transferred=true;
++                return;
++            }
++            __atomic_fetch_add(&gk_present[2],1u,__ATOMIC_RELAXED);
++            if(lastFenceWaitUs>__atomic_load_n(&gk_present[4],__ATOMIC_RELAXED))
++                __atomic_store_n(&gk_present[4],lastFenceWaitUs,__ATOMIC_RELAXED);
++            if(fenceSlow)__atomic_fetch_add(&gk_present[5],1u,__ATOMIC_RELAXED);
++        }
+         noteSurface(surface,memory);
+         const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
+         const bool half=nativeHalf(format,planes);
++        if(half)__atomic_fetch_add(&gk_present[3],1u,__ATOMIC_RELAXED);
+         if(half) {
+             // Every 32nd half-float frame: the centre pixel's four raw components and the sample count, for the boot log. They tell
+             // whether a compositor writes linear or encoded values (a mid grey is 0.214 linear and 0.5 encoded).

@@ -1,0 +1,86 @@
+--- a/GaokunButtons.cpp
++++ b/GaokunButtons.cpp
+@@ -13,7 +13,7 @@
+ #include <kern/thread.h>
+ #include <pexpert/pexpert.h>
+ 
+-extern "C" void gaokun_crash_hud_toggle(void);
++extern "C" bool gaokun_button_hid(void);
+ 
+ namespace {
+ 
+@@ -34,8 +34,6 @@
+ static volatile int g_btnStage = 0;
+ static volatile uint32_t g_btnReports = 0;
+ static volatile uint32_t g_btnMask = 0;
+-static volatile uint32_t g_injectPowerTaps = 0;
+-static volatile uint32_t g_powerTapsSent = 0;
+ static int g_ponApid = -1;
+ static int g_volUpApid = -1;
+ static uint8_t g_initPon = 0;
+@@ -77,34 +75,19 @@
+     return;
+   }
+ 
++  if(!gaokun_button_hid()){g_btnStage=-4;thread_terminate(current_thread());return;}
+   g_btnStage = 2;
+   uint32_t last = sampleButtons();
+   g_btnMask = last;
+ 
+   for (;;) {
+     IOSleep(25);
+-    if (__atomic_exchange_n(&g_injectPowerTaps, 0U, __ATOMIC_ACQ_REL) != 0U) {
+-      void (*sink)(void *, uint32_t) = __atomic_load_n(&g_btnSink, __ATOMIC_ACQUIRE);
+-      if (sink && (last & kReportPower) == 0U) {
+-        sink(g_btnSinkCtx, last | kReportPower);
+-        IOSleep(150);
+-        last = sampleButtons();
+-        g_btnMask = last;
+-        sink(g_btnSinkCtx, last);
+-        g_btnReports = g_btnReports + 2U;
+-        g_powerTapsSent = g_powerTapsSent + 1U;
+-      }
+-    }
+     uint32_t cur = sampleButtons();
+     if (cur != last) {
+       // Simple 10 ms debounce confirmation
+       IOSleep(10);
+       uint32_t confirm = sampleButtons();
+       if (confirm == cur && confirm != last) {
+-        if ((cur & (kReportVolUp | kReportVolDown)) == (kReportVolUp | kReportVolDown) &&
+-            (last & (kReportVolUp | kReportVolDown)) != (kReportVolUp | kReportVolDown)) {
+-          gaokun_crash_hud_toggle();
+-        }
+         last = confirm;
+         g_btnMask = cur;
+         void (*sink)(void *, uint32_t) = __atomic_load_n(&g_btnSink, __ATOMIC_ACQUIRE);
+@@ -126,14 +109,6 @@
+   __atomic_store_n(&g_btnSink, sink, __ATOMIC_RELEASE);
+ }
+ 
+-void gaokun_buttons_inject_power_tap(void) {
+-  __atomic_add_fetch(&g_injectPowerTaps, 1U, __ATOMIC_ACQ_REL);
+-}
+-
+-uint32_t gaokun_buttons_get_power_taps(void) {
+-  return g_powerTapsSent;
+-}
+-
+ void gaokun_buttons_probe(void) {
+   unsigned enabled = 0;
+   if (!PE_parse_boot_argn("gaokun-buttons", &enabled, sizeof(enabled)) || enabled != 1) return;
+@@ -147,11 +122,7 @@
+   }
+ }
+ 
+-void gaokun_buttons_diag_print(int sec) {
+-  if (!g_btnStage) return;
+-  printf("[GAOKUN-DIAG +%ds] BTN: st=%d pon=%d(0x%02x) volup=%d(0x%02x) mask=0x%x rep=%u sink=%d\n",
+-         sec, g_btnStage, g_ponApid, g_initPon, g_volUpApid, g_initGpio, g_btnMask, g_btnReports,
+-         __atomic_load_n(&g_btnSink, __ATOMIC_ACQUIRE) ? 1 : 0);
++void gaokun_btn_stats(char *s,size_t n) {
++  snprintf(s,n,"BTN stage=%d pon=%d up=%d events=%u",g_btnStage,g_ponApid,g_volUpApid,g_btnReports);
+ }
+-
+-} // extern "C"
++}

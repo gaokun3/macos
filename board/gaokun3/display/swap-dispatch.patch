@@ -1,0 +1,52 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -68,4 +68,6 @@
+ // Timer readiness, producer waits, checked frames, half frames, wait peak and slow fences.
+ extern "C" { uint32_t gk_present[6],gk_display_tick[2]; }
++#include "GaokunSwapDispatch.h"
++extern "C" { uint64_t gk_swap_stats[gkswap::Count]; }
+ extern "C" bool gaokun_display_irq_requested(void);
+ extern "C" bool gaokun_display_watch_ready(void);
+@@ -1075,5 +1077,10 @@
+     }
+     static void fenceFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->fenceTick(false);}
++    gkswap::Dispatch dispatchSwap;
+     void fenceTick(bool fromIrq=false) {
++        // Only a fresh dispatch may borrow the idle fence timer/wake pair.
++        // Drain this token before gpuWrote() is allowed to arm its own watch.
++        if(dispatchSwap.service(gk_swap_stats,fromIrq,[] {return nowUs();},
++                [this] {fenceTimer->cancelTimeout();},[this] {kickSwapQueue();}))return;
+         if(!fenceFor && !stagedRequest && !transferred)return;
+         if(!directOn && gopFenceIrq) {
+@@ -1469,4 +1476,5 @@
+         auto revoke=[](OSObject *owner,void *,void *,void *,void *)->IOReturn {
+             auto *d=static_cast<NativeLegacyDisplay *>(owner);
++            d->dispatchSwap.cancel();
+             d->disarmFenceWatch();
+             d->directToBoot();
+@@ -1614,4 +1622,19 @@
+         armVsync();
+         if(kicking){rekick=true;return;}
++        // Leave the validated head on IOMFB's own queue. Never announce
++        // completion here: finishTransfer still follows the actual transfer.
++        if(dispatchSwap.pending || (!dispatchSwap.running && !dispatchSwap.stopped &&
++           __atomic_load_n(&gk_swap_stats[gkswap::Enabled],__ATOMIC_ACQUIRE))) {
++            auto *loop=getWorkLoop();
++            const bool idle=loop && loop->inGate() && !loop->onThread() &&
++                primary && logicalPM && bootMapping && !gpuBypass && !gpuRequest &&
++                !directOn && !latchRequest && !stagedRequest && !transferred &&
++                !fenceFor && !fenceWatchArmed && !timedKickDeferred &&
++                !snapshotPin.hasDeferredRetire() && gopFenceIrq && fenceTimer &&
++                fenceWakeSource && isValidated(pendingSwapRequest());
++            if(dispatchSwap.defer(gk_swap_stats,idle,nowUs(),
++                    [this] {return fenceTimer->setTimeoutUS(2000)==kIOReturnSuccess;},
++                    [this] {fenceWakeSource->interruptOccurred(nullptr,nullptr,0);}))return;
++        }
+         kicking=true;
+         do {
+@@ -2028,4 +2051,5 @@
+     bool cancelSwapsAfterTimeout() override {
+         native_legacy_swap_timeouts=native_legacy_swap_timeouts+1;
++        dispatchSwap.cancel();
+         disarmFenceWatch();
+         if(fenceTimer)fenceTimer->cancelTimeout();

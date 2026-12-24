@@ -1,0 +1,117 @@
+--- a/NativeAdrenoCpu.cpp
++++ b/NativeAdrenoCpu.cpp
+@@ -12,4 +12,19 @@
+ #include "GaokunCache.h"
+ extern "C" bool gaokun_normal_dram(const NativeAdrenoMemory *);
++extern "C" bool gaokun_wc_pages(const NativeAdrenoMemory *);
++extern "C" bool gaokun_wc_pages(const NativeAdrenoMemory *m) {
++    // Stricter than Adreno740 NativeAdrenoPagesUncached: reject device
++    // memory, partial CPU pages and any attribute other than exact WCOMB.
++    return gkcache::wcPages(m,gPhysBase,gPhysSize,VM_WIMG_WCOMB,VM_WIMG_DEFAULT,
++        [](uint64_t pn){return pmap_cache_attributes(ppnum_t(pn))&VM_WIMG_MASK;},
++        gkcache::wcAudit);
++}
++extern "C" bool gaokun_sw_pages(const NativeAdrenoMemory *);
++extern "C" bool gaokun_sw_pages(const NativeAdrenoMemory *m) {
++    // CPU WB on a non-coherent GPU mapping. Never a cache skip. Avoid
++    // counting these repeated checks as new WB-IS imports.
++    return gkcache::normalDram(m,gPhysBase,gPhysSize,VM_WIMG_DEFAULT,VM_WIMG_WCOMB,
++        [](uint64_t pn){return pmap_cache_attributes(ppnum_t(pn))&VM_WIMG_MASK;},nullptr,16383);
++}
+ extern "C" bool gaokun_normal_dram(const NativeAdrenoMemory *m) {
+     auto *diag=m && m->imported() && gkcache::stats.liveInputBytes &&
+--- a/NativeAdrenoVm.cpp
++++ b/NativeAdrenoVm.cpp
+@@ -22,4 +22,6 @@
+ volatile uint32_t native_adreno_readonly_imports_owned;}
+ extern "C" bool gaokun_normal_dram(const NativeAdrenoMemory *);
++extern "C" bool gaokun_wc_pages(const NativeAdrenoMemory *);
++static_assert((ArmSmmu4KRead|ArmSmmu4KWrite)==3);
+ extern "C" const NativeAdrenoMemory *gaokun_coherent_output;
+ static bool coherentMapping(bool proved) {
+@@ -490,4 +492,8 @@
+     uint64_t total=0,skip=0;
+     const bool mixed=mode==gkcache::scoped && coherentMapping(true) && gaokun_defer_surface_flush();
++    // Require an admitted manifest even for proven WC. Map/unmap, CPU
++    // reads of the live IOSurface and unscoped submissions are unchanged.
++    const bool wc=mode==gkcache::scoped && gkcache::stats.wcEnabled() && plan &&
++        !gaokun_defer_surface_flush() && cacheIsolated() && gkcache::singleClient();
+     bool readonlyDue=false;
+     if(native_adreno_readonly_imports_owned) {
+@@ -515,4 +521,10 @@
+                 if(m.jobs)gkcache::stats.add(gkcache::FullHeld);
+             }
++            if(wc && gkcache::skipFrame(gkcache::stats,m,plan->handles,plan->count,
++                                          true,writeCombinedTrusted(),gaokun_wc_pages,known)) {
++                __asm__ volatile("dsb sy":::"memory");
++                skip+=m.memory->bytes();
++                continue;
++            }
+             if(omit) {
+                 skip+=m.memory->bytes();
+@@ -534,4 +546,6 @@
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+     if(coherentMapping(true))__atomic_thread_fence(__ATOMIC_SEQ_CST);
++    const bool wc=gkcache::stats.wcEnabled() && references && count &&
++        !gaokun_defer_surface_flush() && cacheIsolated() && gkcache::singleClient();
+     uint64_t total=0,skip=0;
+     const unsigned mode=gkcache::stats.enabled();
+@@ -542,4 +556,9 @@
+         if(mode) {
+             total+=m.memory->bytes();
++            if(wc && gkcache::skipFrame(gkcache::stats,m,references,count,false,writeCombinedTrusted(),gaokun_wc_pages,known)) {
++                __asm__ volatile("dsb sy":::"memory");
++                skip+=m.memory->bytes();
++                continue;
++            }
+             if(mode==gkcache::scoped && gkcache::mayOmit(references,count,m.handle,m.memory->bytes(),m.jobs,
+                     gkcache::stats.liveInputBytes,coherentMapping(true) && gaokun_defer_surface_flush())) {
+--- a/NativeAdrenoVm.h
++++ b/NativeAdrenoVm.h
+@@ -117,5 +117,5 @@
+     bool prepareCacheIndex();
+     bool cacheIsolated() const;
+-    IOReturn publishMapped(const gkcache::Plan *plan=nullptr);
++    IOReturn publishMapped(const gkcache::Plan *plan=nullptr,bool known=false);
+     /* The submit path saw a CPU-cached word that DRAM did not hold yet in a client's BO: from now on write-combined BOs are maintained
+      * like any other (sticky; the safe behaviour of int-070..097). */
+@@ -125,5 +125,5 @@
+      * (an IOSurface) reads what the GPU wrote, not a line prefetched while the GPU ran. Jobs name only their IBs, so every such BO
+      * is covered. int-071: an imported render target read back 672 of 4096 texels stale. */
+-    IOReturn acquireImported(const uint64_t *references=nullptr,size_t count=0);
++    IOReturn acquireImported(const uint64_t *references=nullptr,size_t count=0,bool known=false);
+     /* Diagnostic, never a proof of coherence: the 32-bit word at a mapped GPU address as the kernel's cacheable alias reads it
+      * and, when the board installed native_adreno_dram_read32, as DRAM reads it through an uncached mapping (else ~0). */
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -74,5 +74,6 @@
+     // since submission invalidates the optimization, never the full pass.
+     const bool scoped=job.scoped && vm_->cacheIsolated() && gkcache::singleClient();
+-    if(vm_->acquireImported(scoped?job.handles:nullptr,job.count))return poison();
++    if(vm_->acquireImported(scoped?job.handles:nullptr,job.count,
++            scoped && gkcache::knownOwners(gkcache::stats,jobs_)))return poison();
+     job={};return kIOReturnSuccess;
+ }
+@@ -201,5 +202,5 @@
+     if(sample)(void)vm_->sampleWord(buffers[0].iova,&cached,&before);
+     gaokun_publish_window(true);
+-    IOReturn status=vm_->publishMapped(plan);
++    IOReturn status=vm_->publishMapped(plan,scoped && gkcache::knownOwners(gkcache::stats,jobs_));
+     gaokun_publish_window(false);
+     phase[4]=mach_absolute_time();
+--- a/NativeAdrenoVm.cpp
++++ b/NativeAdrenoVm.cpp
+@@ -482,5 +482,5 @@
+     return status?fail(status):kIOReturnSuccess;
+ }
+-IOReturn NativeAdrenoVm::publishMapped(const gkcache::Plan *plan)
++IOReturn NativeAdrenoVm::publishMapped(const gkcache::Plan *plan,bool known)
+ {
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+@@ -542,5 +542,5 @@
+     return kIOReturnSuccess;
+ }
+-IOReturn NativeAdrenoVm::acquireImported(const uint64_t *references,size_t count)
++IOReturn NativeAdrenoVm::acquireImported(const uint64_t *references,size_t count,bool known)
+ {
+     if(!attached_ || poisoned_)return kIOReturnNotReady;

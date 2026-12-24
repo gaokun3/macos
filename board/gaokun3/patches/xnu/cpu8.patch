@@ -1,0 +1,56 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1199,6 +1199,8 @@
+ #endif
+ }
+ 
++#include "GaokunCpu8.inc"
++
+ void
+ ml_parse_cpu_topology(void)
+ {
+@@ -1228,6 +1230,7 @@
+ 	err = SecureDTLookupEntry(NULL, "/cpus", &entry);
+ 	assert(err == kSuccess);
+ 
++	gk8_check(entry, cpu_boot_arg, cpus_boot_arg_present && !cpumask_boot_arg_present);
+ 	err = SecureDTInitEntryIterator(entry, &iter);
+ 	assert(err == kSuccess);
+ 
+@@ -1241,6 +1244,11 @@
+ 		boolean_t is_boot_cpu = ml_is_boot_cpu(child);
+ 		boolean_t cpu_enabled = cpumask_boot_arg & 1;
+ 		cpumask_boot_arg >>= 1;
++
++		/* A disabled flag must also work with the experimental ADT left in place. */
++		if (!gk8.admit && !is_boot_cpu && ml_readprop(child, "reg", ML_READPROP_MANDATORY) == GK8_TARGET) {
++			continue;
++		}
+ 
+ 		// Boot CPU disabled in cpumask. Flag this so that we trigger a panic
+ 		// later in the boot process, once serial is enabled.
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -191,6 +191,7 @@
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
+ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
++	mov	x14, x0		// Retain only for the CPU8 context-zero check before VBAR clobbers x0.
+ 
+ #if !(defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR))
+ 	// Set low reset vector before attempting any loads
+@@ -210,6 +211,14 @@
+ #else
+ 	and		x0, x15, #0xFF						// CPU number is in MPIDR Affinity Level 0
+ #endif
++	// EL1 only, after the unmodified reset prologue. No CPU data has
++	// been read yet. Other PEs continue directly with their normal lookup.
++	cmp	x0, #0x100
++	b.ne	9f
++	b	EXT(gaokun_cpu8_pen)
++9:
++	.globl EXT(gaokun_cpu8_resume)
++LEXT(gaokun_cpu8_resume)
+ 	ldr		x1, [x19, CPU_DATA_ENTRIES]			// Load start of data entries
+ 	add		x3, x1, MAX_CPUS * 16				// end addr of data entries = start + (16 * MAX_CPUS)
+ Lcheck_cpu_data_entry:

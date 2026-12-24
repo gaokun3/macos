@@ -1,0 +1,59 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -59,5 +59,8 @@
+ // Timer readiness, producer waits, checked frames, half frames, wait peak and slow fences.
+-extern "C" { uint32_t gk_present[6]; }
++extern "C" { uint32_t gk_present[6],gk_display_tick[2]; }
++extern "C" bool gaokun_display_irq_requested(void);
++extern "C" bool gaokun_display_watch_ready(void);
++extern "C" bool gaokun_display_arm_gate(void);
+ extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);
+ extern "C" void native_legacy_retirement_observed(IOService *);
+ // GPU hand-off (boot-arg fb-gpu=1): the frame is offered to the privileged GPU client instead of being copied; the swap retires when the
+@@ -745,6 +748,18 @@
+             fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;
+             if(fenceTimer && loop->addEventSource(fenceTimer)!=kIOReturnSuccess)
+                 OSSafeReleaseNULL(fenceTimer);
++            if(fenceTimer && gaokun_display_irq_requested() &&
++               &native_adreno_register_display_wake && &native_adreno_arm_display_watch) {
++                fenceWakeSource=IOInterruptEventSource::interruptEventSource(this,&NativeLegacyDisplay::fenceWakeFired);
++                if(fenceWakeSource && loop->addEventSource(fenceWakeSource)!=kIOReturnSuccess)
++                    OSSafeReleaseNULL(fenceWakeSource);
++                if(fenceWakeSource) {
++                    gopSurfaceFence=false;
++                    fenceWakeSource->enable();
++                    native_adreno_register_display_wake(&NativeLegacyDisplay::fenceWakeCallback,this);
++                    gopFenceIrq=gaokun_display_watch_ready();
++                }
++            }
+             __atomic_store_n(&gk_present[0],fenceTimer?1u:2u,__ATOMIC_RELEASE);
+             return;
+         }
+@@ -1027,7 +1042,12 @@
+             const bool useSurf=gopSurfaceFence && e1HaveSurf && !(e1Flags&((1u<<0)|(1u<<4)));
+             fenceWatchArmed=true;
+             native_adreno_arm_display_watch(e1SurfTarget[0],e1SurfTarget[1],fenceTarget,useSurf);
+-            fenceTimer->setTimeoutUS(12000);
++            fenceTimer->setTimeoutUS(directOn?12000:1000);
++        } else if(!directOn && gopFenceIrq && !known && detail[2]==1 &&
++                  fenceWakeSource && gaokun_display_arm_gate()) {
++            // A dispatch notification schedules a fresh query, never a copy.
++            fenceWatchArmed=true;
++            fenceTimer->setTimeoutUS(1000);
+         } else {
+             fenceTimer->setTimeoutUS(200);
+         }
+@@ -1036,6 +1056,13 @@
+     static void fenceFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->fenceTick(false);}
+     void fenceTick(bool fromIrq=false) {
+         if(!fenceFor && !stagedRequest && !transferred)return;
++        if(!directOn && gopFenceIrq) {
++            if(!fenceFor || (fromIrq && !fenceWatchArmed))return;
++            // A queued notification can race a watchdog and its new watch.
++            if(fromIrq && &native_adreno_disarm_display_watch)native_adreno_disarm_display_watch();
++            if(fenceWatchArmed)
++                __atomic_add_fetch(&gk_display_tick[fromIrq?0:1],1u,__ATOMIC_RELAXED);
++        }
+         if(fromIrq) {
+             if(fenceTimer)fenceTimer->cancelTimeout();
+             fenceWatchArmed=false;

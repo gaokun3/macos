@@ -1,0 +1,4 @@
+# Same guarded PMGR boundary required by the macOS 12377 series.
+soc:patches/xnu/sheng-platform-power.patch
+# The generic 12377 board already defines MAX_CPUS=8.
+secondary-affinity.patch

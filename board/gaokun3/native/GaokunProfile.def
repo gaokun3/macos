@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// gk3=1 daily profile: kernel-side defaults for verified boot switches.
+// Single source of truth for the kernel (GaokunBootArgs.h) and the installer
+// (tools/_lib/device_package.py PROFILE). An explicit boot argument always wins,
+// so the expanded legacy menu and gk3=1 resolve to identical values.
+// Baseline: #108107 menu (d31 4cdb8da0), 26C62, eight cores, 60 Hz.
+// Only keys whose every parser is board C++ using GK_BOOT_ARG belong here.
+// Keep literal: user-space readers of kern.bootargs (ca-*, gkh, gkl, vsync,
+// gaokun-osk*), XNU C code (gaokun-pmap-slice, gk8), patched external
+// drivers (gk-pair, gkcp, gkpf, gaokun-landscape, gaokun-ec-info,
+// legacy-hw-color, fb-half) and unmodified Gaokun3-UniXNU or sheng sources
+// (gaokun-bl/ec/buttons/wifi/touch/nvme, gw).
+GK3_DEFAULT("gaokun-native", 1)
+GK3_DEFAULT("gaokun-log", 1)
+GK3_DEFAULT("exec-log", 1)
+GK3_DEFAULT("gaokun-a690-cold", 1)
+GK3_DEFAULT("gaokun-nvme-rw", 1)
+GK3_DEFAULT("gaokun-nvme-smmu", 1)
+GK3_DEFAULT("gaokun-esp-rw", 1)
+GK3_DEFAULT("gkfq", 1)
+GK3_DEFAULT("gaokun-digitizer", 1)
+GK3_DEFAULT("gaokun-touch-spi", 1)
+GK3_DEFAULT("gaokun-touch-geni", 1)
+GK3_DEFAULT("gaokun-touch-sync", 1)
+GK3_DEFAULT("gaokun-nm", 6)
+GK3_DEFAULT("gk-fb-irq", 1)
+GK3_DEFAULT("gk-dcvs", 1)
+GK3_DEFAULT("gk-bo", 5)
+GK3_DEFAULT("gkq", 1)
+GK3_DEFAULT("gke", 1)

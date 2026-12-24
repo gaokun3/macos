@@ -1,0 +1,149 @@
+--- a/A650Gmu.h
++++ b/A650Gmu.h
+@@ -15,10 +15,10 @@
+ extern "C" {
+ #endif
+ enum {A650GmuCore, A650GmuRscc, A650GmuPdc, A650GmuWindows};
+-#define A650_GMU_CORE_BYTES 0x30000u
++#define A650_GMU_CORE_BYTES 0x34000u
+ #define A650_GMU_RSCC_BYTES 0x10000u
+ #define A650_GMU_PDC_BYTES 0x10000u
+-#define A650_GMU_CHIP_ID 0x06050002u   /* DTS qcom,chipid */
++#define A650_GMU_CHIP_ID 0x06090000u   /* DTS qcom,chipid */
+ typedef enum {
+     A650GmuSuccess, A650GmuArgument, A650GmuFirmware, A650GmuBusy, A650GmuIoError, A650GmuStateMismatch, A650GmuTimeout,
+     A650GmuClockError, A650GmuPoisoned, A650GmuFault, A650GmuProtocolError
+@@ -39,7 +39,7 @@
+ typedef struct {volatile uint32_t *cpu; size_t bytes; uint64_t iova;} A650GmuMemory;
+ typedef struct {
+     uint32_t chip_id;
+-    const uint8_t *firmware; size_t firmware_bytes;   /* a650_gmu.bin */
++    const uint8_t *firmware; size_t firmware_bytes;   /* a660_gmu.bin */
+     A650GmuMemory icache, dummy, log, hfi;            /* a6xx_gmu_init for the a650: 0x4000, 0x60000000, then any */
+     unsigned poll_budget;                              /* polls of 100 us, each poll also stopped at 10 ms */
+ } A650GmuConfig;
+@@ -77,20 +77,13 @@
+  * a6xx_hfi_set_freq sends GX_BW_PERF_VOTE {ack_type 1 (blocking), perf_index, bandwidth 0}; hw_init's
+  * a6xx_gmu_set_oob(GMU_OOB_GPU_SET) sets HOST2GMU bit 30 and waits for GMU2HOST bit 31 (100 us apart, 10 ms), then clears it.
+  * GX is on when SPTPRAC_PWR_CLK_STATUS shows neither GX_HM_GDSC_POWER_OFF (bit 6) nor GX_HM_CLK_OFF (bit 7)
+- * (a6xx_gmu_gx_is_on). perf_index 1..7 picks the GPU level of A650GmuBuildStartup's table (305 to 670 MHz). */
++ * (a6xx_gmu_gx_is_on). perf_index 1..8 selects the SC8280XP level (270 to 690 MHz). */
+ typedef struct {
+     uint32_t vote_status, vote_error, oob_polls, oob_info, gx_before, gx_after;
+     uint32_t gx_on;
+ } A650GmuGxResult;
+-/* Nonzero: the bandwidth table gets a top DDR level and GX power votes it (A650Gmu.c). Set before A650GmuBuildStartup. */
+-extern unsigned A650GmuDdrVote;
++/* Gaokun3 routes DDR through the platform bandwidth owner. */
+ A650GmuStatus A650GmuPowerGx(A650GmuDevice *, unsigned perf_index, A650GmuGxResult *);
+-/* The HFI tables for pipa: the GPU levels of the DTS gpu-opp-table_v2 (305 to 670 MHz, RPMh levels 64 to 320) and the GMU's
+- * 200 MHz at MIN_SVS (48), each with an off entry, voted from the command DB's gfx/mx and cx/mx level lists (16-bit words);
+- * the bandwidth table is a650_build_bw_table's single "off" level, with the BCM addresses from the command DB instead of
+- * Linux's constants (they agree for MC0, SH0 and ACV; CN0 is 0x50074 on this tablet, where Linux writes 0x500a4). */
+-AdrenoHfiStartupStatus A650GmuBuildStartup(const uint8_t *gfx, size_t gfx_bytes, const uint8_t *mx, size_t mx_bytes,
+-    const uint8_t *cx, size_t cx_bytes, uint32_t mc0, uint32_t sh0, uint32_t acv, uint32_t cn0, AdrenoHfiStartupConfig *out);
+ #ifdef __cplusplus
+ }
+ #endif
+--- a/A650Gmu.c
++++ b/A650Gmu.c
+@@ -108,7 +108,7 @@
+     }
+     /* a6xx_gmu_init for the a650: the icache region at 0x4000 (16 MiB - 16 KiB), the dummy page at 0x60000000; the log
+      * (16 KiB, its size goes into PWR_COL_CP_MSG) and the HFI queues (16 KiB) anywhere. */
+-    if (c->icache.iova != ICACHE_IOVA || c->icache.bytes < 0x10000 || c->dummy.iova != DUMMY_IOVA || c->log.bytes != 0x4000 ||
++    if (c->icache.iova != ICACHE_IOVA || c->icache.bytes != 0xffc000 || c->dummy.bytes != 0x4000 || c->dummy.iova != DUMMY_IOVA || c->log.bytes != 0x4000 ||
+         c->hfi.bytes != 0x4000) return A650GmuArgument;
+     return A650GmuSuccess;
+ }
+@@ -174,12 +174,12 @@
+     for (unsigned i = 0; i < sizeof rsc / sizeof rsc[0]; ++i)
+         if (write32(d, rsc[i].window, rsc[i].dword, rsc[i].value, r)) {status = A650GmuIoError; goto failed;}
+     if (d->io.barrier(d->io.cookie)) {status = A650GmuIoError; goto failed;}
+-    /* a6xx_rpmh_stop: Linux reports a timeout here and goes on; so does this. */
++    /* a6xx_rpmh_stop: do not wake an unconfirmed sequencer. */
+     if (core_write(d, GMU_RSCC_CONTROL_REQ, 1, r)) {status = A650GmuIoError; goto failed;}
+     {
+         A650GmuStatus stop = poll(d, A650GmuRscc, RSCC_RSC_STATUS0_DRV0, 1u << 16, 1u << 16, c->poll_budget, 0, &value, r);
+-        if (stop == A650GmuIoError || stop == A650GmuClockError) {status = stop; goto failed;}
+         r->rsc_stop_status = stop;
++        if (stop != A650GmuSuccess) {status = stop; goto failed;}
+     }
+     if (core_write(d, GMU_RSCC_CONTROL_REQ, 0, r)) {status = A650GmuIoError; goto failed;}
+     /* Phase 3, a6xx_gmu_fw_start (cold): the FAL interfaces, register retention, the RSC wake-up. */
+@@ -325,29 +325,26 @@
+ #define OOB_GPU_SET_REQUEST 30
+ #define OOB_GPU_SET_ACK 31
+ static int hfi_wait(void *cookie) {A650GmuDevice *d = cookie; return d->services.wait_us(d->services.cookie, 100);}
+-/* Whether the GMU votes DDR bandwidth for the GPU (A650GmuBuildStartup's second bandwidth level, chosen by A650GmuPowerGx). Linux votes
+- * the GPU's DDR bandwidth from the kernel through the interconnect framework and gives the GMU an "off" level only; this kernel has no
+- * RPMh voter of its own, so without the GMU's vote the GPU ran on whatever DDR level the rest of the system left (2026-10-25: the scanout
+- * copy moved 41 MB in 2.6 ms, about 16 GB/s, where the LPDDR5 reaches twice that). kgsl lets the GMU vote the same BCMs. 0 by default
+- * (the host tests' table), the board sets it. */
+-unsigned A650GmuDdrVote;
+ A650GmuStatus A650GmuPowerGx(A650GmuDevice *d, unsigned perf_index, A650GmuGxResult *r)
+ {
+     if (!r) return A650GmuArgument;
+     *r = (A650GmuGxResult){0};
+-    if (!d || perf_index < 1 || perf_index > 7) return A650GmuArgument;
++    if (!d || perf_index < 1 || perf_index > 8) return A650GmuArgument;
+     if (d->poisoned || d->hfi.poisoned) return A650GmuPoisoned;
+     if (!d->startup.completed) return A650GmuStateMismatch;
+     A650GmuResult io = {0};
+     if (core_read(d, GMU_SPTPRAC_PWR_CLK_STATUS, &r->gx_before, &io)) return A650GmuIoError;
+-    const uint32_t vote[3] = {1, perf_index, A650GmuDdrVote ? 1u : 0u};
++    const uint32_t vote[3] = {1, perf_index, 0u};
+     uint32_t out[16]; size_t count = 0;
+     r->vote_status = AdrenoHfiExchange(&d->hfi, 30, vote, 3, 1000, hfi_wait, out, 16, &count, &r->vote_error);
+     if (r->vote_status != AdrenoHfiSuccess) return r->vote_status == AdrenoHfiFirmwareError ? A650GmuProtocolError : A650GmuTimeout;
++    if (core_read(d, GMU_GMU2HOST_INTR_INFO, &r->oob_info, &io)) return A650GmuIoError;
++    if (r->oob_info & ((1u << OOB_GPU_SET_ACK) | CM3_FATAL)) return A650GmuStateMismatch;
+     if (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << OOB_GPU_SET_REQUEST, &io) || d->io.barrier(d->io.cookie)) return A650GmuIoError;
+     A650GmuStatus status = A650GmuTimeout;
+     for (r->oob_polls = 1; r->oob_polls <= 100; ++r->oob_polls) {
+         if (core_read(d, GMU_GMU2HOST_INTR_INFO, &r->oob_info, &io)) return A650GmuIoError;
++        if (r->oob_info & CM3_FATAL) return A650GmuFault;
+         if (r->oob_info & (1u << OOB_GPU_SET_ACK)) {status = A650GmuSuccess; break;}
+         if (d->services.wait_us(d->services.cookie, 100)) return A650GmuClockError;
+     }
+@@ -357,40 +354,3 @@
+     if (status == A650GmuSuccess && !r->gx_on) status = A650GmuStateMismatch;
+     return status;
+ }
+-
+-AdrenoHfiStartupStatus A650GmuBuildStartup(const uint8_t *gfx, size_t gfx_bytes, const uint8_t *mx, size_t mx_bytes,
+-    const uint8_t *cx, size_t cx_bytes, uint32_t mc0, uint32_t sh0, uint32_t acv, uint32_t cn0, AdrenoHfiStartupConfig *out)
+-{
+-    /* DTS gpu-opp-table_v2 (opp-hz, opp-microvolt = RPMh level), with the off entry Linux's a6xx_gmu_pwrlevels_probe adds;
+-     * the GMU's single OPP of sm8250.dtsi gmu_opp_table (200 MHz, RPMH_REGULATOR_LEVEL_MIN_SVS = 48). */
+-    static const uint64_t gpu_hz[8] = {0, 305000000, 400000000, 441600000, 490000000, 525000000, 587000000, 670000000};
+-    static const uint32_t gpu_level[8] = {0, 64, 128, 144, 192, 224, 256, 320};
+-    static const uint64_t gmu_hz[2] = {0, 200000000};
+-    static const uint32_t gmu_level[2] = {0, 48};
+-    if (!out || !gfx || !mx || !cx || !mc0 || !sh0 || !acv || !cn0) return AdrenoHfiStartupInvalid;
+-    AdrenoHfiStartupConfig c = {0};
+-    uint32_t votes[16];
+-    if (AdrenoHfiArcVotes(gpu_level, 8, gfx, gfx_bytes, mx, mx_bytes, votes, 16)) return AdrenoHfiStartupInvalid;
+-    c.gpu_count = 8;
+-    for (unsigned i = 0; i < 8; ++i) c.gpu[i] = (AdrenoHfiPerformanceLevel){gpu_hz[i], votes[i]};
+-    if (AdrenoHfiArcVotes(gmu_level, 2, cx, cx_bytes, mx, mx_bytes, votes, 16)) return AdrenoHfiStartupInvalid;
+-    c.gmu_count = 2;
+-    for (unsigned i = 0; i < 2; ++i) c.gmu[i] = (AdrenoHfiPerformanceLevel){gmu_hz[i], votes[i]};
+-    /* a650_build_bw_table: one "off" level; the DDR commands MC0, SH0, ACV and the CNOC command CN0, in that order. With A650GmuDdrVote a
+-     * second level asks the most of MC0 and SH0 (BCM_TCS_CMD commit and valid, vote_x = vote_y = 0x3fff: the BCMs take their top level)
+-     * and sets ACV's bit 3, sm8250's bcm_acv enable_mask (Linux icc-rpmh sm8250.c). */
+-    c.bandwidth_count = A650GmuDdrVote ? 2 : 1;
+-    c.ddr_count = 3; c.ddr_wait_mask = 1;
+-    c.ddr_addresses[0] = mc0; c.ddr_addresses[1] = sh0; c.ddr_addresses[2] = acv;
+-    c.ddr_data[0][0] = c.ddr_data[0][1] = c.ddr_data[0][2] = 0x40000000u;
+-    if (A650GmuDdrVote) {
+-        c.ddr_data[1][0] = c.ddr_data[1][1] = 0x60000000u | (0x3fffu << 14) | 0x3fffu;
+-        c.ddr_data[1][2] = 0x60000008u;
+-    }
+-    c.cnoc_count = 1; c.cnoc_wait_mask = 1;
+-    c.cnoc_addresses[0] = cn0;
+-    c.cnoc_data[0][0] = 0x40000000u; c.cnoc_data[1][0] = 0x60000001u;
+-    if (AdrenoHfiStartupValidate(&c) != AdrenoHfiStartupSuccess) return AdrenoHfiStartupInvalid;
+-    *out = c;
+-    return AdrenoHfiStartupSuccess;
+-}

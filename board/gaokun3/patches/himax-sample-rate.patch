@@ -1,0 +1,75 @@
+--- a/hx-algo.h
++++ b/hx-algo.h
+@@ -247,6 +247,8 @@
+  * Memory budget: ~95 KB, from kvzalloc.  Never allocate on the stack.
+  */
+ struct hx_algo {
++	/* Gaokun: zero keeps Linux's nominal 120 Hz filter. */
++	s32 filter_rate_hz;
+ 	/* ---- Frame buffers ---- */
+ 	s16 frame[HX_ROWS][HX_COLS];        /* baseline-subtracted signal  */
+ 	/* Copy of frame[] straight after baseline subtraction, before CMF,
+--- a/hx-algo.c
++++ b/hx-algo.c
+@@ -2130,12 +2130,18 @@
+ #define HX_FILTER_HZ		120	/* frames per second while touched */
+ #define HX_FILTER_MAX_MHZ	10000000
+
++static s32 hx_filter_hz(const struct hx_algo *algo)
++{
++	return algo->filter_rate_hz > 0 && algo->filter_rate_hz < HX_FILTER_HZ ?
++		algo->filter_rate_hz : HX_FILTER_HZ;
++}
++
+ /* One frame of a first-order low-pass at @mhz: w / (1 + w), w = 2 pi f / rate, Q16. */
+-static u32 hx_filter_alpha(s64 mhz)
++static u32 hx_filter_alpha(const struct hx_algo *algo, s64 mhz)
+ {
+ 	u64 w = (u64)clamp_t(s64, mhz, 0, HX_FILTER_MAX_MHZ) * 6283;
+
+-	return div64_u64(w << 16, w + (u64)HX_FILTER_HZ * 1000000);
++	return div64_u64(w << 16, w + (u64)hx_filter_hz(algo) * 1000000);
+ }
+
+ static void hx_filter_reset(struct hx_track *trk)
+@@ -2147,12 +2153,12 @@
+ }
+
+ /* Start the filter from where the contact is now, moving as it is moving. */
+-static void hx_filter_snap(struct hx_track *trk)
++static void hx_filter_snap(const struct hx_algo *algo, struct hx_track *trk)
+ {
+ 	trk->fx = trk->x << 8;
+ 	trk->fy = trk->y << 8;
+-	trk->fvx = trk->vx * HX_FILTER_HZ;
+-	trk->fvy = trk->vy * HX_FILTER_HZ;
++	trk->fvx = trk->vx * hx_filter_hz(algo);
++	trk->fvy = trk->vy * hx_filter_hz(algo);
+ }
+
+ static void hx_filter_update(const struct hx_algo *algo, struct hx_track *trk)
+@@ -2166,11 +2172,11 @@
+ 		hx_filter_reset(trk);
+ 		return;
+ 	}
+-	a = hx_filter_alpha(algo->track_filter_dcutoff);
+-	trk->fvx += ((s64)a * (((s64)ex * HX_FILTER_HZ >> 8) - trk->fvx)) >> 16;
+-	trk->fvy += ((s64)a * (((s64)ey * HX_FILTER_HZ >> 8) - trk->fvy)) >> 16;
++	a = hx_filter_alpha(algo, algo->track_filter_dcutoff);
++	trk->fvx += ((s64)a * (((s64)ex * hx_filter_hz(algo) >> 8) - trk->fvx)) >> 16;
++	trk->fvy += ((s64)a * (((s64)ey * hx_filter_hz(algo) >> 8) - trk->fvy)) >> 16;
+ 	speed = int_sqrt64((s64)trk->fvx * trk->fvx + (s64)trk->fvy * trk->fvy);
+-	a = hx_filter_alpha(algo->track_filter_mincutoff +
++	a = hx_filter_alpha(algo, algo->track_filter_mincutoff +
+ 			    (s64)max(algo->track_filter_beta, 0) * speed);
+ 	trk->fx += ((s64)a * ex + (1 << 15)) >> 16;
+ 	trk->fy += ((s64)a * ey + (1 << 15)) >> 16;
+@@ -2218,7 +2224,7 @@
+ {
+ 	trk->anchored = false;
+ 	if (algo->track_tap_snap && algo->track_filter_mincutoff > 0)
+-		hx_filter_snap(trk);
++		hx_filter_snap(algo, trk);
+ }
+
+ /*

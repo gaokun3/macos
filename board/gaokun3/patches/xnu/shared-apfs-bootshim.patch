@@ -1,0 +1,8 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9939,3 +9939,4 @@
+ 	if (native_gpu_addon_stage == 5 && !native_gpu_addon_status && !native_gpu_addon_error &&
+-	    !native_gpu_bundle_protect_error && !native_gpu_addon_failed && native_gpu_addon_files == 6 &&
++	    /* Authenticated 26C62 payload: 5 (NativeMetal) or 6 (Turnip) GPU entries plus 1 APFS helper. */
++	    !native_gpu_bundle_protect_error && !native_gpu_addon_failed && (native_gpu_addon_files == 6 || native_gpu_addon_files == 7) &&
+ 	    native_gpu_addon_written + native_gpu_addon_same == native_gpu_addon_files) {

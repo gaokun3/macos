@@ -1,0 +1,23 @@
+/dts-v1/;
+/include/ "sc8280xp.dtsi"
+// #89106 / #90245 / #90948 / #101475: MPIDR 0x100 verified online via the
+// standard XNU reset vector with GaokunCpu8 holding pen. Enabled by default;
+// pass gk8=0 cpus=7 to fall back to 7-core compatibility mode.
+&cpu1 { status = "okay"; unixnu,cluster-type = "E"; };
+
+/ {
+    model = "Huawei MateBook E Go (gaokun3)";
+    compatible = "huawei,gaokun3", "qcom,sc8280xp";
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0 0x80000000 3 0x80000000>;
+    };
+};
+
+&cpu0 { unixnu,cluster-type = "E"; };
+&cpu2 { unixnu,cluster-type = "E"; };
+&cpu3 { unixnu,cluster-type = "E"; };
+&cpu4 { unixnu,cluster-type = "P"; };
+&cpu5 { unixnu,cluster-type = "P"; };
+&cpu6 { unixnu,cluster-type = "P"; };
+&cpu7 { unixnu,cluster-type = "P"; };

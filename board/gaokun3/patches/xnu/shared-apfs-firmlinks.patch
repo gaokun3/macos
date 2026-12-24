@@ -1,0 +1,59 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9276,5 +9276,5 @@
+  * macOS keeps Data at /System/Volumes/Data and reaches it through the firmlinks listed in the system
+  * volume's /usr/share/firmlinks ("/source<TAB>path in Data"). APFS sets those only for the Data volume
+- * of the system volume's own group. This Data volume is on another device, so the kernel sets each one.
++ * of the system volume's own group. A lookup may already resolve to the exact Data directory.
+  * The cryptex view and the GPU addon follow (native_owner_macos_cryptex_view, native_owner_macos_gpu_addon).
+  * /private is required: /etc, /var and /tmp resolve through it.
+@@ -9286,7 +9286,24 @@
+ volatile int native_owner_firmlink_status = -1;
+ 
++/* Both lookups hold an iocount. Accept a pre-existing APFS mapping only
++ * when both paths name the same directory on the verified Data mount.
++ * Never install a self-link or equate distinct directories on one mount. */
+ static int
+-native_owner_data_firmlinks(vfs_context_t ctx)
+-{
++gaokun_data_firmlink(vnode_t source, vnode_t target, mount_t data_mount, int *existing)
++{
++	if (vnode_vtype(source) != VDIR || vnode_vtype(target) != VDIR) return ENOTDIR;
++	if (vnode_mount(target) != data_mount) return EXDEV;
++	if (source == target) {
++		(*existing)++;
++		return 0;
++	}
++	if (vnode_mount(source) == data_mount) return ENOTDIR;
++	return vnode_setasfirmlink(source, target);
++}
++
++static int
++native_owner_data_firmlinks(vfs_context_t ctx, mount_t data_mount)
++{
++	int existing = 0;
+ 	vnode_t list = NULLVP;
+ 	off_t size = 0;
+@@ -9316,7 +9333,5 @@
+ 		int result = vnode_lookup(line, VNODE_LOOKUP_NOFOLLOW, &source, ctx);
+ 		if (!result) result = vnode_lookup(target_path, VNODE_LOOKUP_NOFOLLOW, &target, ctx);
+-		if (!result && (vnode_vtype(source) != VDIR || vnode_vtype(target) != VDIR ||
+-		    vnode_mount(source) == vnode_mount(target))) result = ENOTDIR;
+-		if (!result) result = vnode_setasfirmlink(source, target);
++		if (!result) result = gaokun_data_firmlink(source, target, data_mount, &existing);
+ 		if (target) vnode_put(target);
+ 		if (source) vnode_put(source);
+@@ -9339,4 +9354,6 @@
+ 	native_owner_firmlink_status = error;
+ 	printf("owner Data: %d firmlinks set, %d skipped, status %d\n", linked, skipped, error);
++	printf("GK3Links existing=%d added=%d private=%d rc=%d\n",
++	    existing, linked - existing, has_private, error);
+ 	return error;
+ }
+@@ -10052,5 +10069,5 @@
+ 	    strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) error = EINVAL;
+ 	if (!error) native_owner_data_stage = 4;
+-	if (!error) error = native_owner_data_firmlinks(vfs_context_current());
++	if (!error) error = native_owner_data_firmlinks(vfs_context_current(), data_mount);
+ 	if (!error) native_owner_data_stage = 5;
+ 	if (!error) {

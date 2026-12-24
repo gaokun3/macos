@@ -1,0 +1,176 @@
+--- a/NativeAdrenoUserClient.h
++++ b/NativeAdrenoUserClient.h
+@@ -54,7 +54,8 @@
+      * test someone else's jobs. */
+     bool scoped_=false,used_=false;
+     NativeAdrenoSubmitBuffer submit_buffers_[NativeAdrenoAbiMaxBuffers]{};   /* submit()'s list: too large for the kernel stack */
+-    gkcache::Tail access_request_{};
++    gkcache::Manifest access_request_{};
+     gkcache::Plan resolved_{};
+     uint64_t lastManifestSequence_=0;
++    uint64_t panelFence_=0; // matches only the most recent, complete Flex plan
+     NativeAdrenoAbiSubmit submit_request_{};   /* the submit request as copied in, for the same reason */
+@@ -102,7 +103,7 @@
+      * either step keeps the entry live and unmapped where possible. */
+     IOReturn freeBo(const NativeAdrenoAbiBoFree *);
+     IOReturn submit(const NativeAdrenoAbiSubmit *,NativeAdrenoAbiSubmitReply *,
+-        const NativeAdrenoRingClock *,const gkcache::Tail *access=nullptr);
++        const NativeAdrenoRingClock *,const gkcache::Manifest *access=nullptr);
+     IOReturn cpuMap(const NativeAdrenoAbiBoCpuMap *,NativeAdrenoAbiBoCpuMapReply *);
+     IOReturn cpuUnmap(const NativeAdrenoAbiBoCpuUnmap *);
+     IOReturn createQueue(NativeAdrenoAbiQueueReply *);
+--- a/NativeAdrenoUserClient.cpp
++++ b/NativeAdrenoUserClient.cpp
+@@ -156,6 +156,7 @@
+     params->input_bits=input_bits_;params->output_bits=output_bits_;
+     params->flags=NativeAdrenoParamsHostImport;
+     if(gkcache::stats.enabled())params->flags|=gkcache::capability;
++    if(gkcache::stats.flexEnabled())params->flags|=gkcache::flexCapability;
+     params->max_bo_bytes=UINT64_C(1)<<NativeAdrenoAbiMaxBoBytesShift;
+     return kIOReturnSuccess;
+ }
+@@ -334,7 +335,7 @@
+     return kIOReturnSuccess;
+ }
+ IOReturn NativeAdrenoUserClient::submit(const NativeAdrenoAbiSubmit *request,
+-    NativeAdrenoAbiSubmitReply *reply,const NativeAdrenoRingClock *clock,const gkcache::Tail *access)
++    NativeAdrenoAbiSubmitReply *reply,const NativeAdrenoRingClock *clock,const gkcache::Manifest *access)
+ {
+     if(!request || !reply)return kIOReturnBadArgument;reply->fence=0;
+     if(!open_)return kIOReturnNotReady;
+@@ -382,7 +383,7 @@
+             !gkcache::singleClient()?gkcache::Shared:
+             !vm_->cacheIsolated()?gkcache::Alias:resolved_.resolve(*access,resolve);
+         if(cause==gkcache::Complete)plan=&resolved_;
+-        else gkcache::stats.reject(cause);
++        else gkcache::stats.reject(cause,access->flags);
+     }
+     ring_->useContext(context_);
+     const IOReturn status=submit_->submit(buffers,request->buffer_count,
+@@ -389,4 +390,5 @@
+     if(status)return status;
+     if(plan)lastManifestSequence_=access->sequence;
++    panelFence_=plan?fence:0;
+     reply->fence=fence;
+     return kIOReturnSuccess;
+@@ -508,6 +510,38 @@
+     native_adreno_vm_now_us=[]()->uint64_t{return vm_clock && vm_clock->now_us?vm_clock->now_us(vm_clock->cookie):0;};
+     IOReturn tally_result=kIOReturnSuccess;
+     Tally tally(method,&tally_result,clock);
++    // Use only the existing AGX user client. There is no new
++    // external dispatch table or access to any other connection.
++    if(method==gkproof::method) {
++        if(!gkcache::stats.flexEnabled() || !open_ || !vm_ || !ring_)return kIOReturnUnsupported;
++        if(!input || input_size!=sizeof(gkproof::Request) || !output ||
++           output_size!=sizeof(uint32_t))return kIOReturnBadArgument;
++        gkproof::Request q{};
++        memcpy(&q,input,sizeof(q));
++        const uint32_t reply=gkcache::checkPresent(vm_,q,panelFence_,ring_->lastSubmitted(),
++            lastManifestSequence_,access_request_,resolved_);
++        panelFence_=0; // one-shot, including negative queries
++        memcpy(output,&reply,sizeof(reply));
++        return kIOReturnSuccess;
++    }
++    if(method==gkcache::method || method==gkcache::flexMethod ||
++       method==NativeAdrenoMethodSubmit)panelFence_=0;
++    // Same queue, fence, mapped IB and VM checks as Method 19. Record
++    // Method 21 separately: the pipa method_stats array has only 20 slots.
++    if(method==gkcache::flexMethod) {
++        if(!gkcache::stats.flexEnabled())return kIOReturnUnsupported;
++        gkcache::stats.add(gkcache::FlexCalls);
++        NativeAdrenoAbiSubmitReply reply{};
++        IOReturn rc=kIOReturnBadArgument;
++        if(output && output_size==sizeof(reply) &&
++           gkcache::decodeFlex(input,input_size,submit_request_,access_request_)) {
++            if(access_request_.count>gkcache::limit)gkcache::stats.add(gkcache::Wide);
++            rc=submit(&submit_request_,&reply,clock,&access_request_);
++            if(!rc)memcpy(output,&reply,sizeof(reply));
++        }
++        if(rc)gkcache::stats.add(gkcache::FlexFailed);
++        return rc;
++    }
+     const size_t expected_in=inputSize(method),expected_out=outputSize(method);
+     if(expected_in==SIZE_MAX || expected_out==SIZE_MAX)return kIOReturnUnsupported;
+     if(input_size!=expected_in || output_size!=expected_out)return kIOReturnBadArgument;
+@@ -559,7 +593,8 @@
+         memcpy(&request,input,sizeof(request));
+         NativeAdrenoAbiSubmitReply reply{};
+         const bool withList=method==gkcache::method;
+-        if(withList)memcpy(&access_request_,static_cast<const uint8_t *>(input)+sizeof(request),sizeof(access_request_));
++        if(withList)gkcache::decodeLegacy(static_cast<const uint8_t *>(input)+sizeof(request),access_request_);
+         status=submit(&request,&reply,clock,withList?&access_request_:nullptr);
++        panelFence_=0; // Method 19 or legacy submit never establishes proof
+         if(!status)memcpy(output,&reply,sizeof(reply));
+         break;
+--- a/NativeAdrenoSubmit.h
++++ b/NativeAdrenoSubmit.h
+@@ -35,7 +35,7 @@
+     struct Job {
+         uint32_t fence=0;
+         size_t count=0;
+-        uint64_t handles[NativeAdrenoSubmitMaxBuffers]{};
++        uint64_t handles[gkcache::flexEntries]{};
+         uint32_t queue=0;
+         bool active=false;
+         bool scoped=false;
+@@ -48,7 +48,7 @@
+     bool attached_=false,poisoned_=false;
+     uint32_t audit_tick_=0;   /* submissions since attach; every eighth one audits its IB lines */
+     /* submit()'s distinct buffers and ring words: too large for the kernel stack at 128 IBs (callers serialize every method) */
+-    uint64_t scratch_handles_[NativeAdrenoSubmitMaxBuffers]{};
++    uint64_t scratch_handles_[gkcache::flexEntries]{};
+     uint32_t scratch_words_[NativeAdrenoSubmitMaxBuffers*4]{};
+     Job *find(uint32_t fence);
+     Job *free();
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -134,7 +134,10 @@
+     if(swept)return swept;
+     Job *job=free();
+     if(!job)return kIOReturnBusy;
+-    if(plan && plan->count>SubmitMaxBuffers-handle_count) {
++    // IB and ring word limits stay unchanged. Only the combined lifetime
++    // list grows for the variable wire format (IBs plus imported BOs).
++    static_assert(SubmitMaxBuffers<=gkcache::flexEntries);
++    if(plan && !gkcache::fitsJob(count,handle_count,plan->count,SubmitMaxBuffers)) {
+         gkcache::stats.reject(gkcache::Capacity);
+         plan=nullptr;
+     }
+@@ -246,7 +249,10 @@
+     job->count=handle_count;job->fence=value;job->queue=queue;job->active=true;job->vm_next=vm_->nextHandle();
+     job->scoped=scoped;
+     if(plan)gkcache::stats.add(gkcache::Eligible);
+-    if(scoped)gkcache::stats.add(gkcache::Applied);
++    if(scoped) {
++        gkcache::stats.add(gkcache::Applied);
++        if(plan->count>gkcache::limit)gkcache::stats.add(gkcache::WideApplied);
++    }
+     ++stats_.submissions;
+     phase[6]=mach_absolute_time();
+     for(unsigned i=0;i<6;++i)native_adreno_submit_phase[i]=native_adreno_submit_phase[i]+(phase[i+1]-phase[i]);
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -446,3 +446,8 @@
+         IOLockLock(g.lock);
++        // As in the upstream WaitFence loop, recheck connection lifetime
++        // after each unlock. Never stall a producer poll, free or map.
++        if(connection->live_ && !connection->draining_ && (method==NativeAdrenoMethodSubmit ||
++           method==gkcache::method || method==gkcache::flexMethod))
++            gkcache::beforeSubmit();
+         bool handled=false;
+         if(method==NativeAdrenoMethodBoAlloc && input && output && pf.active() &&
+@@ -614,6 +619,14 @@
+     native_adreno_metal_diag.ext_selector=selector;
+     native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;
+     native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;
++    static_assert(gkproof::method < NativeAdrenoHandoffBase && gkproof::method != NativeAdrenoExportMethod,
++                  "post-submit query must reach the private driver before the handoff guard");
++    if(selector==gkcache::flexMethod && gkcache::stats.flexEnabled()) {
++        static const IOExternalMethodDispatch flex={
++            &action,0,kIOUCVariableStructureSize,0,sizeof(NativeAdrenoAbiSubmitReply)};
++        return IOUserClient::externalMethod(selector,arguments,const_cast<IOExternalMethodDispatch *>(&flex),
++            target?target:this,reference);
++    }
+     if(selector==gkcache::method && gkcache::stats.enabled()) {
+         static const IOExternalMethodDispatch manifest={
+             &action,0,sizeof(NativeAdrenoAbiSubmit)+sizeof(gkcache::Tail),

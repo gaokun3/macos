@@ -1,0 +1,28 @@
+{
+  "provenance": "2026-12-17 session and p12 sysfs, firmware hashes verified against p12 on 2026-12-17",
+  "machine": "Matebook E Go",
+  "compatible": "huawei,gaokun3",
+  "soc": "SC8280XP",
+  "linux": {"root":"/dev/nvme0n1p12","kernel":"7.4.0-rc7-gaokun3-1"},
+  "efi": {"device":"/dev/nvme0n1p5","partuuid":"2064b796-031c-422d-bafc-a331e5832d5c","label":"MAC27EFI","fstype":"vfat","log":"GK3LOG.BIN","log_bytes":4194304},
+  "macos": {
+    "profile":"macos-27.3-26C62","boot":"UniXNU","installed_variant":"D30 Screen","page_bytes":16384,
+    "mpidrs":["0x0","0x100","0x200","0x300","0x400","0x500","0x600","0x700"],
+    "legacy_skipped_mpidr":"0x100","memory_bytes":12348030976,
+    "render":"NativeMetal A690","panel":[1600,2560],"desktop":[2560,1600],"scale":2,"hud_initially_visible":false
+  },
+  "gpu":{
+    "chip":"0x06090000","model":"Adreno 690","gmem_bytes":4194304,
+    "gpu":"0x03d00000","gpucc":"0x03d90000","gmu":"0x03d6a000","smmu":"0x03da0000",
+    "graphics_sids":[0,1],"gmu_sid":5,"sid_mask":"0xc00","zap_region":["0x8bf00000","0x2000"],
+    "linux_test_iova":"0x104000000","linux_frequency_mhz":[270,410,500,547,606,640,655,690]
+  },
+  "video":{"device":"qcom,sc8280xp-iris","fallback":"qcom,sm8250-venus","protocol":"HFI Gen1","region":["0x86700000","0x500000"],"sid":"0x2a00","sid_mask":"0x400"},
+  "input":{"cover":"12d1:10b8","usb_host":"a400000.usb","port":3,"interface":2,"endpoint":"0x81","interval_ms":1,"report_lengths":{"02":9,"07":30,"0c":6},"touch":"HX83121A","macos_transport":"I2C","linux_transport":"SPI","spi":"0x998000","mode":3,"hz":12000000,"irq_gpio":175,"reset_gpio":99},
+  "firmware_sha256":{
+    "a660_sqe.fw":"d222f3fe290ef0516ee0ec43082596bad2df0fcbc2e0bbb26987623cef90cf76",
+    "a660_gmu.bin":"8acab7b417d9ebde89a1de9ae1e2c261d352fcab122e31ecd580cec9fe2ae5e7",
+    "qcdxkmsuc8280.mbn":"9e6ba820906079f6b77653ff0f90e9db52980fe3b51ab16d0575a3612d2a78d1",
+    "qcvss8280.mbn":"06f9ff1fb6f547055bf25b5591feb62b024dff7c9022ac4cd1c628e57f6dbd3f"
+  }
+}

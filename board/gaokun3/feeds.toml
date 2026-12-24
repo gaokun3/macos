@@ -1,0 +1,4 @@
+[[source]]
+kind = "soc"
+name = "sc8280xp"
+local = "../../.build/src/Gaokun3-UniXNU/UniXNU-sc8280xp-common"

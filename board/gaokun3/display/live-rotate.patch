@@ -1,0 +1,168 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -59,4 +59,14 @@
+ extern "C" bool gaokun_display_query(uint32_t,uint32_t *,uint32_t *,uint32_t *);
+ extern "C" void gaokun_frame_trace_copy(bool,bool,uint32_t,uint64_t);
++extern "C" bool gaokun_defer_surface_flush(void);
++extern "C" bool gaokun_descriptor_source(void);
++extern "C" bool gaokun_native_view(void);
++extern "C" bool gaokun_live_return(bool);
++extern "C" unsigned gaokun_runtime_hz(void);
++extern "C" bool gaokun_bgra_source(void);
++extern "C" bool gaokun_scan_gate(bool,bool);
++extern "C" int gaokun_live_present(volatile void *,uint64_t,uint64_t,const void *,
++                                    uint64_t,uint64_t,const uint8_t *,uint32_t,void (*)(void *),void *,
++                                    uint64_t (*)(void *,uint64_t,uint64_t *),void *);
+ extern "C" void gaokun_frame_trace_fence(uint32_t);
+ // Timer readiness, producer waits, checked frames, half frames, wait peak and slow fences.
+@@ -1370,7 +1380,25 @@
+     }
+     static void vsyncFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->vsyncTick();}
++    // Only publish hardware-confirmed rates. Run on the existing display
++    // work loop; an SPI IRQ/sysctl caller never mutates timer or IOMFB state.
++    void syncPanelRate(bool tick) {
++        if(!primary)return;
++        const unsigned hz=gaokun_runtime_hz();
++        if(hz!=60 && hz!=120)return;
++        if(tick)(void)gaokun_scan_gate(false,false);
++        if(hz==vsyncHz || !vsyncTimer)return;
++        nanoseconds_to_absolutetime(1000000000ull/hz,&vsyncInterval);
++        vsyncHz=hz;
++        const auto now=mach_absolute_time();
++        vsyncNext=tick?now:now+vsyncInterval;
++        vsyncPllAnchor=0;periodEst.reset();measuredPeriod=0;lastConfirmedLatchAbs=0;
++        if(vsyncArmed)vsyncTimer->wakeAtTime(vsyncNext);
++        native_legacy_set_refresh_properties(this);
++        native_legacy_vsync_observed(4,hz);
++    }
+     void vsyncTick() {
+         vsyncArmed=false;
+         if(!vsyncTimer)return;
++        syncPanelRate(true);
+         if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}
+         const uint64_t now=mach_absolute_time();
+@@ -1571,6 +1599,7 @@
+     bool getRefreshAttributes(uint64_t *words,bool fixed) override {
+         if(!IOMobileFramebufferLegacy::getRefreshAttributes(words,fixed) || !words)return false;
+-        unsigned hz=native_legacy_refresh_hz();
+-        if(hz<=60 || hz>240)return true;
++        const unsigned applied=primary?gaokun_runtime_hz():0;
++        unsigned hz=applied?applied:native_legacy_refresh_hz();
++        if(!applied && (hz<=60 || hz>240))return true;
+         unsigned locked=0;PE_parse_boot_argn("vsync-fixed",&locked,sizeof(locked));
+         const uint64_t interval=(1ull<<32)/hz;
+@@ -1586,4 +1615,5 @@
+     bool kicking=false,rekick=false;
+     void kickSwapQueue() override {
++        syncPanelRate(false);
+         armVsync();
+         if(kicking){rekick=true;return;}
+@@ -1644,4 +1674,5 @@
+             if(!native_legacy_prepare_scanout()) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+             directToBoot();
++            if(!gaokun_live_return(false)) {native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+             noteScanTaken(request,&scanBlank);
+             if(!native_legacy_fill_pixels(reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress()),
+@@ -1679,4 +1710,5 @@
+         unsigned retire=0,cpuPresent=0;
+         PE_parse_boot_argn("offline-legacy-retire",&retire,sizeof(retire));
+-        PE_parse_boot_argn("offline-legacy-cpu-present",&cpuPresent,sizeof(cpuPresent));
++        if(!PE_parse_boot_argn("offline-legacy-cpu-present",&cpuPresent,sizeof(cpuPresent)))
++            PE_parse_boot_argn("gkcp",&cpuPresent,sizeof(cpuPresent));
+         if(!(retire==1 || cpuPresent==1 || force))return false;
+@@ -1780,6 +1812,13 @@
+-        // Surfaces may be write-combined (iPadOS 27 display surfaces are): reading them uncached costs seconds per frame. Read through
+-        // a cacheable view, after cleaning and invalidating it so lines from the previous frame are not reused.
+-        IOMemoryMap *source=memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache);
++        // Explicit copyback can rewrite the named memory entry's cache mode.
++        // Preserve the source mode only for a fence-checked packed flip.
++        // gkh=6 includes seed views. Mapping never authorizes a cache skip.
++        const bool keepMode=landscapeGop(video) && half && format==0x52476841u &&
++            !planes && ratio==1 && width==2560 && height==1600 && producerChecked &&
++            !fenceSlow && sourceStride==2560u*8 && allocation==2560u*1600*8 &&
++            memory->getLength()==allocation && gaokun_native_view();
++        const IOOptionBits access=kIOMapAnywhere|kIOMapReadOnly;
++        IOMemoryMap *source=memory->map(keepMode?access:(access|kIOMapCopybackCache));
++        if(keepMode && !source)source=memory->map(access|kIOMapCopybackCache);
+         if(!source || !source->getVirtualAddress() || source->getLength()<allocation) {
+             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
+         }
+@@ -1794,7 +1833,24 @@
+             flush_dcache64(srcBase+begin,unsigned(left<chunk?left:chunk),false);
+         };
+-        if(!landscapeGop(video) || (srcBase&0x3fff) || srcSize>256ull*1024*1024 ||
+-           !gaokunParallel(GkFlush,unsigned((srcSize+chunk-1)/chunk),flushBand))
+-            flush_dcache64(srcBase,(unsigned)srcSize,false);
++        bool maintained=false;
++        auto maintainSource=[&]() {
++            if(maintained)return;
++            maintained=true;
++            if(!landscapeGop(video) || (srcBase&0x3fff) || srcSize>256ull*1024*1024 ||
++               !gaokunParallel(GkFlush,unsigned((srcSize+chunk-1)/chunk),flushBand))
++                flush_dcache64(srcBase,(unsigned)srcSize,false);
++        };
++        const bool packed8=!half && format==0x42475241u && !planes &&
++            sourceStride==2560u*4 && allocation==2560u*1600*4 &&
++            memory->getLength()==allocation && srcSize==allocation && gaokun_bgra_source();
++        const bool liveFrame=landscapeGop(video) && (packed8 || (half && format==0x52476841u)) &&
++            !planes && ratio==1 && width==2560 && height==1600 && producerChecked &&
++            !fenceSlow;
++        const bool deferFlush=liveFrame && gaokun_defer_surface_flush();
++        const bool view=liveFrame && !deferFlush && gaokun_descriptor_source() &&
++            (packed8 || (sourceStride==2560u*8 && allocation==2560u*1600*8)) &&
++            memory->getLength()==allocation && srcSize==allocation && !(srcBase&0x3fff);
++        if(!deferFlush && !view)maintainSource();
++        else __asm__ volatile("dsb sy" ::: "memory");
+         if(ratio==2 || landscapeGop(video)) {
+             auto dst=reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress());
+@@ -1810,5 +1866,35 @@
+                         unsigned flat=0;
+                         const bool runs=half && PE_parse_boot_argn("gaokun-flat-runs",&flat,sizeof(flat)) && flat==1;
+-                        copied=half ?
++                        int liveResult=0;
++                        void (*syncSource)(void *)=[](void *p) {
++                            (*static_cast<decltype(maintainSource) *>(p))();
++                        };
++                        if(liveFrame) {
++                            // Same mapping lifetime as upstream directSlots, scoped to one swap.
++                            const bool pinned=view && memory->prepare()==kIOReturnSuccess;
++                            if(view && !pinned)maintainSource();
++                            auto readSegment=+[](void *md,uint64_t offset,uint64_t *len)->uint64_t {
++                                IOByteCount n=0;
++                                auto pa=static_cast<IOMemoryDescriptor *>(md)->getPhysicalSegment(
++                                    offset,&n,kIOMemoryMapperNone);
++                                *len=n;return pa;
++                            };
++                            liveResult=gaokun_live_present(dst,bootMapping->getLength(),video.v_rowBytes,
++                                                       src,allocation,sourceStride,packed8?nullptr:lut,gateTarget,
++                                                       (deferFlush||pinned)?syncSource:nullptr,&maintainSource,
++                                                       pinned?readSegment:nullptr,pinned?memory:nullptr);
++                            if(pinned)memory->complete();
++                        }
++                        if(liveResult<0) {
++                            gaokun_frame_trace_copy(false,producerChecked,gateTarget,before);
++                            gkScanout.end(false,producerChecked,gateTarget,gateSubmit,copySubmit);
++                            OSSafeReleaseNULL(source);transferred=true;
++                            native_legacy_transfer_observed(kIOReturnSuccess,request,0);
++                            finishTransfer(request,false,mach_absolute_time());
++                            return;
++                        }
++                        if((deferFlush || view) && !liveResult)maintainSource();
++                        copied=liveResult>0;
++                        if(!liveResult && gaokun_live_return(false))copied=half ?
+                             gaokunLandscape<uint64_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
+                                 allocation,sourceStride,width,height,ratio,[lut](uint64_t p){return gkpanel::bgra(p,lut);},runs) :
+@@ -1816,5 +1902,5 @@
+                                 allocation,sourceStride,width,height,ratio,[](uint32_t p){return p;});
+                     } else {
+-                        copied=half ?
++                        if(gaokun_live_return(false))copied=half ?
+                             gaokunLandscapeScaled<uint64_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
+                                 allocation,sourceStride,sr.x,sr.y,sr.w,sr.h,dr.x,dr.y,dr.w,dr.h,width,height,
+@@ -1825,5 +1911,5 @@
+                     }
+                 }
+-            } else copied=half ?
++            } else if(gaokun_live_return(false))copied=half ?
+                 gkpanel::reduce<uint64_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
+                     allocation,sourceStride,width,height,halfTable(),lit) :

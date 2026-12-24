@@ -1,0 +1,85 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -127,6 +127,66 @@
+ 	.align	7
+ 	.globl EXT(reset_vector)
+ LEXT(reset_vector)
++	// PSCI can return a secondary at EL2. Keep the EL1 entry unchanged.
++	mrs	x16, CurrentEL
++	cmp	x16, #8
++	b.ne	Lgk_el1
++	msr	DAIFSet, #15
++	mov	x16, #0x0830
++	movk	x16, #0x30c5, lsl #16
++	msr	SCTLR_EL2, x16
++	isb
++	tlbi	alle2
++	dsb	sy
++	isb
++	adrp	x16, gaokun3_secondary_el2_vectors@page
++	add	x16, x16, gaokun3_secondary_el2_vectors@pageoff
++	msr	VBAR_EL2, x16
++	isb
++	mrs	x16, MIDR_EL1
++	msr	VPIDR_EL2, x16
++	mrs	x16, MPIDR_EL1
++	msr	VMPIDR_EL2, x16
++	mov	x16, #0x80000000
++	mov	x17, #3
++	orr	x16, x16, x17, lsl #40
++	msr	HCR_EL2, x16
++	isb
++	msr	HSTR_EL2, xzr
++	msr	VTTBR_EL2, xzr
++	msr	VTCR_EL2, xzr
++	isb
++	mov	x16, #3
++	msr	CNTHCTL_EL2, x16
++	msr	CNTVOFF_EL2, xzr
++	mov	x16, #0x33ff
++	msr	CPTR_EL2, x16
++	msr	MDCR_EL2, xzr
++	mrs	x16, ID_AA64PFR0_EL1
++	ubfx	x16, x16, #24, #4
++	cbz	x16, Lgk_no_gic
++	mrs	x16, S3_4_C12_C9_5
++	orr	x16, x16, #1
++	orr	x16, x16, #8
++	msr	S3_4_C12_C9_5, x16
++	isb
++	msr	S3_4_C12_C11_0, xzr
++Lgk_no_gic:
++	mov	x16, #0x0800
++	movk	x16, #0x30d0, lsl #16
++	msr	SCTLR_EL1, x16
++	msr	TCR_EL1, xzr
++	msr	TTBR0_EL1, xzr
++	msr	TTBR1_EL1, xzr
++	tlbi	vmalle1
++	dsb	sy
++	isb
++	adr	x16, Lgk_el1
++	msr	ELR_EL2, x16
++	mov	x16, #0x3c5
++	msr	SPSR_EL2, x16
++	eret
++Lgk_el1:
+ 	// Preserve x0 for start_first_cpu, if called
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
+@@ -901,3 +961,15 @@
+ LEXT(native_pac_keys)
+ 	.space	(NATIVE_PAC_KEY_WORDS + 1) * 8, 0
+ #endif /* HAS_NATIVE_PAC */
++
++    .text
++    .balign 2048
++gaokun3_secondary_el2_vectors:
++    .rept 16
++    b Lgk_secondary_fault
++    .balign 128
++    .endr
++Lgk_secondary_fault:
++    msr DAIFSet, #15
++1:  wfe
++    b 1b

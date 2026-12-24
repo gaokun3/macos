@@ -1,0 +1,126 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -1,6 +1,8 @@
+ #define NATIVE_GPU_TRACE_OPTIONAL
+ #include "NativeGpuTrace.h"
+ #include "NativeLegacyRequest.h"
++#include "GaokunScale.h"
++extern "C" { uint64_t gk_scaled_frames, gk_scaled_lit; }
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ // Reuse the unchanged original generic framebuffer implementation. Unknown
+ // backend leaves stop; this class is not yet a published system display.
+@@ -1093,7 +1095,7 @@
+         const uint64_t allocation=native_legacy_surface_allocation(surface);
+         const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
+         if(!memory || !memory->metaCast("IOMemoryDescriptor") ||
+-           !native_legacy_surface_bounds(width,height,sourceStride,allocation,memory->getLength()) ||
++           scaleFor(next,width,height)!=1 || !native_legacy_surface_bounds(width,height,sourceStride,allocation,memory->getLength()) ||
+            native_legacy_surface_width(surface)<width || native_legacy_surface_height(surface)<height ||
+            !nativeBgra(format,planes))return;
+         const int slot=directSlot(surface,memory);
+@@ -1525,6 +1527,12 @@
+         } while(rekick && !transferred);
+         kicking=false;
+     }
++    static unsigned scaleFor(const OriginalLegacySwapRequest *request,uint32_t width,uint32_t height) {
++        uint32_t src[4],dst[4];
++        const auto *b=reinterpret_cast<const uint8_t *>(request);
++        memcpy(src,b+kRequestRect0,sizeof(src));memcpy(dst,b+kRequestRect1,sizeof(dst));
++        return gkpanel::ratio(src,dst,width,height);
++    }
+     void kickOnce() {
+         unsigned enabled=0;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
+         stat(1);
+@@ -1580,11 +1588,14 @@
+         IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
+         PE_Video video={};
+         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
++        const unsigned ratio=scaleFor(request,width,height);
++        if(!ratio){native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;}
++        const uint32_t sw=width*ratio,sh=height*ratio;
+         uint64_t length=(uint64_t)width*height*4;
+         uint64_t sourceStride=native_legacy_surface_stride(surface);
+         uint64_t allocation=native_legacy_surface_allocation(surface);
+-        if(!memory || !memory->metaCast("IOMemoryDescriptor") || !native_legacy_surface_bounds(width,height,sourceStride,allocation,memory->getLength()) ||
+-           native_legacy_surface_width(surface)<width || native_legacy_surface_height(surface)<height ||
++        if(!memory || !memory->metaCast("IOMemoryDescriptor") || !native_legacy_surface_bounds(sw,sh,sourceStride,allocation,memory->getLength()) ||
++           native_legacy_surface_width(surface)<sw || native_legacy_surface_height(surface)<sh ||
+            !nativeScanoutFormat(native_legacy_surface_format(surface),native_legacy_surface_planes(surface)) ||
+            PE_current_console(&video) || video.v_baseAddr!=bootMapping->getPhysicalAddress() ||
+            video.v_width!=width || video.v_height!=height || video.v_depth!=32 || video.v_rotate ||
+@@ -1622,7 +1633,7 @@
+             }
+             obsSet(6,format);obsSet(7,planes);
+         }
+-        if(directOn && !half && !gpuBypass && !latchRequest) {
++        if(ratio==1 && directOn && !half && !gpuBypass && !latchRequest) {
+             const int slot=directSlot(surface,memory);
+             if(!gpuWrote(request,slot>=0?&directSlots[slot]:nullptr,&pendingE1)) {transferred=true;return;}
+             if(slot>=0) {
+@@ -1656,7 +1667,7 @@
+         directToBoot();
+         noteScanTaken(request,&scanBlank);
+         stat(7);note(7,-1,request);
+-        if(!gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {
++        if(ratio==1 && !gpuBypass && native_legacy_gpu_offer(this,memory,sourceStride,width,height,half?halfOfferFormat():NGP_BGRX8888)) {
+             // The GPU writes the scanout memory behind the CPU's back: the differential copy's picture of it is stale from now on.
+             native_legacy_swap_stage(1);countFormat(half?7:6);
+             obsPath(half?3:2);
+@@ -1678,6 +1689,26 @@
+             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
+         }
+         flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
++        if(ratio==2) {
++            auto dst=reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress());
++            auto src=reinterpret_cast<const void *>(source->getVirtualAddress());
++            uint64_t lit=0;
++            const uint64_t before=mach_absolute_time();
++            const bool copied=half ?
++                gkpanel::reduce<uint64_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
++                    allocation,sourceStride,width,height,halfTable(),lit) :
++                gkpanel::reduce<uint32_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
++                    allocation,sourceStride,width,height,nullptr,lit);
++            if(!copied){OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;}
++            __asm__ volatile("dsb sy" ::: "memory");
++            native_legacy_copy_timing_observed(mach_absolute_time()-before,length);
++            shadowValid=false;OSSafeReleaseNULL(source);transferred=true;
++            countFormat(half?9:8);obsPath(half?5:4);
++            gk_scaled_frames++;gk_scaled_lit=lit;
++            native_legacy_transfer_observed(kIOReturnSuccess,request,length);
++            finishTransfer(request,false,mach_absolute_time());
++            return;
++        }
+         if(half) {
+             if(!native_legacy_prepare_scanout()) {OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNotReady,request,0);return;}
+             uint64_t copyStart;__asm__ volatile("isb\n\tmrs %0, cntpct_el0":"=r"(copyStart));
+@@ -1980,23 +2011,21 @@
+             uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+             if(surface && surface->metaCast("IOSurface") && !surfaces[1] && !surfaces[2] && !surfaces[3] &&
+                native_legacy_single_layer_state(word(kRequestMasks),word(kRequestMasks+4),word(kRequestMasks+8))) {
+-                reason=3;bool rectangles=true;
+-                const unsigned rectOffsets[]={kRequestRect0,kRequestRect1};
+-                for(unsigned offset: rectOffsets) {
+-                    uint32_t rect[4]={};memcpy(rect,bytes+offset,sizeof(rect));
+-                    rectangles=rectangles && rect[0]==0 && rect[1]==0 && rect[2]==width && rect[3]==height;
+-                }
++                reason=3;
++                const unsigned ratio=scaleFor(request,width,height);
++                const uint32_t sw=width*ratio,sh=height*ratio;
+                 bool options=true;for(unsigned offset=kRequestOptions;offset<=kRequestOptions+8;offset+=4)options=options && word(offset)==0;
+-                if(width && height && rectangles && options && word(kRequestDims)==width && word(kRequestDims+4)==height) {
++                if(ratio && options && word(kRequestDims)==width && word(kRequestDims+4)==height) {
+                     reason=4;
+                     IOMemoryDescriptor *memory=native_legacy_surface_descriptor(surface);
+                     // A surface larger than the display (rows or lines padded to the GPU's alignment) is accepted: only the visible rectangle,
+                     // which the request's rectangles already name as the whole display, is copied.
+                     const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
+-                    if(native_legacy_surface_width(surface)>=width && native_legacy_surface_height(surface)>=height &&
++                    if(native_legacy_surface_width(surface)>=sw && native_legacy_surface_height(surface)>=sh &&
+                        nativeScanoutFormat(format,planes) &&
+                        memory && memory->metaCast("IOMemoryDescriptor") &&
+-                       native_legacy_surface_bounds(width,height,native_legacy_surface_stride(surface),
++                       native_legacy_surface_stride(surface)>=uint64_t(sw)*(nativeHalf(format,planes)?8:4) &&
++                       native_legacy_surface_bounds(sw,sh,native_legacy_surface_stride(surface),
+                            native_legacy_surface_allocation(surface),memory->getLength())) {
+                         reason=0;accepted=true;
+                         countFormat(nativeHalf(format,planes)?2:format==0x26424741?1:0);

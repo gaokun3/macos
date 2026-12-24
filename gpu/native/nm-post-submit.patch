@@ -1,0 +1,194 @@
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -150,6 +150,7 @@
+ #include <vector>
+ 
+ #include "NativeMetalV2FFI.h"
++#include "GaokunPresentProof.h"
+ #include "NativeMetalXR10.h"
+ #include "native_metal/command_batch.h"
+ #include "native_metal/resource_contract.h"
+@@ -2370,6 +2371,10 @@
+     std::atomic<uint64_t> commitSeedsTotal{0};
+     std::atomic<uint64_t> commitFfiNs{0};
+     std::atomic<uint64_t> wsCommitAsync{0};
++    std::atomic<uint64_t> gkDirect{0};
++    std::atomic<uint64_t> gkUpdate{0};
++    std::atomic<uint64_t> gkTarget{0};
++    std::atomic<uint64_t> gkGrant{0};
+     std::atomic<uint64_t> wsCommitInline{0};
+     std::atomic<uint64_t> wsCommitAndWait{0};
+     std::atomic<uint64_t> wsFinishDrainNs{0};
+@@ -2441,6 +2446,10 @@
+             gNmCpuProf.commitSeedsTotal.store(0, std::memory_order_relaxed);
+             gNmCpuProf.commitFfiNs.store(0, std::memory_order_relaxed);
+             gNmCpuProf.wsCommitAsync.store(0, std::memory_order_relaxed);
++            gNmCpuProf.gkDirect.store(0, std::memory_order_relaxed);
++            gNmCpuProf.gkUpdate.store(0, std::memory_order_relaxed);
++            gNmCpuProf.gkTarget.store(0, std::memory_order_relaxed);
++            gNmCpuProf.gkGrant.store(0, std::memory_order_relaxed);
+             gNmCpuProf.wsCommitInline.store(0, std::memory_order_relaxed);
+             gNmCpuProf.wsCommitAndWait.store(0, std::memory_order_relaxed);
+             gNmCpuProf.wsFinishDrainNs.store(0, std::memory_order_relaxed);
+@@ -2506,6 +2515,11 @@
+                 (unsigned long long)gNmCpuProf.wsCommitAndWait.load(std::memory_order_relaxed),
+                 (unsigned long long)gNmCpuProf.wsFinishCalls.load(std::memory_order_relaxed),
+                 (gNmCpuProf.wsFinishDrainNs.load(std::memory_order_relaxed) / 1e3) / denom);
++        fprintf(fp, "  GK_POST: direct=%llu update=%llu target=%llu grant=%llu\n",
++                (unsigned long long)gNmCpuProf.gkDirect.load(std::memory_order_relaxed),
++                (unsigned long long)gNmCpuProf.gkUpdate.load(std::memory_order_relaxed),
++                (unsigned long long)gNmCpuProf.gkTarget.load(std::memory_order_relaxed),
++                (unsigned long long)gNmCpuProf.gkGrant.load(std::memory_order_relaxed));
+         const uint32_t btLen = gNmCpuProf.lastWaitBtLen.load(std::memory_order_relaxed);
+         if (btLen > 0) {
+             fprintf(fp, "  WAIT_INFO: kind=%u(1=sched,2=comp) draws=%u flags=0x%x\n",
+@@ -2603,6 +2617,17 @@
+ static std::atomic<bool> gNmWsFinishHooked{false};
+ static std::atomic<bool> gNmWsInExternalUpdate{false};
+ static std::atomic<uint64_t> gNmWsExternalUpdateStartNs{0};
++// NativeMetal f99ddcd (#95), applied at post-submit only.
++static inline BOOL nm_v2_is_ws_in_external_update(void) {
++    if (pthread_main_np() == 0 ||
++        !gNmWsFinishHooked.load(std::memory_order_acquire) ||
++        !gNmWsInExternalUpdate.load(std::memory_order_acquire)) {
++        return NO;
++    }
++    const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    const uint64_t startNs = gNmWsExternalUpdateStartNs.load(std::memory_order_relaxed);
++    return (nowNs >= startNs && (nowNs - startNs) < 150000000ULL);
++}
+ static void nm_v2_ws_register_queue(id queue);
+ static void nm_v2_ws_drain_pending_submits(void);
+ 
+@@ -3161,6 +3186,7 @@
+     NmV2ResourceInfo directToken;        // valid when shadowRoot == nil
+     BOOL isWrite;
+     BOOL syncDirectWrite = NO;           // wait GPU fence + cache acquire before IPC return (capture)
++    uint64_t gkPanelVa = 0ULL;
+ };
+ 
+ @interface NMV2ShadowSyncEntry : NSObject {
+@@ -12159,6 +12185,7 @@
+     std::vector<uint32_t> _scheduledPresentTokens;
+     BOOL _hasGpuCommands;
+     BOOL _hasDirectCaptureWrite;
++    gkproof::Writes _gkDirectWrites;
+     BOOL _hasExternalIosurfaceWrite;
+     BOOL _hasEventWaits;
+     BOOL _retainedReferences;
+@@ -12802,7 +12829,18 @@
+         }
+         NMV2PhysRange pr{};
+         if (nm_v2_texture_effective_phys_range(tex, &pr)) {
+-            out.push_back(NMV2CmdPhysAccess{nil, pr, tex->_res, isWrite, syncDirect});
++            uint64_t panelVa = 0;
++            if (syncDirect && nm_v2_is_window_server_proc() && tex->_plane1Res.token_id == 0) {
++                __unsafe_unretained NMV2Texture *root = tex;
++                while (root->_parentTexture) root = root->_parentTexture;
++                IOSurfaceRef surf = root->_iosurface;
++                if (surf && gkproof::exact(IOSurfaceGetPixelFormat(surf), IOSurfaceGetWidth(surf),
++                                           IOSurfaceGetHeight(surf), IOSurfaceGetBytesPerRow(surf),
++                                           tex->_res.gpu_va, tex->_res.size_bytes)) {
++                    panelVa = tex->_res.gpu_va;
++                }
++            }
++            out.push_back(NMV2CmdPhysAccess{nil, pr, tex->_res, isWrite, syncDirect, panelVa});
+         }
+     }
+     // Plane 1 (bi-planar YCbCr: shadow OR direct, #510 P2 #17)
+@@ -24661,6 +24699,11 @@
+     if (__builtin_expect(anySyncDirect || anyExtIosWrite, 0)) {
+         NMV2_LOCK(self) {
+             if (anySyncDirect) _hasDirectCaptureWrite = YES;
++            // Retain the ordinary inline submit and all Objective-C lock semantics.
++            if (anySyncDirect) {
++                for (const auto &a : accesses)
++                    if (a.syncDirectWrite) _gkDirectWrites.note(a.gkPanelVa);
++            }
+             if (anyExtIosWrite) _hasExternalIosurfaceWrite = YES;
+         }
+     }
+@@ -25960,6 +26003,7 @@
+     BOOL hasAnyPresent = NO;
+     BOOL hasShadowedPresent = NO;
+     BOOL hasDirectCaptureWrite = NO;
++    uint64_t gkPanelVa = 0ULL;
+     NMV2DeviceState *st = _deviceState ?: nm_v2_state(_device);
+     uint64_t submittedFence = 0;
+     uint64_t lastAsyncSegFence = 0;
+@@ -25982,6 +26026,9 @@
+         tailDirectAccesses = _curBatchDirectAccesses;
+         hasAnyPresent = (_presentedDrawables.count > 0);
+         hasDirectCaptureWrite = _hasDirectCaptureWrite;
++        if (!hasExistingError && !_hasEventWaits && !_pendingEventSignals.count &&
++            !_curBatchShadowSyncs.count && !_committedShadowWriteRoots.count)
++            gkPanelVa = _gkDirectWrites.target();
+         for (NMV2PendingPresent *p in _presentedDrawables) {
+             if (p && p->_texture && (p->_texture->_iosurfaceShadowRoot || p->_texture->_plane1ShadowRoot)) {
+                 hasShadowedPresent = YES;
+@@ -26538,7 +26585,20 @@
+     if (__builtin_expect(hasDirectCaptureWrite && !hasAnyPresent &&
+                          commitRc == NM_V2_OK && st && st->_dev, 0)) {
+         const uint64_t capFence = submittedFence ? submittedFence : lastAsyncSegFence;
+-        if (capFence != 0ULL) {
++        const bool update = nm_v2_is_window_server_proc() && nm_v2_is_ws_in_external_update();
++        const bool candidate = update && gkPanelVa && submittedFence && !waits.count &&
++                               !tailExplicitShadowSyncs.count && !tailDeferredUboCopies.count;
++        // A matching descriptor, write list, fence and time-limited lease are
++        // mandatory. The display worker still waits for producer completion.
++        const bool grant = candidate &&
++            nm_v2_gk_present(st->_dev, capFence, gkPanelVa) == gkproof::granted;
++        if (__builtin_expect(gNmCpuProf.active.load(std::memory_order_relaxed), 0)) {
++            gNmCpuProf.gkDirect.fetch_add(1, std::memory_order_relaxed);
++            if (update) gNmCpuProf.gkUpdate.fetch_add(1, std::memory_order_relaxed);
++            if (candidate) gNmCpuProf.gkTarget.fetch_add(1, std::memory_order_relaxed);
++            if (grant) gNmCpuProf.gkGrant.fetch_add(1, std::memory_order_relaxed);
++        }
++        if (capFence != 0ULL && !grant) {
+             (void)nm_v2_wait_fence(st->_dev, capFence, nm_v2_fence_wait_timeout_ns());
+         }
+     }
+--- a/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h
++++ b/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h
+@@ -1185,6 +1185,7 @@
+                                       const NmV2ImportSeed *import_seeds,
+                                       uint32_t import_seed_count,
+                                       uint64_t *out_fence_value);
++uint32_t nm_v2_gk_present(NmV2Device *dev, uint64_t fence, uint64_t va);
+ int32_t nm_v2_wait_fence(NmV2Device *dev, uint64_t fence_value, uint64_t timeout_ns);
+ 
+ uint32_t nm_v2_required_linear_bytes_per_row(uint16_t pixel_format, uint32_t width);
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -13014,6 +13014,31 @@
+     })
+ }
+ 
++// Only a board that recognized this exact frame may transfer the wait
++// to its display loop. No new connection, memory map, or mutable state.
++#[unsafe(no_mangle)]
++pub extern "C" fn nm_v2_gk_present(dev: *mut NmV2Device, fence: u64, va: u64) -> u32 {
++    if dev.is_null() || fence == 0 || va == 0 {
++        return 0;
++    }
++    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock")))]
++    {
++        let d = unsafe { &*dev };
++        if let Some((connect, selector)) = d.wait_fence_handle {
++            let mut q = [0u8; 16];
++            q[..8].copy_from_slice(&fence.to_le_bytes());
++            q[8..].copy_from_slice(&va.to_le_bytes());
++            let mut out = [0u8; 4];
++            if let Ok(4) = backend_xnu_adreno::transport::iokit::call_tunnel_raw(
++                connect, selector, 22, &q, &mut out,
++            ) {
++                return u32::from_le_bytes(out);
++            }
++        }
++    }
++    0
++}
++
+ #[unsafe(no_mangle)]
+ pub extern "C" fn nm_v2_wait_fence(
+     dev: *mut NmV2Device,

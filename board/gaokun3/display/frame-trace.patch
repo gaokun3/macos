@@ -1,0 +1,30 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -57,6 +57,8 @@
+ extern "C" void gaokun_frame_timing(uint64_t,uint64_t,uint64_t);
+ extern "C" bool gaokun_desktop_live(void);
+ extern "C" bool gaokun_display_query(uint32_t,uint32_t *,uint32_t *,uint32_t *);
++extern "C" void gaokun_frame_trace_copy(bool,bool,uint32_t,uint64_t);
++extern "C" void gaokun_frame_trace_fence(uint32_t);
+ // Timer readiness, producer waits, checked frames, half frames, wait peak and slow fences.
+ extern "C" { uint32_t gk_present[6]; }
+ extern "C" void native_legacy_copy_timing_observed(uint64_t ticks,uint64_t bytes);
+@@ -979,6 +981,8 @@
+             disarmFenceWatch();
+             if(fenceTimer)fenceTimer->cancelTimeout();
+             traceGpuComplete=true;
++            // Producer-ready confirmation on the same poll that authorises the copy.
++            if(!slot && !directOn)gaokun_frame_trace_fence(fenceTarget);
+             gpuTraceEvent(GpuTraceDisplayFence,0,traceId(request),1,fenceTarget,submitted,retired,0,detail[0],detail[1],detail[2]);
+             if(fenceSince)note(3,-1,request);
+             lastFenceWaitUs=0;
+@@ -1799,6 +1803,9 @@
+                 gkpanel::reduce<uint32_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
+                     allocation,sourceStride,width,height,nullptr,lit);
+             if(copied)__asm__ volatile("dsb sy" ::: "memory");
++            // CPU copy endpoints, only after a successful copy and dsb.
++            // ticket is the producer-checked captured fence, not the latest submit.
++            gaokun_frame_trace_copy(copied,producerChecked,gateTarget,before);
+             gkScanout.end(copied,producerChecked,gateTarget,gateSubmit,copySubmit);
+             if(!copied){OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;}
+             const uint64_t copyEnd=mach_absolute_time();

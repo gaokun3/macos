@@ -1,0 +1,88 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -388,6 +388,8 @@
+ static inline bool nativeHalf(uint32_t format,uint32_t planes) {return format==0x52476841 && !planes;}
+ static inline bool nativeScanoutFormat(uint32_t format,uint32_t planes) {return nativeBgra(format,planes) || nativeHalf(format,planes);}
+ // One byte per positive half bit pattern (32768); negative values and NaNs give 0, values of 1.0 and above 255.
++#include "GaokunScanout.h"
++#include "GaokunParallel.h"
+ #include "GaokunLandscape.h"
+ static bool landscapeGop(const PE_Video &video) {
+     unsigned enabled=0;
+@@ -1634,6 +1636,8 @@
+         }
+         // Capture the producer's single-ring target once per validated swap,
+         // before any sampling, cache management, or CPU load of the surface.
++        bool producerChecked=false;
++        uint32_t gateSubmit=0,gateTarget=0;
+         if(landscapeGop(video) && fenceTimer && !directOn && gaokun_desktop_live()) {
+             const bool first=fenceFor!=request;
+             if(!gpuWrote(request,nullptr,&pendingE1)) {
+@@ -1641,6 +1645,9 @@
+                 transferred=true;
+                 return;
+             }
++            gateSubmit=GaokunScanout::issued();
++            gateTarget=fenceTarget;
++            producerChecked=fenceCaptured;
+             __atomic_fetch_add(&gk_present[2],1u,__ATOMIC_RELAXED);
+             if(lastFenceWaitUs>__atomic_load_n(&gk_present[4],__ATOMIC_RELAXED))
+                 __atomic_store_n(&gk_present[4],lastFenceWaitUs,__ATOMIC_RELAXED);
+@@ -1729,20 +1736,36 @@
+             OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnNoMemory,request,0);return;
+         }
+         const uint64_t flushStart=mach_absolute_time();
+-        flush_dcache64((addr64_t)source->getVirtualAddress(),(unsigned)source->getLength(),false);
++        // The source was mapped read-only and the producer fence checked.
++        // Preserve the complete maintenance range. Split only aligned,
++        // disjoint ranges. No rotate callback runs before this join.
++        const addr64_t srcBase=source->getVirtualAddress();
++        const uint64_t srcSize=source->getLength();
++        constexpr uint64_t chunk=512u*1024u;
++        auto flushBand=[=](unsigned index) {
++            const uint64_t begin=uint64_t(index)*chunk;
++            const uint64_t left=srcSize-begin;
++            flush_dcache64(srcBase+begin,unsigned(left<chunk?left:chunk),false);
++        };
++        if(!landscapeGop(video) || (srcBase&0x3fff) || srcSize>256ull*1024*1024 ||
++           !gaokunParallel(GkFlush,unsigned((srcSize+chunk-1)/chunk),flushBand))
++            flush_dcache64(srcBase,(unsigned)srcSize,false);
+         if(ratio==2 || landscapeGop(video)) {
+             auto dst=reinterpret_cast<volatile void *>(bootMapping->getVirtualAddress());
+             auto src=reinterpret_cast<const void *>(source->getVirtualAddress());
+             uint64_t lit=0;
+             const uint64_t before=mach_absolute_time();
++            const uint32_t copySubmit=gkScanout.begin(surface);
+             bool copied=false;
+             if(landscapeGop(video)) {
+                 const auto *lut=half?halfTable():nullptr;
+                 if(!half || lut) {
+                     if(ratio) {
++                        unsigned flat=0;
++                        const bool runs=half && PE_parse_boot_argn("gaokun-flat-runs",&flat,sizeof(flat)) && flat==1;
+                         copied=half ?
+                             gaokunLandscape<uint64_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
+-                                allocation,sourceStride,width,height,ratio,[lut](uint64_t p){return gkpanel::bgra(p,lut);}) :
++                                allocation,sourceStride,width,height,ratio,[lut](uint64_t p){return gkpanel::bgra(p,lut);},runs) :
+                             gaokunLandscape<uint32_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
+                                 allocation,sourceStride,width,height,ratio,[](uint32_t p){return p;});
+                     } else {
+@@ -1750,8 +1773,9 @@
+                     allocation,sourceStride,width,height,halfTable(),lit) :
+                 gkpanel::reduce<uint32_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
+                     allocation,sourceStride,width,height,nullptr,lit);
++            if(copied)__asm__ volatile("dsb sy" ::: "memory");
++            gkScanout.end(copied,producerChecked,gateTarget,gateSubmit,copySubmit);
+             if(!copied){OSSafeReleaseNULL(source);native_legacy_transfer_observed(kIOReturnBadArgument,request,0);return;}
+-            __asm__ volatile("dsb sy" ::: "memory");
+             const uint64_t copyEnd=mach_absolute_time();
+             gaokun_frame_timing(flushStart,before,copyEnd);
+             native_legacy_copy_timing_observed(copyEnd-before,length);
+@@ -2105,6 +2129,7 @@
+ #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+             handOffConsole();
+ #endif
++            gkScanout.validated(surface);
+             addValidated(request);stat(0);note(1,-1,request);const unsigned depth=validatedCount();if(depth>native_legacy_swapstat[15])native_legacy_swapstat[15]=depth;}
+         else removeValidated(request);
+         native_legacy_swap_validation_observed(accepted,reason,request,surface);return accepted;

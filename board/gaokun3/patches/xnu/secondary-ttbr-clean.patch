@@ -1,0 +1,23 @@
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -934,6 +934,20 @@
+ 
+ 		flush_dcache((vm_offset_t)&CpuDataEntries[cpu], sizeof(cpu_data_entry_t), FALSE);
+ 		flush_dcache((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t), FALSE);
++#if !defined(APPLE_ARM64_ARCH_FAMILY)
++		{
++			/* Secondary CPUs wake from PSCI CPU_ON with MMU and D-cache off and read
++			 * CpuDataEntries, ResetHandlerData, const_boot_args, and cpu_ttep directly
++			 * from DRAM (reset_vector, start_cpu, common_start). If cpu_ttep is still
++			 * dirty in CPU 0's cache, the secondary loads TTBR1=0 and faults/resets the
++			 * SoC immediately on KVA trampoline. Flush them to PoC before CPU_ON. */
++			extern boot_args const_boot_args;
++			flush_dcache((vm_offset_t)&CpuDataEntries[0], sizeof(CpuDataEntries), FALSE);
++			flush_dcache((vm_offset_t)&ResetHandlerData, sizeof(ResetHandlerData), FALSE);
++			flush_dcache((vm_offset_t)&const_boot_args, sizeof(const_boot_args), FALSE);
++			flush_dcache((vm_offset_t)&cpu_ttep, sizeof(cpu_ttep), FALSE);
++		}
++#endif
+ #if CONFIG_SPTM
+ 		/**
+ 		 * On SPTM devices, CTRR is configured entirely by the SPTM. Due to this, this logic

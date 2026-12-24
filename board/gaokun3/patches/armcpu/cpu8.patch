@@ -1,0 +1,52 @@
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -18,6 +18,14 @@
+ extern "C" vm_offset_t ml_static_vtop (vm_offset_t);
+ extern "C" char LowResetVectorBase[], LowResetVectorEnd[], ResetHandlerData[], const_boot_args[];
+ extern "C" void gaokun_wait_for_cpu_online (processor_t);
++extern "C" void gaokun_cpu8_report (void);
++extern "C" int gaokun_cpu8_release (uint64_t);
++extern "C" int gaokun_cpu8_online (void);
++static uint32_t gCpu8Online;
++extern "C" int gaokun_cpu8_online (void)
++{
++  return __atomic_load_n (&gCpu8Online, __ATOMIC_ACQUIRE) != 0;
++}
+ extern "C" kern_return_t kernel_thread_start (void (*) (void *, wait_result_t), void *, thread_t *);
+ extern "C" void thread_deallocate (thread_t);
+ extern "C" thread_t current_thread (void);
+@@ -665,6 +673,7 @@
+   }
+   controller->registerCPUInterruptController ();
+   gController = controller;
++  gaokun_cpu8_report ();
+   IOLog ("GK3SMP: controller attached, boot vector ready cpu=%u\n", logicalId);
+   // Newer kernels boot the processor from ml_processor_register, which calls initCPU and enables the GIC and
+   // timer; the handler above must already be installed. Older kernels leave initCPU to the driver.
+@@ -776,6 +785,12 @@
+   if (edge) {
+     ml_cpu_init_completed ();
+     armcpu_cpu_init_completed = 1;
++    if (count == 8 && armcpu_smp_running == count - 1 &&
++        armcpu_smp_mpidr[1] == 0x100 && (armcpu_smp_seen_mpidr[1] & 0xffffff) == 0x100 &&
++        armcpu_smp_step[1] == 7 && armcpu_smp_psci_rc[1] == 0) {
++      __atomic_store_n (&gCpu8Online, 1U, __ATOMIC_RELEASE);
++      IOLog ("GK3C8: online=1 logical=1 mpidr=100 total=%u\n", count);
++    }
+     IOLog ("GK3SMP: scheduler ready, secondary init count=%u\n",
+            __atomic_load_n (&armcpu_smp_running, __ATOMIC_ACQUIRE));
+   }
+@@ -1313,7 +1328,12 @@
+   cleanToMemory (ResetHandlerData, 0x1000);
+   cleanToMemory (const_boot_args, 0x1000);
+   __atomic_store_n (&armcpu_smp_step[logicalId], 4U, __ATOMIC_RELEASE);
+-  int64_t result = psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, entry, 0);
++  // This PE already answered the one early CPU_ON. Only release the
++  // holding pen on its first boot. Ordinary PSCI resumes are unchanged.
++  const bool held = (affinity & 0xff00ffffffULL) == 0x100 && !armcpu_cpu_init_completed;
++  int64_t result = held ? gaokun_cpu8_release (entry)
++                        : psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, entry, 0);
++  if (held) IOLog ("GK3C8: release=%d logical=%u\n", static_cast<int>(result), logicalId);
+   armcpu_smp_psci_rc[logicalId] = static_cast<int32_t> (result);
+   if (result != 0) IOLog ("GK3SMP: cpu=%u CPU_ON rejected rc=%d\n",logicalId,static_cast<int32_t>(result));
+   return result == 0 ? KERN_SUCCESS : KERN_FAILURE;

@@ -1,0 +1,65 @@
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -1304,6 +1304,44 @@
+   return cpuName;
+ }
+ 
++// These eight sources are exclusive for this cold boot. RSC DRV2 is
++// polled with its GIC line disabled. Refuse any existing or pending route.
++static thread_t gGaokunGpuThread;
++static bool gGaokunGpuClaimed;
++static const unsigned gGaokunSpi[] = {37, 332, 336, 337, 704, 705, 712, 713};
++static bool gaokunSpiReserved(unsigned irq) {
++  if (!gGaokunGpuClaimed) return false;
++  for (unsigned i:gGaokunSpi) if (i==irq) return true;
++  return false;
++}
++extern "C" void armcpu_gaokun_gpu_seal(void);
++extern "C" void armcpu_gaokun_gpu_seal(void) {
++  IOLock *lock=spiRegistrationLock();
++  if (!lock) return;
++  IOLockLock(lock);
++  if (gGaokunGpuThread==current_thread()) gGaokunGpuThread=nullptr;
++  IOLockUnlock(lock);
++}
++extern "C" int armcpu_gaokun_gpu_reserve(void);
++extern "C" int armcpu_gaokun_gpu_reserve(void) {
++  IOLock *lock=spiRegistrationLock();
++  if (!lock || !gDist || !armcpu_gic_ready) return -1;
++  IOLockLock(lock);
++  int rc=0;
++  if (gGaokunGpuClaimed || gSpiUsed+7>ARMCPU_SPI_SLOTS) rc=-2;
++  const unsigned lines=((read32(gDist,4)&31)+1)*32;
++  for (unsigned irq:gGaokunSpi) {
++    if (rc) break;
++    unsigned off=(irq/32)*4, bit=1u<<(irq%32);
++    if (irq>=lines || gSpiRoutes[irq] ||
++        ((read32(gDist,0x100+off)|read32(gDist,0x200+off)|read32(gDist,0x300+off))&bit))
++      rc=-static_cast<int>(irq);
++  }
++  if (!rc) { gGaokunGpuThread=current_thread(); gGaokunGpuClaimed=true; }
++  IOLockUnlock(lock);
++  return rc;
++}
++
+ // Readback after configuration: bit 0 group 1, bit 1 enabled, bit 2 edge, bits 8..15 priority; IROUTER separately.
+ static IOReturn spiAttachUnlocked (uint32_t intid, bool edge, void (*handler) (void *), void *context,
+                                    uint32_t *readback, uint64_t *router)
+@@ -1344,6 +1382,9 @@
+   IOLock *lock = spiRegistrationLock ();
+   if (lock == nullptr) { return kIOReturnNoResources; }
+   IOLockLock (lock);
++  if (gaokunSpiReserved(intid) && (intid==37 || current_thread()!=gGaokunGpuThread)) {
++    IOLockUnlock(lock); return kIOReturnExclusiveAccess;
++  }
+   IOReturn result = spiAttachUnlocked (intid, edge, handler, context, readback, router);
+   IOLockUnlock (lock); return result;
+ }
+@@ -1357,6 +1398,7 @@
+   if (lock == nullptr) { return kIOReturnNoResources; }
+   IOLockLock (lock);
+   const uint32_t used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);
++  if (gaokunSpiReserved(intid)) { IOLockUnlock(lock); return kIOReturnExclusiveAccess; }
+   bool found = false; IOReturn result = kIOReturnSuccess;
+   for (uint32_t slot = 0; slot < used; ++slot) {
+     if (gSpi[slot].id != intid) { continue; }

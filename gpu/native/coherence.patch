@@ -1,0 +1,148 @@
+--- a/NativeAdrenoCpu.cpp
++++ b/NativeAdrenoCpu.cpp
+@@ -10,4 +10,12 @@
+ extern "C" void pmap_set_cache_attributes(ppnum_t pn,unsigned int cacheattr);
+ extern "C" unsigned int pmap_cache_attributes(ppnum_t pn);
++#include "GaokunCache.h"
++extern "C" bool gaokun_normal_dram(const NativeAdrenoMemory *);
++extern "C" bool gaokun_normal_dram(const NativeAdrenoMemory *m) {
++    auto *diag=m && m->imported() && gkcache::stats.liveInputBytes &&
++               m->bytes()==gkcache::stats.liveInputBytes ? &gkcache::stats : nullptr;
++    return gkcache::normalDram(m,gPhysBase,gPhysSize,VM_WIMG_DEFAULT,VM_WIMG_WCOMB,
++        [](uint64_t pn){return pmap_cache_attributes(ppnum_t(pn))&VM_WIMG_MASK;},diag);
++}
+ /* Time and bytes of every CPU cache maintenance pass (the board page shows them per submission), and the pages user BOs made
+  * write-combined: [0] ticks, [1] bytes, [2] longest pass in ticks, [3] passes, [4] write-combined pages now. */
+--- a/NativeAdrenoUserClient.cpp
++++ b/NativeAdrenoUserClient.cpp
+@@ -294,9 +294,7 @@
+      * write-back inner-shareable (Linux's IOMMU_CACHE PTE) and the CPU caches over it need no maintenance. The GPU's own BOs stay
+      * non-cacheable: their CPU view is write-combined, and a snoop could find a stale line of the kernel's cacheable alias. */
+-    /* Only memory the GPU never writes is mapped coherent: sysmem passes written through write-back inner-shareable mappings stopped
+-     * the GPU inside its end-of-pass cache clean (BR and BV idle at the clean events), while non-coherent mappings never did. */
+-    const bool coherent=entry->memory.imported() && native_adreno_io_coherent && !(permissions&2u);
++    // The board's VM checks all physical pages before upgrading an import.
+     const IOReturn status=vm_->map(&entry->memory,0,request->iova,permissions,
+-        coherent?1u:request->writeback,coherent?3u:request->shareability,&handle);
++        request->writeback,request->shareability,&handle);
+     if(status)return status;
+     entry->mapped=handle;entry->iova=request->iova;entry->mapped_state=true;
+--- a/NativeAdrenoVm.h
++++ b/NativeAdrenoVm.h
+@@ -47,4 +47,6 @@
+         size_t spans=0,mapped_spans=0;
+         unsigned permissions=0,writeback=0,shareability=0,jobs=0;
++        bool coherent=false,panelSoftware=false;
++        uint64_t panelUs=0; // Reuse of a VM slot must forget every prior surface.
+     };
+     Mapping *mappings_=nullptr;
+--- a/NativeAdrenoVm.cpp
++++ b/NativeAdrenoVm.cpp
+@@ -21,15 +21,13 @@
+  * whose seed changed, NativeBridgeMetalFrontend.mm flushSurfaces): no cleaning of them per submission after the one at map. */
+ volatile uint32_t native_adreno_readonly_imports_owned;}
+-static bool coherentMapping(unsigned writeback) {return writeback && native_adreno_io_coherent;}
+-/* GPU-written imports (render targets) are mapped non-coherent (the GPU stopped inside its end-of-pass clean writing them through
+- * write-back mappings), and the CPU never touches their pixels while the GPU owns them: they were cleaned when mapped and need no
+- * maintenance per submission, which cost about 60 ms per frame. Without IO coherence the same holds for the GPU-written imports when
+- * the board says so (native_adreno_written_imports_owned): map cleans and invalidates them, and nothing after that until unmap. The
+- * read-only imports there, which their owners keep drawing into with the CPU, are still cleaned on every submission (the A610:
+- * about 89 MB a submission, 12 ms, all imports together). */
++extern "C" bool gaokun_normal_dram(const NativeAdrenoMemory *);
++extern "C" const NativeAdrenoMemory *gaokun_coherent_output;
++static bool coherentMapping(bool proved) {
++    return proved && __atomic_load_n(&native_adreno_io_coherent,__ATOMIC_ACQUIRE)==1;
++}
+ static bool importedUntouched(const NativeAdrenoMemory *memory,unsigned permissions)
+ {
+     return memory->imported() &&
+-        (native_adreno_io_coherent || (native_adreno_written_imports_owned && (permissions&ArmSmmu4KWrite)) ||
++        ((native_adreno_written_imports_owned && (permissions&ArmSmmu4KWrite)) ||
+          (native_adreno_readonly_imports_owned && !(permissions&ArmSmmu4KWrite)));
+ }
+@@ -309,5 +307,5 @@
+ }
+ bool NativeAdrenoVm::cacheIsolated() const {
+-    return cacheOrder_ && !cacheAliases_ && !native_adreno_io_coherent &&
++    return cacheOrder_ && !cacheAliases_ &&
+         !native_adreno_written_imports_owned && !native_adreno_readonly_imports_owned;
+ }
+@@ -345,4 +343,10 @@
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
+     PhaseClock clock;
++    // Only explicit owner memory can qualify. A client-supplied WB bit
++    // alone never bypasses maintenance on command, WC or unknown pages.
++    const bool coherent=coherentMapping(true) && memory && !upper &&
++        (memory->imported() || memory==gaokun_coherent_output) &&
++        !(permissions&ArmSmmu4KPrivileged) && gaokun_normal_dram(memory);
++    if(coherent) {writeback=1;shareability=3;}
+     const unsigned cls=aliasClass(permissions,writeback,shareability)&15;
+     const bool exclusive=exclusivePages(memory,cls);
+@@ -359,6 +363,6 @@
+     }
+     if(!record) {memory->quarantine();return fail(ArmSmmu4KStateMismatch);}
+-    *record={memory,0,iova,memory->spanCount(),0,permissions,writeback,shareability,0};++objects_;
+-    if(coherentMapping(writeback))native_adreno_coherent_skips[0]=native_adreno_coherent_skips[0]+1;
++    *record={memory,0,iova,memory->spanCount(),0,permissions,writeback,shareability,0,coherent,0};++objects_;
++    if(coherentMapping(record->coherent))__atomic_fetch_add(&native_adreno_coherent_skips[0],1u,__ATOMIC_RELAXED);
+     else {
+         checked=memory->publishForDevice(0,memory->bytes(),permissions&ArmSmmu4KWrite,distrust_write_combined_);
+@@ -411,5 +415,5 @@
+     clock.lap(1,1);
+     unsigned upper=regions_[1].arena && record->iova>=regions_[1].arena->iova;
+-    if(coherentMapping(record->writeback))native_adreno_coherent_skips[1]=native_adreno_coherent_skips[1]+1;
++    if(coherentMapping(record->coherent))__atomic_fetch_add(&native_adreno_coherent_skips[1],1u,__ATOMIC_RELAXED);
+     else if(record->permissions&ArmSmmu4KWrite) {
+         if(record->memory->acquireDeviceWrites(0,record->memory->bytes())!=kIOReturnSuccess)
+@@ -485,4 +489,5 @@
+     const unsigned mode=gkcache::stats.enabled();
+     uint64_t total=0,skip=0;
++    const bool mixed=mode==gkcache::scoped && coherentMapping(true) && gaokun_defer_surface_flush();
+     bool readonlyDue=false;
+     if(native_adreno_readonly_imports_owned) {
+@@ -498,11 +503,17 @@
+         const Mapping &m=mappings_[i];
+         if(!m.memory)continue;
+-        if(coherentMapping(m.writeback) || importedUntouched(m.memory,m.permissions)) {
+-            const bool readonlyImport=m.memory->imported() && !(m.permissions&ArmSmmu4KWrite) && !native_adreno_io_coherent;
+-            if(!(readonlyDue && readonlyImport)) {native_adreno_coherent_skips[2]=native_adreno_coherent_skips[2]+1;continue;}
++        if(coherentMapping(m.coherent) || importedUntouched(m.memory,m.permissions)) {
++            const bool readonlyImport=m.memory->imported() && !(m.permissions&ArmSmmu4KWrite) && !coherentMapping(m.coherent);
++            if(!(readonlyDue && readonlyImport)) {__atomic_fetch_add(&native_adreno_coherent_skips[2],1u,__ATOMIC_RELAXED);continue;}
+         }
+         if(mode && m.memory->imported()) {
+             total+=m.memory->bytes();
+-            if(plan && gkcache::mayOmit(plan->handles,plan->count,m.handle,m.memory->bytes(),m.jobs,gkcache::stats.liveInputBytes)) {
++            const bool omit=plan && gkcache::mayOmit(plan->handles,plan->count,m.handle,
++                m.memory->bytes(),m.jobs,gkcache::stats.liveInputBytes,mixed);
++            if(mixed && m.memory->bytes()==gkcache::stats.liveInputBytes) {
++                gkcache::stats.add(omit?gkcache::FullOmit:gkcache::FullKeep);
++                if(m.jobs)gkcache::stats.add(gkcache::FullHeld);
++            }
++            if(omit) {
+                 skip+=m.memory->bytes();
+                 if(mode==gkcache::scoped)continue;
+@@ -511,4 +522,5 @@
+         if(m.memory->publishForDevice(0,m.memory->bytes(),true,distrust_write_combined_))return fail(ArmSmmu4KIoError);
+     }
++    if(coherentMapping(true))__atomic_thread_fence(__ATOMIC_SEQ_CST);
+     if(mode) {
+         gkcache::stats.add(gkcache::PublishBytes,total);
+@@ -521,4 +533,5 @@
+ {
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
++    if(coherentMapping(true))__atomic_thread_fence(__ATOMIC_SEQ_CST);
+     uint64_t total=0,skip=0;
+     const unsigned mode=gkcache::stats.enabled();
+@@ -526,8 +539,9 @@
+         const Mapping &m=mappings_[i];
+         if(!m.memory || !m.memory->imported() || !(m.permissions&ArmSmmu4KWrite))continue;
+-        if(coherentMapping(m.writeback) || importedUntouched(m.memory,m.permissions)) {native_adreno_coherent_skips[3]=native_adreno_coherent_skips[3]+1;continue;}
++        if(coherentMapping(m.coherent) || importedUntouched(m.memory,m.permissions)) {__atomic_fetch_add(&native_adreno_coherent_skips[3],1u,__ATOMIC_RELAXED);continue;}
+         if(mode) {
+             total+=m.memory->bytes();
+-            if(mode==gkcache::scoped && gkcache::mayOmit(references,count,m.handle,m.memory->bytes(),m.jobs,gkcache::stats.liveInputBytes)) {
++            if(mode==gkcache::scoped && gkcache::mayOmit(references,count,m.handle,m.memory->bytes(),m.jobs,
++                    gkcache::stats.liveInputBytes,coherentMapping(true) && gaokun_defer_surface_flush())) {
+                 skip+=m.memory->bytes();
+                 continue;

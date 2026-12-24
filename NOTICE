@@ -1,0 +1,27 @@
+# Third-Party Notices
+
+Original board support, patches, build scripts, and documentation in this repository are distributed under the BSD-2-Clause-Patent license (see `LICENSE`), except where noted below.
+
+## Component Licenses
+
+- `efi/slbounce/`: Licensed under BSD-3-Clause (`SPDX-License-Identifier: BSD-3-Clause`). Implements the Qualcomm Secure Launch EL1-to-EL2 bounce protocol documented by Nikita Travkin in `TravMurav/slbounce`.
+- `firmware/`: Contains redistributable Qualcomm hardware firmware blobs (Adreno 690 GMU/SQE/ZAP and WCN6855 Wi-Fi). See `firmware/README.md` for checksums, provenance, and `tcblaunch.exe` extraction instructions.
+
+## External Upstream Repositories
+
+Build-time dependencies declared in `pins/sources.lock.toml` are fetched separately from their public GitHub repositories and remain governed by their own licenses:
+
+- `UniXNU/UniXNU` — Darwin/XNU ARM64 core, DarwinBoot, and ADT generator
+- `UniXNU/NativeMetal` — NativeMetal v2 userspace plugin and AIR/PM4 toolchain
+- `UniXNU/Adreno740` & `xVanTuring/Adreno650` — Adreno kernel ring and client support
+- `UniXNU/AdrenoMetal` & `UniXNU/metal2vulkan` — Metal/AIR lowering references
+- `UniXNU/GopFramebuffer` — Scanout and framebuffer headers
+- `UniXNU/UniXNU-sheng` & `xVanTuring/UniXNU-pipa` — macOS 27.3 ABI recipes and GMU helpers
+- `DevEslam1/UniXNU-pipa-macos27` — macOS 27.3 ABI / pipa reference
+- `MisaZhu/ewokos.hardwares` — Apache-2.0 SC8280XP GPU clock and register tables
+- `UniXNU/Ath12kWifi` & `Jakjjeong/UniXNU-gts8wifi` — Qualcomm Darwin Wi-Fi driver base
+- `apple-oss-distributions/IONetworkingFamily` — APSL-2.0 networking headers
+- `grayawa/Gaokun3-UniXNU` — Gaokun3 SC8280XP DTS and Qualcomm support
+- `yzddmr6/onepluspad-2pro-macos` & `breezeczz/UniXNU-caihong` — Darwin bundle identity and macOS 27.3 APFS integration
+- `TravMurav/slbounce` — Qualcomm Secure Launch EL1-to-EL2 reference
+- `gaokun3/linux` — Linux kernel `a6xx_catalog.c` A690 register protection reference used by `build_pm4_a690.py` (GPL-2.0; pinned at fc0dc32e, not redistributed)

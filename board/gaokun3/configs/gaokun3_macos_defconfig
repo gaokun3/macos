@@ -1,0 +1,11 @@
+# Apple-compatible ARM64e ABI, native PAC, no A740 device matching.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+CONFIG_XNU_DT_PANIC_REGION=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+CONFIG_XNU_NATIVE_AES=n
+CONFIG_XNU_NATIVE_RAM_BLOCK=n
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+CONFIG_XNU_NATIVE_ADRENO=n
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/gaokun3/libGaokunEntry.a -Wl,-force_load,{tree}/build/gaokun3/libGaokunA690Platform.a -Wl,-force_load,{tree}/build/gaokun3/libGaokunA690Ring.a"

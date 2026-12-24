@@ -1,0 +1,70 @@
+--- a/bsd/kern/kern_mman.c
++++ b/bsd/kern/kern_mman.c
+@@ -81,6 +81,8 @@
+ #include <sys/systm.h>
+ #include <sys/filedesc.h>
+ #include <sys/proc_internal.h>
++#include <sys/codesign.h>
++#include <kern/startup.h>
+ #include <sys/kauth.h>
+ #include <sys/resourcevar.h>
+ #include <sys/vnode_internal.h>
+@@ -278,6 +280,30 @@
+ /* Only count the recovered plugin's code mappings in the isolated VM. */
+ uint32_t gk_ws_map_bits, gk_ws_map_pid, gk_ws_jit_seen, gk_ws_jit_denied;
+ uint32_t gk_ws_jit_ok, gk_ws_jit_error, gk_ws_file_error, gk_ws_file_bits;
++
++/* Optional permission for the isolated, owner-verified 26C5035r VM only.
++ * The backup's boot setting is off by default. Restrict it to one signed
++ * WindowServer and its own loaded D30 software renderer. */
++static TUNABLE(int, gk_vm_cpu_metal_jit, "cpu-metal-jit", 0);
++extern uint32_t gk_storage_verified;
++extern volatile uint32_t gk_metal_stage;
++static uint64_t gk_ws_renderer_process;
++uint32_t gk_ws_renderer_jit;
++
++static bool
++gk_vm_renderer(proc_t p)
++{
++	static const uint8_t cdhash[CS_CDHASH_LEN] = {
++		0x47,0xcb,0x3a,0x01,0xe5,0x3f,0x6f,0xe5,0x07,0x9d,
++		0x0c,0x51,0x03,0xd9,0x54,0x6f,0x91,0x2e,0xc3,0x5c
++	};
++	if (gk_vm_cpu_metal_jit != 1 || !gk_storage_verified || gk_metal_stage != 5 ||
++	    !csproc_get_platform_binary(p) || !(proc_getcsflags(p) & CS_VALID)) {
++		return false;
++	}
++	const uint8_t *hash = cs_get_cdhash(p);
++	return hash && !memcmp(hash, cdhash, sizeof(cdhash));
++}
+ 
+ static uint32_t
+ gk_ws_image_bit(vnode_t vp)
+@@ -515,8 +541,15 @@
+ 		/*
+ 		 * Entitlement check.
+ 		 */
+-		error = mac_proc_check_map_anon(p, current_cached_proc_cred(p),
+-		    user_addr, user_size, prot, flags, &maxprot);
++		if (gk_ws && (flags & MAP_JIT) && (flags & MAP_PRIVATE) &&
++		    __atomic_load_n(&gk_ws_renderer_process, __ATOMIC_ACQUIRE) == proc_uniqueid(p) &&
++		    gk_vm_renderer(p)) {
++			__atomic_fetch_add(&gk_ws_renderer_jit, 1, __ATOMIC_RELAXED);
++			error = 0;
++		} else {
++			error = mac_proc_check_map_anon(p, current_cached_proc_cred(p),
++			    user_addr, user_size, prot, flags, &maxprot);
++		}
+ 		if (error && gk_ws && (flags & MAP_JIT)) {
+ 			__atomic_fetch_add(&gk_ws_jit_denied, 1, __ATOMIC_RELAXED);
+ 			__atomic_store_n(&gk_ws_jit_error, error, __ATOMIC_RELAXED);
+@@ -989,6 +1022,9 @@
+ bad:
+ 	if (gk_file && !error) {
+ 		__atomic_fetch_or(&gk_ws_map_bits, gk_file, __ATOMIC_RELAXED);
++		if (gk_file == 8 && gk_vm_renderer(p)) {
++			__atomic_store_n(&gk_ws_renderer_process, proc_uniqueid(p), __ATOMIC_RELEASE);
++		}
+ 	} else if (gk_file) {
+ 		__atomic_store_n(&gk_ws_file_error, error, __ATOMIC_RELAXED);
+ 	}
