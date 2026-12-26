@@ -1126,6 +1126,21 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
         "emitter.cpp cs_bindless 5-bit mask",
         count=2,
     )
+    # A690 (A6XX) lacks A7XX_TPL1_A2D_BLT_CNTL (0xB2D2) TEX_IMG_BUFFER / start_offset_texels;
+    # default sDisableB2tUnalignedA2d=true so non-64B B2T uses 4B CP_MEMCPY instead of truncated 64B pitch.
+    em = must_replace(
+        em,
+        '    static const bool sDisableB2tUnalignedA2d = []() {\n'
+        '        const char *v = getenv("NATIVE_METAL_DISABLE_B2T_UNALIGNED_A2D");\n'
+        "        return v && v[0] && v[0] != '0';\n"
+        '    }();\n',
+        '    static const bool sDisableB2tUnalignedA2d = []() {\n'
+        '        // A690 (A6XX) lacks A7XX_TPL1_A2D_BLT_CNTL (0xB2D2) TEX_IMG_BUFFER / start_offset_texels.\n'
+        '        const char *v = getenv("NATIVE_METAL_DISABLE_B2T_UNALIGNED_A2D");\n'
+        "        return !(v && v[0] == '0' && v[1] == '\\0');\n"
+        '    }();\n',
+        "emitter.cpp disable A7XX unaligned B2T A2D on A690",
+    )
     em_path.write_text(em, encoding="utf-8")
 
     print(
