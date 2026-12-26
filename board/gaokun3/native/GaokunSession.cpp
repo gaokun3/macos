@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-#if GK3_NATIVE_TOUCH
 #include "GaokunBootArgs.h"
+#if GK3_NATIVE_TOUCH
 #include "GaokunTouchStats.h"
 #endif
 // Keep logging independent of both WindowServer and the on-screen HUD.

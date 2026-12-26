@@ -10,11 +10,12 @@ constexpr uint32_t kMem = 0x3c300000, kEnd = 0x3e000000;
 constexpr uint32_t kOn = 1U << 31;
 
 namespace Log {
-constexpr uint64_t esp = 732555264, espSize = 2097152;
-constexpr unsigned cluster = 172780, clusters = 1024, records = clusters - 1;
-constexpr uint64_t file = esp + 4128 + (cluster - 2) * 8ULL;
-static_assert(cluster > 2 && file + clusters * 8 <= esp + espSize);
+constexpr uint64_t espSize = 2097152;
+constexpr unsigned clusters = 1024, records = clusters - 1;
 }
+#if !GK3_SHARED_APFS
+#error Only for shared APFS
+#endif
 struct Partition {
     uint64_t start, blocks;
     unsigned index;
@@ -37,6 +38,8 @@ struct Report {
 #if GK3_SHARED_APFS
     // Set only after the journal, both FATs and the GPT were verified.
     bool espWritable;
+    uint64_t espStart, logFile;
+    unsigned espSlot, logCluster;
     uint32_t logDirOffset, logTail[2], rootEnd[2];
     uint8_t espBoot[512];
 #endif
@@ -60,16 +63,14 @@ inline bool mapRead(uint64_t base, uint64_t capacity, uint64_t block, uint64_t c
 }
 
 #if GK3_SHARED_APFS
-constexpr unsigned kDataSlot=6;
-constexpr uint64_t kDataLba=734652416, kDataSectors=265562112;
-static_assert(kDataLba+kDataSectors == ((1000215216ULL-33)/2048)*2048);
-constexpr bool dataSizeAllowed(uint64_t sectors) { return sectors==kDataSectors; }
-bool sharedMutable(uint64_t lba,uint64_t count);
-static_assert(Log::esp+Log::espSize == kDataLba);
+// Size belongs to the validated shared image, independent of GPT order and disk size.
+constexpr uint64_t kSharedImageSectors=265562112;
+bool sharedMutable(uint64_t base,uint64_t lba,uint64_t count);
 inline bool espRange(const Report &r,uint64_t lba,uint64_t count) {
     using namespace Log;
-    if (!r.espWritable || !r.logEsp || !r.logRequested || !r.logQueues ||
-        !r.fast || !r.nsid || !count || lba<esp || lba>=kDataLba || count>kDataLba-lba)
+    const auto esp=r.espStart, file=r.logFile;
+    if (!file || !r.espWritable || !r.logEsp || !r.logRequested || !r.logQueues ||
+        !r.fast || !r.nsid || !count || lba<esp || lba-esp>=espSize || count>espSize-(lba-esp))
         return false;
     return lba+count<=file || lba>=file+clusters*8ULL;
 }
@@ -77,6 +78,8 @@ inline bool espRange(const Report &r,uint64_t lba,uint64_t count) {
 // protected entries in the same sector. Permit unchanged links in either FAT.
 inline bool espPayload(const Report &r,uint64_t lba,unsigned count,const uint8_t *data) {
     using namespace Log;
+    const auto esp=r.espStart;
+    const unsigned cluster=r.logCluster;
     if (!data || !espRange(r,lba,count) || r.logDirOffset>=4096 || r.logDirOffset%32)
         return false;
     const auto get=[](const uint8_t *p) {
@@ -127,15 +130,13 @@ constexpr bool dataSizeAllowed(uint64_t sectors) {
 #endif
 inline bool writeAllowed(const Report &r,uint64_t lba,uint64_t count) {
     if (!r.writeEnable || !r.rwRequested || !count || !r.headerOk || !r.arrayOk ||
-        !r.protective || r.sector!=512 || r.rwMatches!=1 || r.writeSlot!=kDataSlot ||
-        r.writeStart!=kDataLba || !dataSizeAllowed(r.writeBlocks) ||
-        r.blocks<kDataLba+r.writeBlocks) return false;
+        !r.protective || r.sector!=512 || r.rwMatches!=1 || !r.writeSlot ||
+        !r.writeStart || r.writeStart>=r.blocks || r.writeBlocks!=kSharedImageSectors ||
+        r.writeBlocks>r.blocks-r.writeStart) return false;
+    if (lba<r.writeStart || lba-r.writeStart>=r.writeBlocks) return espRange(r,lba,count);
+    return count<=r.writeBlocks-(lba-r.writeStart)
 #if GK3_SHARED_APFS
-    if (lba<kDataLba) return espRange(r,lba,count);
-#endif
-    return lba>=kDataLba && count<=r.writeBlocks && lba-kDataLba<=r.writeBlocks-count
-#if GK3_SHARED_APFS
-        && sharedMutable(lba,count)
+        && sharedMutable(r.writeStart,lba,count)
 #endif
         ;
 }
@@ -207,7 +208,7 @@ struct Queue {
                                  writeAllowed(r, lba, sectors);
             if (!isFlush && !isWrite) return "read-only";
 #if GK3_SHARED_APFS
-            if (isWrite && lba<kDataLba && !espPayload(r,lba,sectors,
+            if (isWrite && (lba<r.writeStart || lba-r.writeStart>=r.writeBlocks) && !espPayload(r,lba,sectors,
                     reinterpret_cast<const uint8_t *>(pages+(sectors>8?5:2)*1024)))
                 return "read-only";
 #endif
@@ -344,7 +345,7 @@ struct Queue {
 };
 template <typename Bus>
 const char *createIoQueues(Bus &bus, Report &r, uint32_t *pages) {
-    if (r.sector != 512 || r.blocks != 1000215216 || (r.capHi & 15U)) return "io-format";
+    if (r.sector != 512 || r.blocks < 68 || (r.capHi & 15U)) return "io-format";
     Queue<Bus> q{bus, r, pages};
     const bool two = r.logRequested && r.fast;
     const char *err = q.submit(false,3,9,0,7,two ? 0x10001U : 0);

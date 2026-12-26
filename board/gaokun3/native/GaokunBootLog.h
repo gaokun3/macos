@@ -29,6 +29,7 @@ inline bool valid(const Record &r, unsigned slot) {
 }
 
 inline bool layout(const Report &r) {
+    const auto esp=r.espStart;
     if (!r.logRequested || !r.logQueues || !r.logEsp || !r.fast || !r.nsid ||
         !r.protective || !r.headerOk || !r.arrayOk || r.sector != 512 ||
         r.blocks < esp + espSize || r.partitions > kMaxParts) return false;
@@ -36,7 +37,7 @@ inline bool layout(const Report &r) {
     for (unsigned i = 0; i < r.partitions; ++i) {
         const auto &p = r.parts[i];
         if (!p.blocks || p.start >= r.blocks || p.blocks > r.blocks - p.start) return false;
-        if (p.index == 5 && p.start == esp && p.blocks == espSize) ++matches;
+        if (p.index == r.espSlot && p.start == esp && p.blocks == espSize) ++matches;
         else if (p.start < esp + espSize && esp < p.start + p.blocks) return false;
     }
     return matches == 1;
@@ -46,6 +47,10 @@ inline bool layout(const Report &r) {
 // simply leave recording off. A real Q1 timeout must stop the normal handoff.
 template<class Q>
 const char *checkFile(Q &q, uint64_t &next, const char *&state) {
+    const auto esp=q.r.espStart;
+    unsigned cluster=0;
+    q.r.logFile=0;
+    q.r.espWritable=false;
     next = 0;
     state = "layout";
     if (!layout(q.r)) return nullptr;
@@ -69,13 +74,14 @@ const char *checkFile(Q &q, uint64_t &next, const char *&state) {
     for (unsigned i = 0; i < 4096 && d[i]; i += 32) {
         if (memcmp(d + i, "GK3LOG  BIN", 11)) continue;
         const unsigned start = ((word(i + 20) & 65535U) << 16) | (word(i + 26) & 65535U);
-        if (d[i + 11] != 32 || start != cluster || word(i + 28) != clusters * 4096) return nullptr;
+        if (d[i + 11] != 32 || start<3 || start>2+(espSize-4128)/8-clusters || word(i + 28) != clusters * 4096) return nullptr;
 #if GK3_SHARED_APFS
-        q.r.logDirOffset=i;
+        cluster=start; q.r.logDirOffset=i;
 #endif
         ++found;
     }
     if (found != 1) return nullptr;
+    const auto file=esp+4128+(cluster-2)*8ULL;
     state = "chain";
     for (unsigned fat = 0; fat < 2; ++fat) {
         const uint64_t start = esp + 32 + fat * 2048;
@@ -100,6 +106,8 @@ const char *checkFile(Q &q, uint64_t &next, const char *&state) {
     if (auto e = q.read(file, 8)) return e;
     if (memcmp(d, marker, sizeof marker)) return nullptr;
 
+    q.r.logFile=file;
+    q.r.logCluster=cluster;
     uint64_t last = 0;
     for (unsigned i = 0; i < clusters; i += 8) {
         if (auto e = q.batchRead(file + i * 8, 64)) return e;
@@ -131,10 +139,11 @@ struct Journal {
     uint32_t nsid, submitted;
     uint32_t *sq, *cq;
     Record *out;
+    uint64_t file;
 
     template<class IO>
     bool commit(IO &io, Kind kind, unsigned n, uint64_t offset = 0) {
-        if (!boot || seq < boot || seq >= (1ULL << 62) || !nsid || !dma ||
+        if (!file || !boot || seq < boot || seq >= (1ULL << 62) || !nsid || !dma ||
             n > sizeof(out->text) || !io.live()) return false;
         const uint64_t lba = file + 8 * (1 + (seq - 1) % records);
         if (lba <= file || lba > file + 8 * (clusters - 1)) return false;

@@ -1,3 +1,4 @@
+extern "C" unsigned gaokun_nvme_esp_slot(void);
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // GaokunWifiProbe.cpp: Kernel wrapper for W1/W2/W3 WCN6855 PCIe4 / MHI / BHI
 // probe & firmware boot on Huawei MateBook E Go (SC8280XP). Boot-arg gated:
@@ -270,7 +271,15 @@ bool tryLoadFwMac27Efi(const char *fileName, uint32_t minBytes, uint32_t maxByte
                        IOBufferMemoryDescriptor **outMem, uint8_t **outBase,
                        uint32_t *outBytes, int *outRc, const char **outFail) {
     namespace FW = gaokun::wifi::fw;
-    static constexpr const char *kDevPaths[2] = { "/dev/rdisk0s5", "/dev/disk0s5" };
+    const unsigned slot=gaokun_nvme_esp_slot();
+    if (!slot || slot>1024) {
+        *outRc=ENOENT;
+        *outFail="esp-not-ready";
+        return false;
+    }
+    char kDevPaths[2][32];
+    snprintf(kDevPaths[0], sizeof(kDevPaths[0]), "/dev/rdisk0s%u", slot);
+    snprintf(kDevPaths[1], sizeof(kDevPaths[1]), "/dev/disk0s%u", slot);
     vfs_context_t ctx = vfs_context_kernel();
     auto *ws = static_cast<FW::Workspace *>(IOMallocData(sizeof(FW::Workspace)));
     if (!ws) {
