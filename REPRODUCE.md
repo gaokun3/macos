@@ -304,3 +304,27 @@ sudo sysctl -w kern.gaokun_hz=120
    make logs IP=<UBUNTU_IP>
    ```
 3. 如需回退，直接用 `python3 tools/deploy.py --ip <UBUNTU_IP> update` 切换回另一已验证的内核槽位（`d31` / `d32`），不要覆盖 `p12` Ubuntu 分区。
+
+## 6. 免完整 Xcode 的纯 Command Line Tools / 平板本机自举构建
+
+如果没有 Apple Silicon Mac 或完整版 Xcode，也可以直接在一台已启动 macOS 27.3（`26C62`）的 MateBook E Go（或仅安装 Apple Command Line Tools 27.3 的 ARM64 macOS 宿主机）上完成内核与 `NativeMetal` 插件的原生构建（实测在 E Go 本机 8 核下完整 XNU 编译约 4 分钟、增量重编约 2 分钟）：
+
+1. **安装 Command Line Tools 27.3 与 Homebrew 依赖**：
+   ```bash
+   brew install llvm lld dtc meson ninja bison glslang cmake rustup mtools
+   ```
+2. **补齐 CLT 缺失的两个内核工具（`migcom` 与 `iig`）**：
+   - CLT 27.3 已自带 `migcom` 位于 `/Library/Developer/CommandLineTools/usr/libexec/migcom`，软链到 `/Library/Developer/CommandLineTools/usr/bin/migcom` 即可被 `xcrun -find migcom` 发现。
+   - 按 `.build/src/UniXNU/scripts/linux/setup-toolchain.py` 中的 `iig()` 步骤，从 `Nyktis/iig-port` 配合 Homebrew `llvm` 的 `libclang.dylib` 编译单文件 `iig` 并放入 `/Library/Developer/CommandLineTools/usr/bin/iig`。
+3. **通过 `UniXNU` 内置工具链环境变量免 Xcode 构建**：
+   - 建立独立工具目录（如 `.build/clt-tools/{bin,lib}`）：`bin/` 软链 CLT `usr/bin/*` 与 `ld-classic -> ld`（**不要**软链 CLT 自带的旧版 `python3`，确保优先使用 Homebrew Python ≥ 3.11），`lib/libclang.dylib` 指向 Homebrew `llvm/lib/libclang.dylib`。
+   - 为单文件 `libfirehose_kernel` 放置轻量 `xcodebuild` 垫片，复用 `.build/src/UniXNU/scripts/build-firehose.sh` 中已有的免 Xcode `clang + libtool + unifdef` 分支（编译时补 `-I"$UNIXNU_LOCAL_SDK/usr/include"`），无需改动被 pin 的 `UniXNU` 源码树。
+   - 导出后即可直接构建：
+     ```bash
+     export UNIXNU_KERNEL_SDK="/Library/Developer/CommandLineTools/SDKs/MacOSX27.3.sdk"
+     export UNIXNU_KERNEL_TOOLS="$PWD/.build/clt-tools/bin"
+     ```
+
+### 多系统 `systemd-boot` 引导提示（规避 `EFI_OUT_OF_RESOURCES`）
+
+若未采用 Visor 而使用 `systemd-boot` 并列引导 Windows / Android / macOS，直接由 `systemd-boot` chainload `EFI/BOOT/BOOTAA64.EFI`（UniXNU）可能因 `systemd-boot` 驻留高地址常规内存导致 `DarwinBoot.efi` 的 `AllocateSpan` 返回 `EFI_OUT_OF_RESOURCES`。建议在 `systemd-boot` 菜单项中改用一次性 UEFI `BootNext`（指向固件中 `MAC27EFI` 对应的 `BootXXXX` 启动项）加 `ResetSystem(EfiResetWarm)`，让固件以干净内存图直接进入 `UniXNU`，并在下次重启自动回到 `systemd-boot`。
