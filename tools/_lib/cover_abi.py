@@ -365,7 +365,10 @@ def verify(spec, obj):
 PIPE_IMPORTS = {
     "__ZN18IOUSBHostInterface13deviceRequestERN11StandardUSB13DeviceRequestEPvRjj",
     "__ZN18IOUSBHostInterface8copyPipeEh",
-    "__ZN13IOUSBHostPipe2ioEP18IOMemoryDescriptorjRjj",
+    "__ZN18IOUSBHostInterface14createIOBufferEjy",
+    "__ZN18IOUSBHostInterface13setIdlePolicyEj",
+    "__ZN13IOUSBHostPipe13setIdlePolicyEj",
+    "__ZN13IOUSBHostPipe2ioEP18IOMemoryDescriptorjP19IOUSBHostCompletionj",
     "__ZN13IOUSBHostPipe5abortEjiP9IOService",
 }
 

@@ -31,6 +31,7 @@ void gaokun_cover_classes(void) __asm__("__GLOBAL__sub_I_GaokunCover.cpp");
 bool gaokun_cover_bind(void);
 uint64_t armcpu_spi_count(uint32_t);
 void gaokun_usb_checkpoint(void);
+unsigned gaokun_cover_rx_count(void);
 unsigned int pmap_cache_attributes(ppnum_t);
 extern uint64_t vm_first_phys;
 }
@@ -55,7 +56,7 @@ unsigned allocations,wcVerified,lowVerified,failed,wrongCache,rxBuffer;
 unsigned callerNC,callerRejected;
 // Only count register *writes* in the Apple accessors. These are not
 // readbacks or proof that the hardware consumed a descriptor.
-unsigned runWrites,cmdBells,slotBells,ringWrites,highRings,portResets;
+unsigned runWrites,cmdBells,slotBells,ringWrites,highRings,portResets,u3Resumes,resumingPort,lastDbVal,dbMask,dbRerings,liveU2p2;
 unsigned originalPolicy,selectedPolicy,maskedAC64;
 unsigned pageSeen,pageWC,pageOther,pageHigh,pageUnknown;
 uintptr_t hostPage;
@@ -72,15 +73,81 @@ void dmaStats(char *s,size_t size) {
              counter(lowVerified),counter(failed),counter(wrongCache),counter(rxBuffer));
 }
 void ioStats(char *s,size_t size) {
-    snprintf(s,size,"MPIO base=%u rings=%x high=%x runWr=%u reset3=%u db0=%u dbN=%u",
-             unsigned(__atomic_load_n(&hostPage,__ATOMIC_ACQUIRE)!=0),
-             counter(ringWrites),counter(highRings),counter(runWrites),counter(portResets),
-             counter(cmdBells),counter(slotBells));
+    snprintf(s,size,"MPIO rings=%x runWr=%u u3=%u db0=%u dbN=%u dbm=%x rr=%u",
+             counter(ringWrites),counter(runWrites),counter(u3Resumes),
+             counter(cmdBells),counter(slotBells),counter(dbMask),counter(dbRerings));
+}
+// SC8280XP DWC3 + AppleUSBXHCI quirk (verified in R35 GaokunUsbXhci.cpp:1083-1111):
+// AppleUSB20XHCIPort leaves USB2 ports in PLS=3 (U3 suspended, 0x0e000663) when
+// ringing Device Slot Doorbells, causing EP0 GET_DESCRIPTOR 5s timeout and
+// Stop Endpoint command-ring deadlock. Perform xHCI 4.15.2.1 host-initiated
+// Resume(15) -> 20ms -> U0(0) without touching RW1CS PED(1)/PR(4)/RW1C(23:17).
+void resumeUsb2PortsIfU3(bool canSleep) {
+    const auto hp=__atomic_load_n(&hostPage,__ATOMIC_ACQUIRE);
+    if(!hp)return;
+    if(__atomic_exchange_n(&resumingPort,1u,__ATOMIC_ACQ_REL))return;
+    volatile uint32_t *hcs=reinterpret_cast<volatile uint32_t *>(hp+4);
+    if(*hcs==0x06000340u) {
+        for(unsigned port=1;port<=4;++port) {
+            volatile uint32_t *psc=reinterpret_cast<volatile uint32_t *>(hp+gkusb::portsc(port));
+            const uint32_t ps=*psc;
+            __asm__ volatile("dsb ld" ::: "memory");
+            const uint32_t spd=(ps>>10)&0xfu;
+            if(spd>=1u && spd<=3u && (ps&0x1e3u)==0x63u) {
+                const uint32_t keep=ps&0x0e00c200u;
+                *psc=keep|(1u<<16)|(15u<<5); // LWS=1, PLS=15 (Resume)
+                __asm__ volatile("dsb sy" ::: "memory");
+                if(canSleep)IOSleep(20);
+                else IODelay(20000);
+                *psc=keep|(1u<<16)|(0u<<5);  // LWS=1, PLS=0 (U0)
+                __asm__ volatile("dsb sy" ::: "memory");
+                if(canSleep)IOSleep(2);
+                else IODelay(2000);
+                inc(u3Resumes);
+            }
+        }
+    }
+    __atomic_store_n(&resumingPort,0u,__ATOMIC_RELEASE);
 }
 void pageStats(char *s,size_t size) {
-    snprintf(s,size,"MPBUF orig=%x opts=%x seen=%x wcMask=%x other=%x hi=%x unk=%x ac32=%u",
-        originalPolicy,selectedPolicy,counter(pageSeen),counter(pageWC),counter(pageOther),
-        counter(pageHigh),counter(pageUnknown),counter(maskedAC64));
+    const auto hp=__atomic_load_n(&hostPage,__ATOMIC_ACQUIRE);
+    unsigned ep3w4=0,nt0=0,nt1=0,nt3=0,erIdx[3]={};
+    auto validPa=[](uint64_t pa){ return pa>=0x80000000ULL && pa<0x800000000ULL && !(pa&15u); };
+    if(hp && ml_get_interrupts_enabled()) {
+        volatile uint32_t *mm=reinterpret_cast<volatile uint32_t *>(hp);
+        if(mm[1]==0x06000340u) {
+            for(unsigned r=0;r<3;++r) {
+                uint32_t ro=0x1020u+r*32u;
+                uint64_t erst=uint64_t(mm[(ro+0x10)/4])|(uint64_t(mm[(ro+0x14)/4])<<32);
+                uint64_t erdp=(uint64_t(mm[(ro+0x18)/4])|(uint64_t(mm[(ro+0x1c)/4])<<32))&~0xfull;
+                if(validPa(erst) && validPa(erdp)) {
+                    const uint64_t *et=reinterpret_cast<const uint64_t *>(ml_static_ptovirt(erst));
+                    uint64_t eb=et[0]; uint32_t esz=uint32_t(et[1]&0xffffu);
+                    if(validPa(eb) && esz>=16u && esz<=4096u && erdp>=eb && erdp<eb+uint64_t(esz)*16ULL)
+                        erIdx[r]=unsigned((erdp-eb)>>4);
+                }
+            }
+            uint64_t dcbaa=uint64_t(mm[0x50/4])|(uint64_t(mm[0x54/4])<<32);
+            if(validPa(dcbaa)) {
+                const uint64_t *dc=reinterpret_cast<const uint64_t *>(ml_static_ptovirt(dcbaa));
+                uint64_t s1=dc[1];
+                if(validPa(s1)) {
+                    const uint32_t *ctx=reinterpret_cast<const uint32_t *>(ml_static_ptovirt(s1));
+                    ep3w4=ctx[3*16+4];
+                    uint64_t dq64=(uint64_t(ctx[3*16+3])<<32)|(uint64_t(ctx[3*16+2])&~0xfull);
+                    if(validPa(dq64)) {
+                        const uint32_t *trb=reinterpret_cast<const uint32_t *>(ml_static_ptovirt(dq64));
+                        uint64_t target=uint64_t(trb[0])|(uint64_t(trb[1])<<32);
+                        uint64_t npa=(((trb[3]>>10)&0x3fu)==6u && validPa(target))?target:dq64;
+                        const uint32_t *nt=reinterpret_cast<const uint32_t *>(ml_static_ptovirt(npa));
+                        nt0=nt[0]; nt1=nt[1]; nt3=nt[3];
+                    }
+                }
+            }
+        }
+    }
+    snprintf(s,size,"MPEP w4=%x bp=%x:%x t3=%x u2=%x er=%u/%u/%u",
+        ep3w4,nt1,nt0,nt3,counter(liveU2p2),erIdx[0],erIdx[1],erIdx[2]);
 }
 // HCS1, HCC1, DBOFF and RTSOFF are checked before handoff. Pin the
 // driver's own mapping on a matching capability read, not the survey alias.
@@ -275,7 +342,9 @@ class GaokunCoverNub final:public IOService {
         IOSimpleLockUnlockEnableInterrupt(lock,prev);
         if(empty)bump(fallback);
         __atomic_fetch_or(&inAction,1u<<src,__ATOMIC_RELEASE);
+        boolean_t irqPrev=src?ml_set_interrupts_enabled(FALSE):FALSE;
         cb.action(cb.target,cb.ref,this,int(src));
+        if(src)ml_set_interrupts_enabled(irqPrev);
         __atomic_fetch_and(&inAction,~(1u<<src),__ATOMIC_RELEASE);
         if(src)bump(secondary);
         bump(dispatched);
@@ -323,6 +392,49 @@ class GaokunCoverNub final:public IOService {
             if(scans<(self->watchContext?1024u:256u)) {
                 ++scans;
                 if(!(scans&(scans-1)))self->observeActivation();
+            }
+            static unsigned u3Ticks=0, rrTicks=0;
+            if(++u3Ticks>=125u) {
+                u3Ticks=0;
+                resumeUsb2PortsIfU3(true);
+                __atomic_store_n(&liveU2p2,self->view.core.read(0xc208),__ATOMIC_RELEASE);
+                if(gaokun_cover_rx_count()==0u && ++rrTicks>=20u && (rrTicks%8u)==0u) {
+                    const auto hp=__atomic_load_n(&hostPage,__ATOMIC_ACQUIRE);
+                    if(hp) {
+                        volatile uint32_t *mm=reinterpret_cast<volatile uint32_t *>(hp);
+                        auto validPa=[](uint64_t pa){ return pa>=0x80000000ULL && pa<0x800000000ULL && !(pa&15u); };
+                        if(mm[1]==0x06000340u && (mm[gkusb::cmd/4]&1u)) {
+                            uint64_t dcbaa=uint64_t(mm[0x50/4])|(uint64_t(mm[0x54/4])<<32);
+                            if(validPa(dcbaa)) {
+                                const uint64_t *dc=reinterpret_cast<const uint64_t *>(ml_static_ptovirt(dcbaa));
+                                uint64_t s1=dc[1];
+                                if(validPa(s1)) {
+                                    const uint32_t *ctx=reinterpret_cast<const uint32_t *>(ml_static_ptovirt(s1));
+                                    for(unsigned k=0;k<2;++k) {
+                                        const unsigned dci=k?7u:3u;
+                                        if((ctx[dci*16]&7u)==1u) {
+                                            uint64_t dq64=(uint64_t(ctx[dci*16+3])<<32)|(uint64_t(ctx[dci*16+2])&~0xfull);
+                                            if(validPa(dq64)) {
+                                                const uint32_t *trb=reinterpret_cast<const uint32_t *>(ml_static_ptovirt(dq64));
+                                                uint64_t target=uint64_t(trb[0])|(uint64_t(trb[1])<<32);
+                                                uint64_t npa=(((trb[3]>>10)&0x3fu)==6u && validPa(target))?target:dq64;
+                                                volatile uint32_t *nt=reinterpret_cast<volatile uint32_t *>(ml_static_ptovirt(npa));
+                                                uint32_t t3=nt[3];
+                                                if(((t3>>10)&0x3fu)==1u && (t3&1u) && !(t3&4u)) {
+                                                    nt[3]=t3|4u; // Set TRB_ISP (bit 2)
+                                                    __asm__ volatile("dmb ishst" ::: "memory");
+                                                }
+                                            }
+                                            mm[(gkusb::db+4)/4]=dci;
+                                            __asm__ volatile("dsb sy" ::: "memory");
+                                        }
+                                    }
+                                    inc(dbRerings);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             for(unsigned src=1;src<vectors;++src) {
                 if(!self->live() || !(self->active()&(1u<<src)))continue;
@@ -605,16 +717,18 @@ public:
         return value;
     }
     void regWrite32(uint64_t base,uint32_t offset,uint32_t value) override {
+        const auto off=hostOffset(base+offset);
+        if(off>gkusb::db && off<=gkusb::db+4*64 && !(off&3) && value!=0)
+            resumeUsb2PortsIfU3(false);
         // Publish WC writes before notifying the controller. This orders
         // stores only. It does not clean cacheable DMA buffers.
         __asm__ volatile("dmb oshst" ::: "memory");
         AppleUSBXHCI::regWrite32(base,offset,value);
         __asm__ volatile("dsb sy" ::: "memory");
-        const auto off=hostOffset(base+offset);
         if(off==gkusb::cmd && (value&1))inc(runWrites);
         if(off==gkusb::portsc(3) && (value&16))inc(portResets);
         if(off==gkusb::db)inc(cmdBells);
-        if(off>gkusb::db && off<=gkusb::db+4*64 && !(off&3))inc(slotBells);
+        if(off>gkusb::db && off<=gkusb::db+4*64 && !(off&3)){inc(slotBells);__atomic_store_n(&lastDbVal,value,__ATOMIC_RELAXED);__atomic_fetch_or(&dbMask,1u<<(value&31u),__ATOMIC_RELAXED);}
     }
     uint64_t XHCI_READ64(void *base,uint32_t offset) override {
         auto *p=reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base)+offset);
@@ -627,11 +741,11 @@ public:
     void XHCI_WRITE64(void *base,uint32_t offset,uint64_t value) override {
         auto *p=reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base)+offset);
         const unsigned off=hostOffset(reinterpret_cast<uintptr_t>(p));
-        const bool high=off==UINT32_MAX || gkusb::highFirst(off);
+        // Match R35 GaokunUsbXhci.cpp:1137-1143: DWC3 write-64-hi-lo-quirk (high 32 bits first).
         __asm__ volatile("dmb oshst" ::: "memory");
-        p[high?1:0]=high?uint32_t(value>>32):uint32_t(value);
+        p[1]=uint32_t(value>>32);
         __asm__ volatile("dsb sy" ::: "memory");
-        p[high?0:1]=high?uint32_t(value):uint32_t(value>>32);
+        p[0]=uint32_t(value);
         __asm__ volatile("dsb sy" ::: "memory");
         observeRing(off,value,mpMapper==0);
     }
@@ -737,12 +851,7 @@ bool publish() {
         if(!hc || !hc->init()) {
             OSSafeReleaseNULL(hc);return false;
         }
-        if(!hc->configureRings()) {
-            stage(-2,-207);
-            hc->release();
-            return false;
-        }
-        gaokun_usb_log("cover ring policy=%x->%x low=%u",originalPolicy,selectedPolicy,lowRequested);
+        // Defer hc->configureRings() until after qualify() so WB vs WC matches verified SMMU coherence.
         if(!budget(hc,false) ||
            !hc->setProperty("UsbHostControllerUSB2LPMPolicy",false) ||
            !hc->setProperty("UsbHostControllerUSB3LPMPolicy",false) ||
@@ -777,6 +886,9 @@ bool publish() {
         nub->checkpoint();
         return true;
     }
+    if(gkusb::mpCoherentActive()) wcRequested=0;
+    if(!hc->configureRings()) {stage(-4,-207);return false;}
+    gaokun_usb_log("cover ring policy=%x->%x wc=%u coh=%u",originalPolicy,selectedPolicy,wcRequested,unsigned(gkusb::mpCoherentActive()));
     nub->checkpoint();
     if(!nub->prepare()) {stage(-4,-205);return false;}
     __atomic_store_n(&liveNub,nub,__ATOMIC_RELEASE);
