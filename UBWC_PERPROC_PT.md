@@ -14,11 +14,23 @@ Built on top of [`gaokun3/macos`](https://github.com/gaokun3/macos) (`rework` br
 
 ## Build Instructions
 
-### 1. (Optional) Apply Mesa `ir3_spill.c` OOM Patch for `NativeAdrenoMetal.bundle`
+### 1. (Required) Rebuild & Flash `NativeAdrenoMetal.bundle` (`gpuaddon` + `trustcache`)
+> **Important:** Do **not** pair the new kernel (`gkh=8 gkl=1 gk-ubwc-scan=1 gpu-ttbr=2`) with an older (e.g. Dec 23) `NativeAdrenoMetal.bundle` / `kernel-*.macho.gpuaddon`.
+> - Keeping an old bundle without `patches/mesa-ir3-spill-oom.patch` causes Safari to crash with a null-pointer OOM in `compile_air_entry_to_ir3`.
+> - Keeping a pre-M9 bundle causes magenta/purple backdrop blur corruption, speckled window edges, and garbled/blank System Settings & Finder icons.
+
+`tools/_lib/build_nm_a690_plugin.py` now automatically applies `patches/mesa-ir3-spill-oom.patch` and rebuilds `src/freedreno/ir3/libfreedreno_ir3.a` before linking `NativeAdrenoMetal.bundle`. Make sure to flash **all three** updated payloads to your ESP:
+- `kernel-*.macho`
+- `kernel-*.macho.gpuaddon`
+- `kernel-*.macho.trustcache`
+
+### 1b. Clear Stale Icon Caches After Updating `gpuaddon` (UniXNU #307)
+If Finder folders or System Settings sidebar icons appear blank or garbled after switching GPU bundles, clear the stale `iconservices` stores and restart Finder/Dock:
 ```bash
-git -C .build/upstream/UniXNU-latest/.cache/mesa-work apply /path/to/patches/mesa-ir3-spill-oom.patch
-ninja -C .build/upstream/UniXNU-latest/build/mesa-tu-macos27 src/freedreno/ir3/libfreedreno_ir3.a
-# Relink NativeAdrenoMetal.bundle, run rust-pac-rewrite.py, codesign, and update bundle-receipt.json
+sudo rm -rf /Library/Caches/com.apple.iconservices.store
+sudo find /private/var/folders -maxdepth 4 \( -name "com.apple.iconservices" -o -name "com.apple.iconservices.store" -o -name "com.apple.dock.iconcache" \) -exec rm -rf {} +
+sudo killall -9 iconservicesagent iconservicesd
+killall Finder Dock
 ```
 
 ### 2. Build Kernel + Addons

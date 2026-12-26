@@ -830,6 +830,22 @@ def build_signed_arm64e_bundle(work_root: Path, src: Path) -> Path:
     txt = must_replace(txt, old_id, "org.gaokun3.NativeAdrenoMetalA690", "bundle id", count=2)
     script.write_text(txt, encoding="utf-8")
 
+    # Ensure Mesa ir3_spill.c OOM fix (patches/mesa-ir3-spill-oom.patch) is applied
+    # and libfreedreno_ir3.a is up to date before linking NativeAdrenoMetal.bundle.
+    mesa_patch = ROOT / "patches/mesa-ir3-spill-oom.patch"
+    mesa_src = BUILD / ".cache/mesa-work"
+    mesa_build = BUILD / "build/mesa-tu-macos27"
+    if mesa_patch.is_file() and (mesa_src / "src/freedreno/ir3/ir3_spill.c").is_file():
+        rev = subprocess.run(
+            ["git", "-C", str(mesa_src), "apply", "--reverse", "--check", str(mesa_patch)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if rev.returncode != 0:
+            subprocess.run(["git", "-C", str(mesa_src), "apply", str(mesa_patch)], check=True)
+        if (mesa_build / "build.ninja").is_file():
+            ninja_bin = shutil.which("ninja") or "/opt/homebrew/bin/ninja"
+            subprocess.run([ninja_bin, "-C", str(mesa_build), "src/freedreno/ir3/libfreedreno_ir3.a"], check=True)
+
     out_bundle = work_root / "NativeAdrenoMetal.bundle"
     build_log = work_root / "bundle_build.log"
     env = dict(
