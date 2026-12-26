@@ -416,9 +416,17 @@ def verify_final(data, nm, links):
             and "_native_keyboard_census" not in symbols,
             "unexpected keyboard/mouse descriptor or raw touch diagnostics",
         )
-        print(
-            "Verified macOS cover keyboard and relative mouse, no Keyboard Power collection"
-        )
+        if "_gaokun_trackpad_stats" in symbols:
+            require(
+                "__ZTV14GaokunTrackpad" in symbols
+                and blob[89:94] == b"\xc0\x05\x01\x09\x02"
+                and b"Huawei Magnetic Keyboard Trackpad\0" in data
+                and b"AppleMultitouchTrackpadHIDEventDriver\0" in data,
+                "missing native cover trackpad or keyboard collection boundary",
+            )
+            print("Verified separate keyboard and trackpad support with fallback mouse")
+        else:
+            print("Verified macOS cover keyboard and relative mouse, no Keyboard Power collection")
 
     def table(name, slots):
         va = symbols["__ZTV" + name] + 16
