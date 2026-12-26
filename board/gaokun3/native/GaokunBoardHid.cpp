@@ -63,7 +63,8 @@ unsigned bound,keys,pads,errors,blocked,regs,buttonEvents,ready;
 unsigned seen,configured,padFrames,scrolls,buttonEdges,setupFaults,pipeError;
 unsigned rxPkts,rx0Pkts,lastRxLen,epIf2,epIf0,ep2Mask,devStsInfo,rd0Len,rd2Len;
 IOService *gIf0Ref=nullptr;
-uint8_t gInputModeId=0x0a,gSwitchId=0x0b;
+uint8_t gInputModeId=0x0a,gSwitchId=0x0b,gConsumerId=0;
+unsigned ledWrites=0;
 static_assert(WN8030_KEYBOARD_REPORT==9 && WN8030_POINTER_REPORT==8 &&
               WN8030_TOUCHPAD_FINGERS==3 && WN8030_TOUCHPAD_REPORT==21);
 void bump(unsigned &v){__atomic_add_fetch(&v,1u,__ATOMIC_RELAXED);}
@@ -88,7 +89,10 @@ bool isCover(IOService *p) {
 class GaokunBoardHid final:public IOHIDDevice {
     OSDeclareDefaultStructors(GaokunBoardHid)
 public:
+    using IOHIDDevice::setReport;
     bool cover=false;
+    void (*ledSink)(void *,uint8_t)=nullptr;
+    void *ledCtx=nullptr;
     OSString *newTransportString() const override {return OSString::withCString(cover?"USB":"Embedded");}
     OSString *newProductString() const override {return OSString::withCString(cover?"Huawei Magnetic Keyboard Cover":"Gaokun3 Buttons");}
     OSNumber *newVendorIDNumber() const override {return OSNumber::withNumber(0x12d1,32);}
@@ -105,6 +109,18 @@ public:
     }
     IOReturn getReport(IOMemoryDescriptor *d,IOHIDReportType t,IOOptionBits o,UInt32,IOHIDCompletion *) override {
         return getReport(d,t,o);
+    }
+    IOReturn setReport(IOMemoryDescriptor *report,IOHIDReportType type,IOOptionBits options) override {
+        if(!cover || !report || type!=kIOHIDReportTypeOutput)return kIOReturnUnsupported;
+        uint8_t bytes[2]={0,0};
+        const IOByteCount len=report->readBytes(0,bytes,sizeof bytes);
+        uint8_t leds=0;
+        if(len>=2 && bytes[0]==WN8030_KEYBOARD_ID) leds=bytes[1];
+        else if(len==1 && (options&0xffu)==WN8030_KEYBOARD_ID) leds=bytes[0];
+        else return kIOReturnUnsupported;
+        auto sink=__atomic_load_n(&ledSink,__ATOMIC_ACQUIRE);
+        if(sink) sink(__atomic_load_n(&ledCtx,__ATOMIC_ACQUIRE),uint8_t(leds&1u));
+        return kIOReturnSuccess;
     }
     bool send(const uint8_t *b,unsigned n) {
         auto *buf=IOBufferMemoryDescriptor::withBytes(b,n,kIODirectionNone);
@@ -136,7 +152,9 @@ class GaokunCoverIf final:public IOService {
     GaokunBoardHid *hid=nullptr;
     OSObject *pipe=nullptr;
     IOBufferMemoryDescriptor *rxBuf[2]={nullptr,nullptr};
+    UsbCompletion rxComp[2]={};
     IOService *ifaceRef=nullptr;
+    uint32_t ledWant=0,ledRunning=0,ledLast=0;
     // Velocity-adaptive EMA smoother (4-bit fixed point), tap-to-click, and fine scroll state
     int32_t smX[16]={}, smY[16]={};
     unsigned smMask=0;
@@ -196,7 +214,10 @@ class GaokunCoverIf final:public IOService {
                     uint8_t tag=b0&0xfcu;
                     if(tag==0x04) curPage=val;
                     else if(tag==0x84) curId=val;
-                    else if(tag==0x08) {
+                    else if(tag==0x80) {
+                        if(curPage==0x0cu && curId && curId!=2u && curId!=7u && !gConsumerId)
+                            gConsumerId=uint8_t(curId);
+                    } else if(tag==0x08) {
                         if(curPage==0x0du && val==0x52u && curId) gInputModeId=uint8_t(curId);
                         if(curPage==0x0du && val==0x57u && curId) gSwitchId=uint8_t(curId);
                     }
@@ -225,10 +246,29 @@ class GaokunCoverIf final:public IOService {
         }
         // Same-board R35 GaokunUsbXhci.cpp:401-411. Some firmware
         // reports omit ID 7, or pack two successive 29-byte frames.
-        if(n==30 && b[0]==7)padFrame(b+1);
-        else if(n==29 || n==58) {
+        if(n==30 && b[0]==7) { padFrame(b+1); return; }
+        if(n==29 || n==58) {
             padFrame(b);
             if(n==58)padFrame(b+29);
+            return;
+        }
+        // 12d1:10b8 sends 2-byte LE Consumer Control usages without Report ID (e.g. 0x006f/0x0070 brightness,
+        // 0x00e2/0x00e9/0x00ea audio, 0x0000 release), matching its ID-less 8-byte keyboard & 29-byte touchpad format.
+        if(n==2) {
+            const uint16_t usage=uint16_t(b[0])|(uint16_t(b[1])<<8);
+            if(usage<=0x02ffu) {
+                uint8_t c[WN8030_CONSUMER_REPORT]={WN8030_CONSUMER_ID,b[0],b[1]};
+                if(hid->send(c,sizeof c)) bump(keys);
+            }
+            return;
+        }
+        if(gConsumerId && b[0]==gConsumerId && n>=3 && n<=5) {
+            const uint16_t usage=uint16_t(b[1])|(uint16_t(b[2])<<8);
+            if(usage<=0x02ffu) {
+                uint8_t c[WN8030_CONSUMER_REPORT]={WN8030_CONSUMER_ID,b[1],b[2]};
+                if(hid->send(c,sizeof c)) bump(keys);
+            }
+            return;
         }
     }
     void padFrame(const uint8_t *b) {
@@ -352,16 +392,19 @@ class GaokunCoverIf final:public IOService {
         }
     }
     void allUp() {
+        if(!hid)return;
         const uint8_t emptyKeys[WN8030_KEYBOARD_REPORT]={WN8030_KEYBOARD_ID};
+        const uint8_t emptyConsumer[WN8030_CONSUMER_REPORT]={WN8030_CONSUMER_ID};
         const uint8_t emptyPointer[WN8030_POINTER_REPORT]={WN8030_POINTER_ID};
         hid->send(emptyKeys,sizeof emptyKeys);
+        hid->send(emptyConsumer,sizeof emptyConsumer);
         hid->send(emptyPointer,sizeof emptyPointer);
     }
     bool submitSlot(unsigned slot) {
         if(slot>=2u || get(stopping) || !pipe || !rxBuf[slot]) return false;
-        UsbCompletion comp{this, &GaokunCoverIf::onRxComplete, reinterpret_cast<void *>(uintptr_t(slot))};
+        rxComp[slot]={this, &GaokunCoverIf::onRxComplete, reinterpret_cast<void *>(uintptr_t(slot))};
         retain();
-        IOReturn rc=receiveAsync(pipe,rxBuf[slot],64,&comp,0);
+        IOReturn rc=receiveAsync(pipe,rxBuf[slot],64,&rxComp[slot],0);
         if(rc!=kIOReturnSuccess) {
             if(!aux) {
                 __atomic_store_n(&pipeError,unsigned(rc),__ATOMIC_RELEASE);
@@ -415,7 +458,8 @@ class GaokunCoverIf final:public IOService {
             Request rGetPr={0xa1,0x03,0x0000,0x0002,1};
             Request rIdle0={0x21,0x0a,0x0000,0x0000,0};
             Request rIdle2={0x21,0x0a,0x0000,0x0002,0};
-            uint8_t mode[2]={gInputModeId,3}, sw[2]={gSwitchId,3}, ledOff[2]={0x02,0x00};
+            uint8_t mode[2]={gInputModeId,3}, sw[2]={gSwitchId,3};
+            uint8_t ledInit[2]={0x02,uint8_t(__atomic_load_n(&self->ledLast,__ATOMIC_ACQUIRE)?0x02u:0x00u)};
             Request rMode={0x21,0x09,uint16_t(0x0300u|gInputModeId),0x0002,2};
             Request rSw  ={0x21,0x09,uint16_t(0x0300u|gSwitchId),0x0002,2};
             Request rLed ={0x21,0x09,0x0202,0x0002,2};
@@ -435,7 +479,7 @@ class GaokunCoverIf final:public IOService {
             if(!rcM) __atomic_fetch_or(&configured,16u,__ATOMIC_RELEASE);
             n=0; IOReturn rcS=control(p,rSw,sw,n,1000);
             if(!rcS) __atomic_fetch_or(&configured,32u,__ATOMIC_RELEASE);
-            n=0; IOReturn rcLed=control(p,rLed,ledOff,n,1000);
+            n=0; IOReturn rcLed=control(p,rLed,ledInit,n,1000);
             unsigned flags=1u|(rcClr?2u:0u)|(rcLed?4u:0u);
             unsigned info=(unsigned(st0[0])<<24)|(unsigned(st1[0])<<16)|(unsigned(pro[0])<<8)|flags;
             __atomic_store_n(&devStsInfo,info,__ATOMIC_RELEASE);
@@ -443,9 +487,51 @@ class GaokunCoverIf final:public IOService {
         self->release();
         thread_terminate(current_thread());
     }
+    static void ledWorker(void *ctx,wait_result_t) {
+        auto *self=static_cast<GaokunCoverIf *>(ctx);
+        thread_set_thread_name(current_thread(),"gaokun-cover-led");
+        for(;;) {
+            uint32_t w=__atomic_exchange_n(&self->ledWant,0u,__ATOMIC_ACQ_REL);
+            if(!(w&2u)) {
+                __atomic_store_n(&self->ledRunning,0u,__ATOMIC_RELEASE);
+                if(!(__atomic_load_n(&self->ledWant,__ATOMIC_ACQUIRE)&2u)) break;
+                if(__atomic_exchange_n(&self->ledRunning,1u,__ATOMIC_ACQ_REL)) break;
+                continue;
+            }
+            IOService *p=__atomic_load_n(&self->ifaceRef,__ATOMIC_ACQUIRE);
+            if(get(self->stopping) || !p || p->isInactive()) {
+                __atomic_store_n(&self->ledRunning,0u,__ATOMIC_RELEASE);
+                break;
+            }
+            uint8_t pkt[2]={0x02,uint8_t((w&1u)?0x02u:0x00u)};
+            Request rLed={0x21,0x09,0x0202,0x0002,2};
+            uint32_t n=0;
+            if(!control(p,rLed,pkt,n,1000)) bump(ledWrites);
+        }
+        self->release();
+        thread_terminate(current_thread());
+    }
+    static void onLedChange(void *ctx,uint8_t caps) {
+        auto *self=static_cast<GaokunCoverIf *>(ctx);
+        if(!self || get(self->stopping)) return;
+        const uint32_t on=caps?1u:0u;
+        __atomic_store_n(&self->ledLast,on,__ATOMIC_RELEASE);
+        __atomic_store_n(&self->ledWant,2u|on,__ATOMIC_RELEASE);
+        if(!__atomic_exchange_n(&self->ledRunning,1u,__ATOMIC_ACQ_REL)) {
+            thread_t t=nullptr;
+            self->retain();
+            if(kernel_thread_start(ledWorker,self,&t)==KERN_SUCCESS) thread_deallocate(t);
+            else {
+                __atomic_store_n(&self->ledRunning,0u,__ATOMIC_RELEASE);
+                self->release();
+            }
+        }
+    }
     void stopReads() {
-        if(!__atomic_exchange_n(&stopping,1u,__ATOMIC_ACQ_REL) && pipe)
-            (void)cancelIn(pipe,0,kIOReturnAborted,nullptr);
+        if(!__atomic_exchange_n(&stopping,1u,__ATOMIC_ACQ_REL)) {
+            if(hid) __atomic_store_n(&hid->ledSink,nullptr,__ATOMIC_RELEASE);
+            if(pipe) (void)cancelIn(pipe,0,kIOReturnAborted,nullptr);
+        }
     }
 public:
     IOService *probe(IOService *p,SInt32 *score) override {
@@ -494,7 +580,9 @@ public:
                     rxBuf[s]=createIfBuf(p,kIODirectionIn,64);
                     if(!rxBuf[s]) rxBuf[s]=gaokun_cover_rx_buffer();
                 }
-                ifaceRef=p;
+                __atomic_store_n(&ifaceRef,p,__ATOMIC_RELEASE);
+                __atomic_store_n(&hid->ledCtx,this,__ATOMIC_RELEASE);
+                __atomic_store_n(&hid->ledSink,&GaokunCoverIf::onLedChange,__ATOMIC_RELEASE);
                 __atomic_fetch_or(&bound,4u,__ATOMIC_RELEASE);
                 if(rxBuf[0] && submitSlot(0)) {
                     if(rxBuf[1]) (void)submitSlot(1);
@@ -519,7 +607,17 @@ public:
     }
     void stop(IOService *p) override {
         stopReads();
-        if(aux)__atomic_fetch_and(&bound,~1u,__ATOMIC_RELEASE);
+        if(aux) {
+            IOService *expected=p;
+            (void)__atomic_compare_exchange_n(&gIf0Ref,&expected,nullptr,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+            __atomic_fetch_and(&bound,~1u,__ATOMIC_RELEASE);
+        } else {
+            __atomic_store_n(&ifaceRef,nullptr,__ATOMIC_RELEASE);
+            allUp();
+            keyboardState(false);
+            __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
+            if(hid && !hid->isInactive()) hid->terminate();
+        }
         if(opened){p->close(this);opened=false;}
         IOService::stop(p);
     }
