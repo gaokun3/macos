@@ -244,6 +244,7 @@ def configure():
             "native-journal.patch",
             "platform-transition.patch",
             "pm-active-event-sources.patch",
+            "gaokun3-16g-fullmem.patch",
             "boot-media.patch",
             "scanout.patch",
         ):
