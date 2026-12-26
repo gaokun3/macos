@@ -129,6 +129,7 @@ struct NmPort {
 };
 #include "GaokunPackedBus.inc"
 #include "GaokunLivePresent.inc"
+#include "GaokunPerProcVm.inc"
 nm::Probe<NativeAdrenoMemory> *nmProbe;
 nm::RotateProbe<NativeAdrenoMemory> *rotation;
 static_assert(coh::base+coh::step+coh::bytes<info.va_start);
@@ -304,8 +305,9 @@ int attachDesktopBank(Device &d,const ArmSmmu4KRange *fixed,size_t count) {
     b.state=*s.smmu.streamsHandle();
     b.report=*s.smmu.streamResult();
     NativeAdrenoVmRegion lower{&s.pages,s.smmu.arenaHandle(),s.smmu.stateHandle()};
-    auto rc=s.vm.attach(&d.lease.io,&b.ctx,&b.state,&lower,nullptr,131072,262144);
+    auto rc=s.vm.attach(&d.lease.io,&b.ctx,&b.state,&lower,nullptr,262144,524288);
     if(!rc)rc=s.vm.installCp(fixed,count);
+    if(!rc)gaokun::perproc::saveCpFixed(fixed,count,d.lease.asids[0],d.lease.asids[1]);
     const size_t leaves=s.smmu.stateHandle()->tables.leaf_pages;
     gaokun_gpu_log("CB0 dynamic rc=%x tables=%lu leaves=%lu",unsigned(rc),
         (unsigned long)s.pages.pageCount(),(unsigned long)leaves);
@@ -337,7 +339,7 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
                 PE_parse_boot_argn("vsync",&rate,sizeof(rate));
                 if(GaokunPanelMode::pack(pair)) {
                     if(nmTest==6 && liveCache && bo==5 && !legacyCache && !hz && !want &&
-                       boost==1 && irq==1 && rate==60 && PackedBus::console() &&
+                       boost==1 && irq==1 && (rate==60 || rate==120) && PackedBus::console() &&
                        GK_BOOT_ARG("gkq",&queue,sizeof(queue)) && queue==1) {
                         if(const int rc=runPack(p,cp,clock))return rc;
                         unsigned cpus=0;
@@ -351,7 +353,7 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
                 if(GaokunPanelMode::imports(pair)) {
                     unsigned cpuMode=0;
                     pairedImports=nmTest==6 && liveCache && bo==5 && !legacyCache &&
-                        !hz && !want && boost==1 && irq==1 && rate==60 &&
+                        !hz && !want && boost==1 && irq==1 && (rate==60 || rate==120) &&
                         GK_BOOT_ARG("gk8",&cpuMode,sizeof(cpuMode)) && cpuMode==2 &&
                         GK_BOOT_ARG("gkq",&queue,sizeof(queue)) && queue==1 &&
                         PackedBus::console();
@@ -413,9 +415,12 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
                         livePanel->flipRequested=true;
                         livePanel->asyncFlip=pair>=3;
                         flexRequest=(bo>=2 && bo<=5) && pair==4;
-                        if(rate!=60 ||
+                        unsigned ubwcScan=0;
+                        livePanel->ubwcScanRequested=PE_parse_boot_argn("gk-ubwc-scan",&ubwcScan,sizeof(ubwcScan)) && ubwcScan==1;
+                        livePanel->ubwcScan.intervals.enabled=livePanel->ubwcScanRequested;
+                        if((rate!=60 && rate!=120) ||
                            !PackedBus::console())livePanel->scan.fail(1);
-                        else if(desktop->vm.installScanPair())return -221;
+                        else if(desktop->vm.installScanPair(livePanel->ubwcScanRequested))return -221;
                     }
                     if (!livePanel->job.prepare(desktop->vm,base,livePanel->pairRequested,!livePanel->flipRequested))
                         livePanel->halt(11);
@@ -509,6 +514,7 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
     auto rc=native_adreno_publish(&s.vm,&s.submit,s.ring,&clock,&s.timer,&info,34,36);
     auto *parent=native_adreno_published_service();
     if(rc || !parent || !parent->getRegistryEntryID())return -215;
+    gaokun::perproc::initPerProc(s,*p.device,clock);
     // gk-pt=1 (diagnostic, M0): make the first framed submission switch the CP explicitly to the kernel's own
     // table (TTBR0 root with the bank ASID), exercising a6xx_set_pagetable Gen6 packets before another table exists.
     unsigned pt=0;
@@ -666,7 +672,7 @@ extern "C" bool gaokun_native_view(void) {
     const auto request=GaokunPanelMode::sourceView(
         p.nativeView && p.split && gkcache::stats.wcEnabled(),
         !p.get(p.stop) && !p.get(p.stopping) && !p.get(p.scan.error),
-        p.get(p.delivered[0]) && p.get(p.delivered[1]) && p.scan.active(),p.preserveSeed);
+        p.get(p.delivered[0]) && p.get(p.delivered[1]) && (p.scan.active() || p.ubwcScan.active()),p.preserveSeed);
     if(request==GaokunPanelMode::View::Copyback)return false;
     if(request==GaokunPanelMode::View::Seed)p.bump(p.seedViews);
     p.bump(p.wcViews);
@@ -874,6 +880,18 @@ extern "C" int gaokun_pace_read(char *text,size_t capacity) {
         if(more<=0 || size_t(more)>=capacity-size_t(n))return 0;
         n+=more;
     }
+    if(n>0 && size_t(n)<capacity) {
+        const int more=snprintf(text+n,capacity-size_t(n),
+            " gpuUs=%u posts=%u drains=%u stallUs=%llu ubwc=%u uflips=%u uerr=%u ue=%x/%x md=%x ud=%x/%x/%x/%x",
+            p->get(p->lastGpuUs),
+            p->ubwcScan.active() ? p->ubwcScan.posts : p->get(p->scan.posts),
+            p->get(p->scan.drains),
+            (unsigned long long)__atomic_load_n(&p->scan.stallUs,__ATOMIC_RELAXED),
+            unsigned(p->ubwcScan.active()), p->ubwcScan.flips, unsigned(p->ubwcScan.lastError()),
+            p->ubwcScan.lastVig0Err, p->ubwcScan.lastVig1Err, p->ubwcScan.liveMdss144,
+            p->ubwcDbg[0], p->ubwcDbg[1], p->ubwcDbg[2], p->ubwcDbg[3]);
+        if(more>0 && size_t(more)<capacity-size_t(n))n+=more;
+    }
     return n>0 && size_t(n)<capacity?n+1:0;
 }
 extern "C" int gaokun_cadence_read(char *text, size_t capacity);
@@ -881,7 +899,9 @@ extern "C" int gaokun_cadence_read(char *text, size_t capacity) {
     using Hist=gaokun::packed::LatchIntervals;
     unsigned v[Hist::Count]{};
     if(!text || !capacity || !__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE) ||
-       !gaokun::livePanel || !gaokun::livePanel->scan.intervals.snapshot(v))return 0;
+       !gaokun::livePanel ||
+       !(gaokun::livePanel->ubwcScan.active() ? gaokun::livePanel->ubwcScan.intervals.snapshot(v)
+                                              : gaokun::livePanel->scan.intervals.snapshot(v)))return 0;
     const auto reasons=[](unsigned i){return __atomic_load_n(&gkcache::reasons[i],__ATOMIC_RELAXED);};
     const int n=snprintf(text,capacity,
         "hz=%u seen=%u gaps=%u late=%u bins=%u/%u/%u/%u/%u/%u/%u ok=%u go=%u",
