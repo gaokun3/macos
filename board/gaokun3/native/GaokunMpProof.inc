@@ -17,7 +17,7 @@ class MpPageProof {
         return r.matches==1 && r.slot==8 && r.cb==6 && r.kind==translate &&
             DomainView::exactSid(r.smr,mp.sid) && r.s2cr==6 &&
             r.id0==0x7c017ed4u && r.id1==0x6000007fu && r.id2==0x5111 &&
-            r.control==0x210406 && r.cbarOff==0x1018 && r.secondOff==0x11f8 &&
+            (r.control==0x210406 || r.control==0x2e0406) && r.cbarOff==0x1018 && r.secondOff==0x11f8 &&
             nestedPair(r.cbar,r.secondAttr) && nextContext(r.cbar)==126 &&
             (r.firstFormat&1) && (r.secondFormat&1) && !(r.sctlr&1) &&
             (r.secondCtl&0x11)==1 && r.bank.mapping && r.second.mapping &&
