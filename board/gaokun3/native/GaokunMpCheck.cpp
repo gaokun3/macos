@@ -26,18 +26,14 @@ uint64_t kvtophys(vm_offset_t);
 }
 
 namespace gkusb {
-bool checkRequested() {
-    unsigned requested=0;
-    return PE_parse_boot_argn("gaokun-usb-check",&requested,sizeof(requested)) && requested==1;
+static bool coverFlag(const char *name) {
+    unsigned requested=gaokun_cover_mode()==1?1u:0u;
+    (void)PE_parse_boot_argn(name,&requested,sizeof(requested));
+    return requested==1u;
 }
-bool contextCheckRequested() {
-    unsigned requested=0;
-    return PE_parse_boot_argn("gaokun-usb-cb",&requested,sizeof(requested)) && requested==1;
-}
-bool nestedCheckRequested() {
-    unsigned requested=0;
-    return PE_parse_boot_argn("gaokun-usb-s2",&requested,sizeof(requested)) && requested==1;
-}
+bool checkRequested() { return coverFlag("gaokun-usb-check"); }
+bool contextCheckRequested() { return coverFlag("gaokun-usb-cb"); }
+bool nestedCheckRequested() { return coverFlag("gaokun-usb-s2"); }
 bool domainAuditRequested() {
     unsigned requested=0;
     return PE_parse_boot_argn("gaokun-usb-audit",&requested,sizeof(requested)) && requested==1;
@@ -50,6 +46,7 @@ bool pageProofRequested() {
     unsigned requested=0;
     return PE_parse_boot_argn("gaokun-usb-proof",&requested,sizeof(requested)) && requested==1;
 }
+static bool cb100BypassRequested() { return coverFlag("gaokun-usb-cb100"); }
 
 namespace {
 constexpr unsigned apps=0x15000000,aperture=0x100000;
@@ -94,6 +91,7 @@ struct Route {
     unsigned cbarOff=0,cbar=0,sctlr=0;
     unsigned secondOff=0,secondAttr=0,secondCtl=0,secondFsr=0;
     unsigned firstFormat=0,secondFormat=0;
+    bool stage1Active=false;
 
     int inspectNested(unsigned stride,unsigned banks) {
         const unsigned index=nextContext(cbar);
@@ -137,6 +135,7 @@ struct Route {
         if(kind==bypass)return true;
         if(kind!=translate || !cbarOff || global.read(cbarOff)!=cbar || bank.read(0)!=sctlr)return false;
         const unsigned fsr=bank.read(0x58);
+        if(stage1Active)return (sctlr&1) && !(fsr&cbFaultBits);
         if(!secondOff)return cbBypass(cbar,sctlr,fsr);
         return disabled(sctlr,fsr) && second.mapping && nestedPair(cbar,secondAttr) &&
             global.read(secondOff)==secondAttr && global.read(cbarOff+0x800)==firstFormat &&
@@ -248,6 +247,7 @@ struct ProbePage {
     volatile uint32_t *p=nullptr;
     uint64_t physical=0;
     bool pinned=false;
+    bool coherent=false;
     ProbePage()=default;
     ProbePage(const ProbePage&)=delete;
     ProbePage &operator=(const ProbePage&)=delete;
@@ -264,13 +264,16 @@ struct ProbePage {
         if(!mem || !p || !validPage(physical) || physical<vm_first_phys ||
            (uintptr_t(p)&(page-1)) || mem->getLength()!=page || mem->getBytesNoCopy()!=p)return false;
         IOByteCount length=0;
+        const unsigned wimg=pmap_cache_attributes(ppnum_t(atop(physical)))&VM_WIMG_MASK;
         return mem->getPhysicalSegment(0,&length,kIOMemoryMapperNone)==physical && length==page &&
-            (pmap_cache_attributes(ppnum_t(atop(physical)))&VM_WIMG_MASK)==VM_WIMG_WCOMB;
+            (coherent ? (wimg!=VM_WIMG_IO) : (wimg==VM_WIMG_WCOMB));
     }
-    bool allocate() {
+    bool allocate(bool wbCoherent=false) {
         if(mem || PAGE_SIZE!=page)return false;
-        const IOOptionBits options=IOOptionBits(kIODirectionInOut)|kIOMemoryMapperNone|
-            kIOMemoryHostPhysicallyContiguous|kIOMapWriteCombineCache;
+        coherent=wbCoherent;
+        IOOptionBits options=IOOptionBits(kIODirectionInOut)|kIOMemoryMapperNone|
+            kIOMemoryHostPhysicallyContiguous;
+        if(!wbCoherent)options|=kIOMapWriteCombineCache;
         // Wired non-pageable IOBMDs are auto-prepared. No map of reserved RAM.
         mem=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,options,page,0xfffffc000ULL);
         if(!mem || mem->getLength()!=page)return false;
@@ -671,7 +674,10 @@ struct Trial {
 };
 }
 
+namespace { bool g_mpCoherentActive=false; }
+bool mpCoherentActive() { return __atomic_load_n(&g_mpCoherentActive,__ATOMIC_ACQUIRE); }
 int qualifyMP(bool runCommand,Window &context,Window &stage2) {
+    __atomic_store_n(&g_mpCoherentActive,false,__ATOMIC_RELEASE);
     if(!ml_get_interrupts_enabled())return -218;
     const bool audit=domainAuditRequested();
     const bool prove=pageProofRequested();
@@ -700,16 +706,165 @@ int qualifyMP(bool runCommand,Window &context,Window &stage2) {
         // An audit result never authorizes a hardware handoff.
         return path?path:-240;
     }
+    const bool useCb100=runCommand && !prove && !audit && cb100BypassRequested();
+    Window globalRW, cb100RW;
+    unsigned oldCbar100=0, oldCba2r100=0, oldS2cr8=0;
+    bool switchedCb100=false;
+    IOBufferMemoryDescriptor *idTableMem=nullptr;
+    uint64_t idTablePhys=0;
+    constexpr unsigned targetCb=100;
+    auto read64Reg=[](const Window &w,unsigned off)->uint64_t {
+        uint64_t v=*reinterpret_cast<const volatile uint64_t *>(w.ptr+off/4);
+        __asm__ volatile("dsb ld":::"memory");
+        return v;
+    };
+    auto rollbackCb100=[&]() {
+        if(!switchedCb100)return;
+        cb100RW.ptr[0]=0u;
+        __asm__ volatile("dsb sy":::"memory");
+        globalRW.ptr[(0xc00+4*route.slot)/4]=oldS2cr8;
+        globalRW.ptr[(0x1000+4*targetCb)/4]=oldCbar100;
+        globalRW.ptr[(0x1800+4*targetCb)/4]=oldCba2r100;
+        __asm__ volatile("dsb sy":::"memory");
+        if(idTableMem) { idTableMem->release(); idTableMem=nullptr; }
+        switchedCb100=false;
+    };
     if(prove) {
         // Never fall back from an unproven nested address to a direct PA.
         if(path!=-237 || !(route.secondCtl&1) || (route.secondFsr&cbFaultBits))return -259;
+    } else if(useCb100 && path==-237) {
+        if(route.matches!=1 || route.slot!=8 || route.cb!=6 ||
+           !DomainView::exactSid(route.smr,mp.sid) ||
+           route.id0!=0x7c017ed4u || route.id1!=0x6000007fu || route.id2!=0x5111 ||
+           (route.control&(1u<<3)) || route.global.read(0x48))return -273;
+        for(unsigned i=0;i<212;++i) {
+            const unsigned m=route.global.read(0x800+4*i);
+            if(m==UINT32_MAX)return -274;
+            if(!(m>>31))continue;
+            const unsigned sc=route.global.read(0xc00+4*i);
+            if(sc==UINT32_MAX)return -274;
+            if(((sc>>16)&3)==translate && (sc&255)==targetCb)return -274;
+        }
+        for(unsigned b=0;b<127;++b) {
+            const unsigned a=route.global.read(0x1000+4*b);
+            if(a==UINT32_MAX)return -274;
+            if(contextType(a)==3 && nextContext(a)==targetCb)return -274;
+        }
+        oldCbar100=route.global.read(0x1000+4*targetCb);
+        oldCba2r100=route.global.read(0x1800+4*targetCb);
+        oldS2cr8=route.global.read(0xc00+4*route.slot);
+        if(contextType(oldCbar100)!=2 || (oldCbar100&255u)!=0 || oldS2cr8!=6u) {
+            gaokun_usb_log("MPCBSW badpre cbar=%x cba2r=%x s2cr=%x",oldCbar100,oldCba2r100,oldS2cr8);
+            gaokun_usb_checkpoint();
+            return -274;
+        }
+        if(!globalRW.open(apps,0x2000,false) ||
+           !cb100RW.open(apps+aperture/2+targetCb*4096u,0x1000,false))return -274;
+        const unsigned preSctlr=cb100RW.read(0), preFsr=cb100RW.read(0x58);
+        gaokun_usb_log("MPCBSW pre cb=%u cbar=%x cba2r=%x sctlr=%x fsr=%x",
+            targetCb,oldCbar100,oldCba2r100,preSctlr,preFsr);
+        gaokun_usb_checkpoint();
+        if((preSctlr&1) || (preFsr&cbFaultBits))return -274;
+        // Attempt 1: R35 GaokunUsbXhci.cpp:587-624 exact Stage-1 Coherent WB-ISH identity map
+        // (1 GiB L1 blocks 2..64 GiB, SH=ISH(3), AP=RW(1), AF=1, Attr0=0xFF Normal WB RA/WA)
+        const IOOptionBits tOpts=IOOptionBits(kIODirectionInOut)|kIOMemoryPhysicallyContiguous;
+        idTableMem=IOBufferMemoryDescriptor::withOptions(tOpts,4096,4096);
+        if(idTableMem && idTableMem->prepare()==kIOReturnSuccess) {
+            idTablePhys=idTableMem->getPhysicalSegment(0,nullptr,kIOMemoryMapperNone);
+        }
+        if(!idTableMem || !idTablePhys || (idTablePhys&4095u) || idTablePhys>=(1ull<<36)) {
+            OSSafeReleaseNULL(idTableMem);
+            return -275;
+        }
+        auto *l1=static_cast<uint64_t *>(idTableMem->getBytesNoCopy());
+        for(unsigned i=0;i<512;++i) l1[i]=0;
+        for(uint64_t i=2;i<64;++i) {
+            l1[i]=(i<<30)|(1ull<<10)|(3ull<<8)|(1ull<<6)|1ull;
+        }
+        for(uintptr_t at=reinterpret_cast<uintptr_t>(l1); at<reinterpret_cast<uintptr_t>(l1)+4096; at+=64) {
+            __asm__ volatile("dc cvac, %0" :: "r"(at) : "memory");
+        }
+        __asm__ volatile("dsb sy":::"memory");
+        const unsigned oas=(route.id2>>4)&0xfu;
+        cb100RW.ptr[0]=0u;
+        __asm__ volatile("dsb sy":::"memory");
+        globalRW.ptr[(0x1800+4*targetCb)/4]=1u;       // CBA2R[100] = VA64
+        globalRW.ptr[(0x1000+4*targetCb)/4]=0x1f300u; // CBAR[100] = S1_TRANS_S2_BYPASS
+        __asm__ volatile("dsb sy":::"memory");
+        cb100RW.ptr[0x10/4]=(7u<<15)|oas;             // TCR2: SEP=7, PASize=oas (36-bit)
+        cb100RW.ptr[0x30/4]=28u|(1u<<8)|(1u<<10)|(3u<<12)|(1u<<23); // TCR: T0SZ=28, WBWA ISH walks, 4K, EPD1=1
+        cb100RW.ptr[0x20/4]=uint32_t(idTablePhys);
+        cb100RW.ptr[0x24/4]=uint32_t(idTablePhys>>32);
+        cb100RW.ptr[0x28/4]=0u;
+        cb100RW.ptr[0x2c/4]=0u;
+        cb100RW.ptr[0x38/4]=0x000000ffu;              // MAIR0: Attr0 = 0xFF Normal WB RA/WA (coherent!)
+        cb100RW.ptr[0x3c/4]=0u;
+        __asm__ volatile("dsb sy":::"memory");
+        cb100RW.ptr[0x610/4]=0u;                      // TLBIASID (ASID=0)
+        cb100RW.ptr[0x7f0/4]=0u;                      // TLBSYNC
+        __asm__ volatile("dsb sy":::"memory");
+        for(unsigned t=0;t<1000u && (cb100RW.read(0x7f4)&1u);++t) IODelay(10);
+        cb100RW.ptr[0x58/4]=UINT32_MAX;               // Clear FSR
+        cb100RW.ptr[0]=0x1027u;                       // SCTLR: M|TRE|AFE|CFRE|ASIDPNE
+        __asm__ volatile("dsb sy":::"memory");
+        const unsigned rbCbar=globalRW.read(0x1000+4*targetCb);
+        const unsigned rbCba2r=globalRW.read(0x1800+4*targetCb);
+        const unsigned rbSctlr=cb100RW.read(0);
+        const unsigned rbFsr=cb100RW.read(0x58);
+        if(!(rbSctlr&1u) || (rbFsr&cbFaultBits)) {
+            cb100RW.ptr[0]=0u;
+            globalRW.ptr[(0x1000+4*targetCb)/4]=oldCbar100;
+            globalRW.ptr[(0x1800+4*targetCb)/4]=oldCba2r100;
+            __asm__ volatile("dsb sy":::"memory");
+            OSSafeReleaseNULL(idTableMem);
+            gaokun_usb_log("MPCBSW s1rej cbar=%x cba2r=%x sctlr=%x fsr=%x",rbCbar,rbCba2r,rbSctlr,rbFsr);
+            gaokun_usb_checkpoint();
+            return -275;
+        }
+        globalRW.ptr[(0xc00+4*route.slot)/4]=targetCb;
+        __asm__ volatile("dsb sy":::"memory");
+        const unsigned rbS2cr=globalRW.read(0xc00+4*route.slot);
+        gaokun_usb_log("MPCBSW s1arm cb=%u pa=%llx oas=%u sctlr=%x mair=%x s2cr=%x gfsr=%x",
+            targetCb,(unsigned long long)idTablePhys,oas,rbSctlr,cb100RW.read(0x38),rbS2cr,globalRW.read(0x48));
+        gaokun_usb_checkpoint();
+        if(rbS2cr!=targetCb || globalRW.read(0x48)) {
+            globalRW.ptr[(0xc00+4*route.slot)/4]=oldS2cr8;
+            cb100RW.ptr[0]=0u;
+            globalRW.ptr[(0x1000+4*targetCb)/4]=oldCbar100;
+            globalRW.ptr[(0x1800+4*targetCb)/4]=oldCba2r100;
+            __asm__ volatile("dsb sy":::"memory");
+            OSSafeReleaseNULL(idTableMem);
+            return -276;
+        }
+        OSSafeReleaseNULL(route.bank.mapping);
+        route.bank.ptr=nullptr; route.bank.length=0;
+        OSSafeReleaseNULL(route.second.mapping);
+        route.second.ptr=nullptr; route.second.length=0;
+        if(!route.bank.open(apps+aperture/2+targetCb*4096u,0x5c,true)) {
+            globalRW.ptr[(0xc00+4*route.slot)/4]=oldS2cr8;
+            cb100RW.ptr[0]=0u;
+            globalRW.ptr[(0x1000+4*targetCb)/4]=oldCbar100;
+            globalRW.ptr[(0x1800+4*targetCb)/4]=oldCba2r100;
+            __asm__ volatile("dsb sy":::"memory");
+            OSSafeReleaseNULL(idTableMem);
+            return -276;
+        }
+        route.cb=targetCb;
+        route.s2cr=rbS2cr;
+        route.cbarOff=0x1000+4*targetCb;
+        route.cbar=rbCbar;
+        route.sctlr=rbSctlr;
+        route.secondOff=0;
+        route.secondAttr=0;
+        route.stage1Active=true;
+        switchedCb100=true;
     } else if(path || !runCommand)return path;
     // Do not treat an unmatched default or a wildcard rule as a grant to MP.
     if(route.matches!=1 || route.slot!=8 || !DomainView::exactSid(route.smr,mp.sid) ||
        (route.control&(1u<<3)))return -254;
     if(width<36 || width>64 || (initial&busErrors) ||
        test.core.read(8)!=0x140000f1 || test.core.read(0x28)!=1)return -219;
-    if(!test.arena.allocate())return -220;
+    if(!test.arena.allocate(route.stage1Active))return -220;
     // The only candidate on CB126 is this descriptor's address. It is
     // unusable until all four translations independently match its PA.
     const uint64_t deviceBase=test.arena.physical;
@@ -723,7 +878,7 @@ int qualifyMP(bool runCommand,Window &context,Window &stage2) {
         if(rc)return rc;
     }
     if(!test.arena.rings(deviceBase))return -255;
-    gaokun_usb_log("MPPROBE page=1 wc=1 high=%u",unsigned(deviceBase>>32!=0));
+    gaokun_usb_log("MPPROBE page=1 wc=%u coh=%u high=%u",unsigned(!route.stage1Active),unsigned(route.stage1Active),unsigned(deviceBase>>32!=0));
     gaokun_usb_checkpoint();
     if(!clocks.clocked(mp,mask) || !test.idle() || (!prove && !route.stable()) ||
        (test.core.read((mp.hcc>>16)*4)&0x010100ff)!=0x01000001)return -221;
@@ -757,6 +912,73 @@ int qualifyMP(bool runCommand,Window &context,Window &stage2) {
     gaokun_usb_log("MPSTOP stopped=%u pinned=%u sts=%x crcr=%x gsts=%x gfsr=%x intact=%u",
         unsigned(stopped),unsigned(test.arena.pinned),status,ring,gs,fsr,unsigned(intact));
     route.reportContext(stableAfter);
+    if(switchedCb100 && rc) {
+        const unsigned a1Fsr=cb100RW.read(0x58), a1Syn=cb100RW.read(0x68);
+        const uint64_t a1Far=read64Reg(cb100RW,0x60);
+        gaokun_usb_log("MPCBSW s1fail rc=%d fsr=%x fsynr=%x far=%llx",
+            rc,a1Fsr,a1Syn,(unsigned long long)a1Far);
+        gaokun_usb_checkpoint();
+        // Fallback Attempt 2: VA64 emulated bypass (CBA2R=1, CBAR=0x1f300, SCTLR=0) with WC ProbePage
+        cb100RW.ptr[0]=0u;
+        cb100RW.ptr[0x58/4]=UINT32_MAX;
+        __asm__ volatile("dsb sy":::"memory");
+        cb100RW.ptr[0x610/4]=0u;
+        cb100RW.ptr[0x7f0/4]=0u;
+        __asm__ volatile("dsb sy":::"memory");
+        for(unsigned t=0;t<1000u && (cb100RW.read(0x7f4)&1u);++t) IODelay(10);
+        globalRW.ptr[(0x1800+4*targetCb)/4]=1u;
+        globalRW.ptr[(0x1000+4*targetCb)/4]=0x1f300u;
+        __asm__ volatile("dsb sy":::"memory");
+        OSSafeReleaseNULL(idTableMem);
+        route.cbar=globalRW.read(0x1000+4*targetCb);
+        route.sctlr=cb100RW.read(0);
+        route.stage1Active=false;
+        gaokun_usb_log("MPCBSW a2fb cbar=%x sctlr=%x fsr=%x",route.cbar,route.sctlr,cb100RW.read(0x58));
+        gaokun_usb_checkpoint();
+        if(stopped && cbBypass(route.cbar,route.sctlr,cb100RW.read(0x58))) {
+            Trial fbTest{};
+            if(fbTest.core.open(mp.base,0xd000) && fbTest.arena.allocate(false) &&
+               fbTest.arena.rings(fbTest.arena.physical) && fbTest.idle()) {
+                const uint64_t fbPa=fbTest.arena.physical;
+                const auto fbStart=usec();
+                const unsigned fbFirst=fbTest.core.read(mfindex)&0x3fff;
+                int rc2=fbTest.run(fbPa,route,nullptr);
+                const unsigned st2=fbTest.core.read(sts), gs2=fbTest.core.read(gsts);
+                const unsigned tk2=((fbTest.core.read(mfindex)&0x3fff)-fbFirst)&0x3fff;
+                const unsigned rg2=fbTest.core.read(crcr)&15;
+                const auto el2=usec()-fbStart;
+                const bool stop2=fbTest.arena.pinned && fbTest.stop();
+                const unsigned fsr2=route.global.read(0x48);
+                const bool stab2=route.stable();
+                const bool int2=stop2 && fbTest.arena.intact(fbPa,fbTest.sent);
+                const bool clean2=stop2 && int2 && stab2 && !fsr2 && !(gs2&busErrors) && !(st2&fatal);
+                if(clean2)fbTest.arena.pinned=false;
+                if(!stop2 && fbTest.arena.pinned)rc2=-227;
+                else if(stop2 && !int2)rc2=-256;
+                else if(!rc2 && (!clean2 || (st2&1)))rc2=-228;
+                gaokun_usb_log("MPTEST2 db=%u events=%u type=%u code=%u match=%u us=%llu mf=%u",
+                    unsigned(fbTest.sent),fbTest.consumed,fbTest.type,fbTest.code,unsigned(fbTest.matched),
+                    (unsigned long long)el2,tk2);
+                gaokun_usb_log("MPSTOP2 stopped=%u pinned=%u sts=%x crcr=%x gsts=%x gfsr=%x intact=%u",
+                    unsigned(stop2),unsigned(fbTest.arena.pinned),st2,rg2,gs2,fsr2,unsigned(int2));
+                route.reportContext(stab2);
+                rc=rc2;
+            }
+        }
+    }
+    if(switchedCb100) {
+        if(rc) {
+            gaokun_usb_log("MPCBSW rollback rc=%d gfsr=%x cbfsr=%x",
+                rc,globalRW.read(0x48),cb100RW.read(0x58));
+            gaokun_usb_checkpoint();
+            rollbackCb100();
+        } else {
+            // Keep idTableMem pinned for the lifetime of CB100 Stage-1 translation (if used)
+            __atomic_store_n(&g_mpCoherentActive,route.stage1Active,__ATOMIC_RELEASE);
+            gaokun_usb_log("MPCBSW pass=1 cb=100 s1=%u coh=%u handoff=1",unsigned(route.stage1Active),unsigned(route.stage1Active));
+            gaokun_usb_checkpoint();
+        }
+    }
     return rc;
 }
 }

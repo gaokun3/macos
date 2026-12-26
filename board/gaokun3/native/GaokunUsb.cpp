@@ -116,8 +116,11 @@ void worker(void *,wait_result_t) {
 }
 extern "C" void gaokun_usb_start(void) {
     unsigned requested=0;
-    if(!PE_parse_boot_argn("gaokun-usb-survey",&requested,sizeof(requested)) ||
-       requested!=1 || __atomic_exchange_n(&gkusb::attempted,1u,__ATOMIC_ACQ_REL))return;
+    bool want=PE_parse_boot_argn("gaokun-usb-survey",&requested,sizeof(requested)) && requested==1;
+#if GK3_USB_HOST
+    if(gaokun_cover_mode()!=0)want=true;
+#endif
+    if(!want || __atomic_exchange_n(&gkusb::attempted,1u,__ATOMIC_ACQ_REL))return;
     thread_t task=nullptr;
     if(kernel_thread_start(gkusb::worker,nullptr,&task)==KERN_SUCCESS)thread_deallocate(task);
     else {

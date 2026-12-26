@@ -31,7 +31,6 @@ void gaokun_cover_classes(void) __asm__("__GLOBAL__sub_I_GaokunCover.cpp");
 bool gaokun_cover_bind(void);
 uint64_t armcpu_spi_count(uint32_t);
 void gaokun_usb_checkpoint(void);
-unsigned gaokun_cover_rx_count(void);
 unsigned int pmap_cache_attributes(ppnum_t);
 extern uint64_t vm_first_phys;
 }
@@ -56,7 +55,7 @@ unsigned allocations,wcVerified,lowVerified,failed,wrongCache,rxBuffer;
 unsigned callerNC,callerRejected;
 // Only count register *writes* in the Apple accessors. These are not
 // readbacks or proof that the hardware consumed a descriptor.
-unsigned runWrites,cmdBells,slotBells,ringWrites,highRings,portResets,u3Resumes,resumingPort,lastDbVal,dbMask,dbRerings,liveU2p2;
+unsigned runWrites,cmdBells,slotBells,ringWrites,highRings,portResets,u3Resumes,resumingPort,lastDbVal,dbMask;
 unsigned originalPolicy,selectedPolicy,maskedAC64;
 unsigned pageSeen,pageWC,pageOther,pageHigh,pageUnknown;
 uintptr_t hostPage;
@@ -73,9 +72,9 @@ void dmaStats(char *s,size_t size) {
              counter(lowVerified),counter(failed),counter(wrongCache),counter(rxBuffer));
 }
 void ioStats(char *s,size_t size) {
-    snprintf(s,size,"MPIO rings=%x runWr=%u u3=%u db0=%u dbN=%u dbm=%x rr=%u",
+    snprintf(s,size,"MPIO rings=%x runWr=%u u3=%u db0=%u dbN=%u dbm=%x",
              counter(ringWrites),counter(runWrites),counter(u3Resumes),
-             counter(cmdBells),counter(slotBells),counter(dbMask),counter(dbRerings));
+             counter(cmdBells),counter(slotBells),counter(dbMask));
 }
 // SC8280XP DWC3 + AppleUSBXHCI quirk (verified in R35 GaokunUsbXhci.cpp:1083-1111):
 // AppleUSB20XHCIPort leaves USB2 ports in PLS=3 (U3 suspended, 0x0e000663) when
@@ -146,8 +145,8 @@ void pageStats(char *s,size_t size) {
             }
         }
     }
-    snprintf(s,size,"MPEP w4=%x bp=%x:%x t3=%x u2=%x er=%u/%u/%u",
-        ep3w4,nt1,nt0,nt3,counter(liveU2p2),erIdx[0],erIdx[1],erIdx[2]);
+    snprintf(s,size,"MPEP w4=%x bp=%x:%x t3=%x er=%u/%u/%u",
+        ep3w4,nt1,nt0,nt3,erIdx[0],erIdx[1],erIdx[2]);
 }
 // HCS1, HCC1, DBOFF and RTSOFF are checked before handoff. Pin the
 // driver's own mapping on a matching capability read, not the survey alias.
@@ -393,54 +392,36 @@ class GaokunCoverNub final:public IOService {
                 ++scans;
                 if(!(scans&(scans-1)))self->observeActivation();
             }
-            static unsigned u3Ticks=0, rrTicks=0;
-            if(++u3Ticks>=125u) {
-                u3Ticks=0;
-                resumeUsb2PortsIfU3(true);
-                __atomic_store_n(&liveU2p2,self->view.core.read(0xc208),__ATOMIC_RELEASE);
-                if(gaokun_cover_rx_count()==0u && ++rrTicks>=20u && (rrTicks%8u)==0u) {
-                    const auto hp=__atomic_load_n(&hostPage,__ATOMIC_ACQUIRE);
-                    if(hp) {
-                        volatile uint32_t *mm=reinterpret_cast<volatile uint32_t *>(hp);
-                        auto validPa=[](uint64_t pa){ return pa>=0x80000000ULL && pa<0x800000000ULL && !(pa&15u); };
-                        if(mm[1]==0x06000340u && (mm[gkusb::cmd/4]&1u)) {
-                            uint64_t dcbaa=uint64_t(mm[0x50/4])|(uint64_t(mm[0x54/4])<<32);
-                            if(validPa(dcbaa)) {
-                                const uint64_t *dc=reinterpret_cast<const uint64_t *>(ml_static_ptovirt(dcbaa));
-                                uint64_t s1=dc[1];
-                                if(validPa(s1)) {
-                                    const uint32_t *ctx=reinterpret_cast<const uint32_t *>(ml_static_ptovirt(s1));
-                                    for(unsigned k=0;k<2;++k) {
-                                        const unsigned dci=k?7u:3u;
-                                        if((ctx[dci*16]&7u)==1u) {
-                                            uint64_t dq64=(uint64_t(ctx[dci*16+3])<<32)|(uint64_t(ctx[dci*16+2])&~0xfull);
-                                            if(validPa(dq64)) {
-                                                const uint32_t *trb=reinterpret_cast<const uint32_t *>(ml_static_ptovirt(dq64));
-                                                uint64_t target=uint64_t(trb[0])|(uint64_t(trb[1])<<32);
-                                                uint64_t npa=(((trb[3]>>10)&0x3fu)==6u && validPa(target))?target:dq64;
-                                                volatile uint32_t *nt=reinterpret_cast<volatile uint32_t *>(ml_static_ptovirt(npa));
-                                                uint32_t t3=nt[3];
-                                                if(((t3>>10)&0x3fu)==1u && (t3&1u) && !(t3&4u)) {
-                                                    nt[3]=t3|4u; // Set TRB_ISP (bit 2)
-                                                    __asm__ volatile("dmb ishst" ::: "memory");
-                                                }
-                                            }
-                                            mm[(gkusb::db+4)/4]=dci;
-                                            __asm__ volatile("dsb sy" ::: "memory");
-                                        }
-                                    }
-                                    inc(dbRerings);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            static unsigned idlePolls=0, burstKicks=0, u3Ms=0;
+            bool kicked=false;
             for(unsigned src=1;src<vectors;++src) {
                 if(!self->live() || !(self->active()&(1u<<src)))continue;
-                if(pending(self->view.core.read(gkusb::iman+32*src)))self->deliver(src);
+                if(pending(self->view.core.read(gkusb::iman+32*src))) {
+                    self->deliver(src);
+                    kicked=true;
+                }
             }
-            IOSleep(2);
+            if(kicked) {
+                idlePolls=0;
+                if((++burstKicks & 63u)==0u) { IOSleep(1); ++u3Ms; }
+                else IODelay(25);
+            } else if(idlePolls<16u) {
+                ++idlePolls;
+                IODelay(25);
+            } else if(idlePolls<64u) {
+                // Active swipe window (~48ms): 1ms cadence keeps 125Hz touchpad frames low-jitter.
+                ++idlePolls;
+                IOSleep(1);
+                ++u3Ms;
+            } else {
+                burstKicks=0;
+                if(u3Ms>=250u) {
+                    u3Ms=0;
+                    resumeUsb2PortsIfU3(true);
+                }
+                IOSleep(2);
+                u3Ms+=2;
+            }
         }
         thread_terminate(current_thread());
     }
@@ -783,7 +764,7 @@ bool publish() {
     const bool host=coverMode==1;
     wcRequested=host && option("gaokun-usb-wc",1);
     lowRequested=host && option("gaokun-usb-32bit",0);
-    faultRequested=option("gaokun-usb-gfsr",0);
+    faultRequested=option("gaokun-usb-gfsr",host?1:0);
     gaokun_usb_log("cover mode=%u wc=%u low=%u faultRead=%u",coverMode,wcRequested,lowRequested,faultRequested);
     stage(1);
     const bool check=gkusb::checkRequested();
