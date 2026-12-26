@@ -1,0 +1,674 @@
+diff --git a/iokit/Kernel/IOMemoryDescriptor.cpp b/iokit/Kernel/IOMemoryDescriptor.cpp
+index f23e70a..39cce13 100644
+--- a/iokit/Kernel/IOMemoryDescriptor.cpp
++++ b/iokit/Kernel/IOMemoryDescriptor.cpp
+@@ -4456,6 +4456,18 @@ extern vm_offset_t              static_memory_end;
+ #endif /* defined(__arm64__) */
+ 
+ #define io_kernel_static_end    static_memory_end
++#if defined(__arm64__)
++extern vm_map_address_t physmap_base, physmap_end;
++extern const vm_map_address_t arm_vm_outside_va, arm_vm_outside_va_end;
++static inline bool
++io_kernel_direct_map_address(uintptr_t addr)
++{
++	return ((addr >= physmap_base) && (addr < physmap_end)) ||
++	       ((arm_vm_outside_va_end != 0) && (addr >= arm_vm_outside_va) && (addr < arm_vm_outside_va_end));
++}
++#else
++#define io_kernel_direct_map_address(addr) false
++#endif
+ 
+ #else
+ #error io_kernel_static_end is undefined for this architecture
+@@ -4730,8 +4742,8 @@ IOGeneralMemoryDescriptor::wireVirtual(IODirection forDirection)
+ 					    &ioplFlags,
+ 					    tag);
+ 				} else if ((theMap == kernel_map)
+-				    && (kernelStart >= io_kernel_static_start)
+-				    && (kernelStart < io_kernel_static_end)) {
++				    && (((kernelStart >= io_kernel_static_start) && (kernelStart < io_kernel_static_end))
++				        || io_kernel_direct_map_address(kernelStart))) {
+ 					error = io_get_kernel_static_upl(theMap,
+ 					    kernelStart,
+ 					    &ioplSize,
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index a799cb4..224c6c5 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -532,11 +532,24 @@ SIMPLE_LOCK_DECLARE(phys_backup_lock, 0);
+ 
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)   vm_first_phys = (pmap_paddr_t) 0;
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)   vm_last_phys = (pmap_paddr_t) 0;
+-/* Memory outside the managed span (pmap_data.h): its range, the index of its first page's entries, its adopted pages. */
+-SECURITY_READ_ONLY_LATE(pmap_paddr_t)   vm_outside_first_phys = (pmap_paddr_t) 0;
+-SECURITY_READ_ONLY_LATE(pmap_paddr_t)   vm_outside_last_phys = (pmap_paddr_t) 0;
+-SECURITY_READ_ONLY_LATE(unsigned int)   vm_outside_first_index = UINT_MAX;
+-SECURITY_READ_ONLY_LATE(uint64_t *)     vm_outside_valid = NULL;
++/* Memory outside the managed span (pmap_data.h): up to 2 spans (low + high DRAM bank). */
++SECURITY_READ_ONLY_LATE(vm_outside_span_t) vm_outside_spans[VM_OUTSIDE_MAX_SPANS];
++SECURITY_READ_ONLY_LATE(unsigned int)      vm_outside_span_count = 0;
++
++static inline bool
++pmap_pa_is_dram(pmap_paddr_t pa)
++{
++	if (is_dram_addr(pa)) {
++		return true;
++	}
++	for (unsigned int s = 0; s < vm_outside_span_count; s++) {
++		if ((pa >= vm_outside_spans[s].first_phys) &&
++		    (pa <  vm_outside_spans[s].last_phys)) {
++			return true;
++		}
++	}
++	return false;
++}
+ 
+ SECURITY_READ_ONLY_LATE(boolean_t)      pmap_initialized = FALSE;       /* Has pmap_init completed? */
+ 
+@@ -1986,9 +1999,9 @@ pmap_map_bd_with_options(
+ 		panic("%s: gDramBase/gDramSize not initialized", __func__);
+ 	}
+ 
+-	const bool first_page_is_dram = is_dram_addr(start);
++	const bool first_page_is_dram = pmap_pa_is_dram(start);
+ 	for (vm_offset_t pa = start + PAGE_SIZE; pa < end; pa += PAGE_SIZE) {
+-		if (first_page_is_dram != is_dram_addr(pa)) {
++		if (first_page_is_dram != pmap_pa_is_dram(pa)) {
+ 			panic("%s: range crosses DRAM boundary. First inconsistent page 0x%lx %s DRAM",
+ 			    __func__, pa, first_page_is_dram ? "is not" : "is");
+ 		}
+@@ -1996,7 +2009,7 @@ pmap_map_bd_with_options(
+ 
+ 	switch (options & PMAP_MAP_BD_MASK) {
+ 	case PMAP_MAP_BD_WCOMB:
+-		if (is_dram_addr(start)) {
++		if (pmap_pa_is_dram(start)) {
+ 			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS
+@@ -2929,7 +2942,13 @@ pmap_init(
+ 	 *	pmap_expand().
+ 	 */
+ 	/* A page's offset in the object is its index in the per-page tables: the span's pages, then those outside it. */
+-	_vm_object_allocate(mem_size + (vm_outside_last_phys - vm_outside_first_phys), pmap_object, VM_MAP_SERIAL_SPECIAL);
++	{
++		vm_size_t outside_bytes = 0;
++		for (unsigned int s = 0; s < vm_outside_span_count; s++) {
++			outside_bytes += (vm_outside_spans[s].last_phys - vm_outside_spans[s].first_phys);
++		}
++		_vm_object_allocate(mem_size + outside_bytes, pmap_object, VM_MAP_SERIAL_SPECIAL);
++	}
+ 	pmap_object->copy_strategy = MEMORY_OBJECT_COPY_NONE;
+ 
+ 	/*
+@@ -6143,7 +6162,7 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+ 		// AP, while preserving the security benefits of using device
+ 		// mapping against side-channel attacks. On pre-H14 platforms,
+ 		// the accesses will still be strongly ordered.
+-		if (is_dram_addr(pa)) {
++		if (pmap_pa_is_dram(pa)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED_COMBINED_REORDERED);
+ 		} else {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DISABLE);
+@@ -6157,7 +6176,7 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+ 		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+ 		break;
+ 	case VM_WIMG_RT:
+-		if (is_dram_addr(pa)) {
++		if (pmap_pa_is_dram(pa)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_RT);
+ 		} else {
+ #if HAS_FEAT_XS
+@@ -6172,7 +6191,7 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+ 		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+ 		break;
+ 	case VM_WIMG_POSTED:
+-		if (is_dram_addr(pa)) {
++		if (pmap_pa_is_dram(pa)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED_COMBINED_REORDERED);
+ 		} else {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED);
+@@ -6180,7 +6199,7 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+ 		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+ 		break;
+ 	case VM_WIMG_POSTED_REORDERED:
+-		if (is_dram_addr(pa)) {
++		if (pmap_pa_is_dram(pa)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED_COMBINED_REORDERED);
+ 		} else {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED_REORDERED);
+@@ -6190,14 +6209,14 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+ 	case VM_WIMG_POSTED_COMBINED_REORDERED:
+ 		pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED_COMBINED_REORDERED);
+ #if HAS_FEAT_XS
+-		if (!is_dram_addr(pa)) {
++		if (!pmap_pa_is_dram(pa)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_POSTED_COMBINED_REORDERED_XS);
+ 		}
+ #endif /* HAS_FEAT_XS */
+ 		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+ 		break;
+ 	case VM_WIMG_WCOMB:
+-		if (is_dram_addr(pa)) {
++		if (pmap_pa_is_dram(pa)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS
+@@ -7977,17 +7996,18 @@ pmap_disconnect(
+ boolean_t
+ pmap_has_managed_page(ppnum_t first, ppnum_t last)
+ {
+-	if (ptoa(first) >= vm_last_phys) {
+-		return FALSE;
+-	}
+-	if (ptoa(last) < vm_first_phys) {
+-		/* Below the span only the adopted pages of the memory outside it are managed. */
+-		for (ppnum_t pn = first; pn <= last; pn++) {
+-			if (ptoa(pn) >= vm_outside_last_phys) {
+-				break;
++	if ((ptoa(first) >= vm_last_phys) || (ptoa(last) < vm_first_phys)) {
++		/* Outside the main span only adopted outside pages are managed. */
++		for (unsigned int s = 0; s < vm_outside_span_count; s++) {
++			if (ptoa(last) < vm_outside_spans[s].first_phys || ptoa(first) >= vm_outside_spans[s].last_phys) {
++				continue;
+ 			}
+-			if (pa_valid(ptoa(pn))) {
+-				return TRUE;
++			const ppnum_t lo = MAX(first, (ppnum_t)atop(vm_outside_spans[s].first_phys));
++			const ppnum_t hi = MIN(last, (ppnum_t)atop(vm_outside_spans[s].last_phys) - 1);
++			for (ppnum_t pn = lo; pn <= hi; pn++) {
++				if (pa_valid(ptoa(pn))) {
++					return TRUE;
++				}
+ 			}
+ 		}
+ 		return FALSE;
+@@ -8005,13 +8025,20 @@ kern_return_t
+ pmap_adopt_outside_page(ppnum_t pn)
+ {
+ 	const pmap_paddr_t pa = ptoa(pn);
++	vm_outside_span_t *span = NULL;
+ 
+-	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
++	for (unsigned int s = 0; s < vm_outside_span_count; s++) {
++		if ((pa >= vm_outside_spans[s].first_phys) && (pa < vm_outside_spans[s].last_phys)) {
++			span = &vm_outside_spans[s];
++			break;
++		}
++	}
++	if (span == NULL) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+-	const unsigned int page = (unsigned int)atop(pa - vm_outside_first_phys);
++	const unsigned int page = (unsigned int)atop(pa - span->first_phys);
+ 	const uint64_t bit = 1ULL << (page % 64);
+-	if (os_atomic_load(&vm_outside_valid[page / 64], relaxed) & bit) {
++	if (os_atomic_load(&span->valid[page / 64], relaxed) & bit) {
+ 		return KERN_ALREADY_IN_SET;
+ 	}
+ 
+@@ -8041,7 +8068,7 @@ pmap_adopt_outside_page(ppnum_t pn)
+ 		flush_mmu_tlb_region(va, PAGE_SIZE);
+ 		return KERN_PROTECTION_FAILURE;
+ 	}
+-	os_atomic_or(&vm_outside_valid[page / 64], bit, release);
++	os_atomic_or(&span->valid[page / 64], bit, release);
+ 	return KERN_SUCCESS;
+ }
+ 
+diff --git a/osfmk/arm/pmap/pmap_data.c b/osfmk/arm/pmap/pmap_data.c
+index 3ca509d..56022eb 100644
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -634,11 +634,23 @@ pmap_data_bootstrap(void)
+ 	const uint32_t num_ptd_pages = ptd_root_table_n_ptds / ptd_per_page;
+ 	vm_size_t ptd_root_table_size = num_ptd_pages * PAGE_SIZE;
+ 
+-	/* Number of VM pages that span all of kernel-managed memory, then those of the memory outside the span. */
+-	extern pmap_paddr_t arm_vm_outside_base, arm_vm_outside_end;
+-	const unsigned int outside_pages = (unsigned int)atop(arm_vm_outside_end - arm_vm_outside_base);
++	/* Number of VM pages that span all of kernel-managed memory, then those of the outside spans. */
++	typedef struct {
++		pmap_paddr_t     base;
++		pmap_paddr_t     end;
++		vm_map_address_t va;
++		vm_map_address_t va_end;
++	} arm_vm_outside_span_t;
++	extern arm_vm_outside_span_t arm_vm_outside_spans[VM_OUTSIDE_MAX_SPANS];
++	extern unsigned int arm_vm_outside_span_count;
++	unsigned int outside_pages = 0;
++	vm_size_t outside_valid_size = 0;
++	for (unsigned int s = 0; s < arm_vm_outside_span_count; s++) {
++		const unsigned int spages = (unsigned int)atop(arm_vm_outside_spans[s].end - arm_vm_outside_spans[s].base);
++		outside_pages += spages;
++		outside_valid_size += ((spages + 63) / 64) * sizeof(uint64_t);
++	}
+ 	unsigned int npages = (unsigned int)atop(mem_size) + outside_pages;
+-	const vm_size_t outside_valid_size = ((outside_pages + 63) / 64) * sizeof(uint64_t);
+ 
+ 	/* The pv_head_table and pp_attr_table both have one entry per VM page. */
+ 	const vm_size_t pp_attr_table_size = npages * sizeof(pp_attr_t);
+@@ -671,12 +683,21 @@ pmap_data_bootstrap(void)
+ 	pp_attr_table = (pp_attr_t *)phystokv(avail_start);
+ 	avail_start = PMAP_ALIGN(avail_start + pp_attr_table_size, __alignof(uint64_t));
+ 
+-	/* One bit a page of the memory outside the span: set when the page is adopted. Cleared with the tables below. */
++	/* One bit a page per outside span: set when the page is adopted. Cleared with the tables below. */
+ 	if (outside_pages != 0) {
+-		vm_outside_valid = (uint64_t *)phystokv(avail_start);
+-		vm_outside_first_phys = arm_vm_outside_base;
+-		vm_outside_last_phys = arm_vm_outside_end;
+-		vm_outside_first_index = (unsigned int)atop(mem_size);
++		unsigned int next_index = (unsigned int)atop(mem_size);
++		pmap_paddr_t cursor = avail_start;
++		for (unsigned int s = 0; s < arm_vm_outside_span_count; s++) {
++			const unsigned int spages = (unsigned int)atop(arm_vm_outside_spans[s].end - arm_vm_outside_spans[s].base);
++			const vm_size_t sbytes = ((spages + 63) / 64) * sizeof(uint64_t);
++			vm_outside_spans[s].first_phys = arm_vm_outside_spans[s].base;
++			vm_outside_spans[s].last_phys = arm_vm_outside_spans[s].end;
++			vm_outside_spans[s].first_index = next_index;
++			vm_outside_spans[s].valid = (uint64_t *)phystokv(cursor);
++			next_index += spages;
++			cursor += sbytes;
++		}
++		vm_outside_span_count = arm_vm_outside_span_count;
+ 	}
+ 	avail_start = PMAP_ALIGN(avail_start + outside_valid_size, __alignof(pmap_io_range_t));
+ 
+diff --git a/osfmk/arm/pmap/pmap_data.h b/osfmk/arm/pmap/pmap_data.h
+index bd13d66..b51f6b7 100644
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -69,9 +69,15 @@ extern pmap_paddr_t vm_first_phys, vm_last_phys;
+  * vm_outside_valid marks an adopted page; its entries in the per-page tables
+  * follow those of the span, from index vm_outside_first_index.
+  */
+-extern pmap_paddr_t vm_outside_first_phys, vm_outside_last_phys;
+-extern unsigned int vm_outside_first_index;
+-extern uint64_t *vm_outside_valid;
++#define VM_OUTSIDE_MAX_SPANS 2
++typedef struct {
++	pmap_paddr_t first_phys;
++	pmap_paddr_t last_phys;
++	unsigned int first_index;
++	uint64_t    *valid;
++} vm_outside_span_t;
++extern vm_outside_span_t vm_outside_spans[VM_OUTSIDE_MAX_SPANS];
++extern unsigned int vm_outside_span_count;
+ 
+ /**
+  * Return whether the given address represents a kernel-managed physical page.
+@@ -85,14 +91,16 @@ extern uint64_t *vm_outside_valid;
+ static inline bool
+ pa_valid(pmap_paddr_t pa)
+ {
+-	if (__probable(pa >= vm_first_phys)) {
+-		return pa < vm_last_phys;
++	if (__probable((pa >= vm_first_phys) && (pa < vm_last_phys))) {
++		return true;
+ 	}
+-	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
+-		return false;
++	for (unsigned int s = 0; s < vm_outside_span_count; s++) {
++		if ((pa >= vm_outside_spans[s].first_phys) && (pa < vm_outside_spans[s].last_phys)) {
++			const unsigned int page = (unsigned int)atop(pa - vm_outside_spans[s].first_phys);
++			return (os_atomic_load(&vm_outside_spans[s].valid[page / 64], relaxed) >> (page % 64)) & 1;
++		}
+ 	}
+-	const unsigned int page = (unsigned int)atop(pa - vm_outside_first_phys);
+-	return (os_atomic_load(&vm_outside_valid[page / 64], relaxed) >> (page % 64)) & 1;
++	return false;
+ }
+ 
+ /**
+@@ -116,10 +124,15 @@ pa_valid(pmap_paddr_t pa)
+ static inline unsigned int
+ pa_index(pmap_paddr_t pa)
+ {
+-	if (__probable(pa >= vm_first_phys)) {
++	if (__probable((pa >= vm_first_phys) && (pa < vm_last_phys))) {
+ 		return (unsigned int)atop(pa - vm_first_phys);
+ 	}
+-	return vm_outside_first_index + (unsigned int)atop(pa - vm_outside_first_phys);
++	for (unsigned int s = 0; s < vm_outside_span_count; s++) {
++		if ((pa >= vm_outside_spans[s].first_phys) && (pa < vm_outside_spans[s].last_phys)) {
++			return vm_outside_spans[s].first_index + (unsigned int)atop(pa - vm_outside_spans[s].first_phys);
++		}
++	}
++	return (unsigned int)atop(pa - vm_first_phys);
+ }
+ 
+ /**
+@@ -130,10 +143,17 @@ pa_index(pmap_paddr_t pa)
+ static inline pmap_paddr_t
+ pai_to_pa(unsigned int pai)
+ {
+-	if (__probable(pai < vm_outside_first_index)) {
++	if (__probable(vm_outside_span_count == 0 || pai < vm_outside_spans[0].first_index)) {
+ 		return vm_first_phys + ((pmap_paddr_t)pai << PAGE_SHIFT);
+ 	}
+-	return vm_outside_first_phys + ((pmap_paddr_t)(pai - vm_outside_first_index) << PAGE_SHIFT);
++	for (unsigned int s = vm_outside_span_count; s > 0; s--) {
++		const unsigned int idx = s - 1;
++		if (pai >= vm_outside_spans[idx].first_index) {
++			return vm_outside_spans[idx].first_phys +
++			       ((pmap_paddr_t)(pai - vm_outside_spans[idx].first_index) << PAGE_SHIFT);
++		}
++	}
++	return vm_first_phys + ((pmap_paddr_t)pai << PAGE_SHIFT);
+ }
+ 
+ /* See the definition of pv_head_table for more information. */
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 21683e8..5fdfc28 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -392,6 +392,16 @@ SECURITY_READ_ONLY_LATE(static uint64_t)                  arm_vm_excluded_size;
+  * with KERN_NO_SPACE. memory-outside=0 leaves the memory alone.
+  */
+ #define ARM_VM_OUTSIDE_RANGES 64
++#define ARM_VM_OUTSIDE_MAX_SPANS 2
++#define ARM_VM_OUTSIDE_HIGH_PA_LIMIT (1ULL << 36)
++typedef struct {
++	pmap_paddr_t     base;
++	pmap_paddr_t     end;
++	vm_map_address_t va;
++	vm_map_address_t va_end;
++} arm_vm_outside_span_t;
++SECURITY_READ_ONLY_LATE(arm_vm_outside_span_t)          arm_vm_outside_spans[ARM_VM_OUTSIDE_MAX_SPANS];
++SECURITY_READ_ONLY_LATE(unsigned int)                   arm_vm_outside_span_count;
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_base;
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_end;
+ SECURITY_READ_ONLY_LATE(vm_map_address_t)               arm_vm_outside_va;
+@@ -665,7 +675,9 @@ arm_vm_outside_init(void)
+ 	unsigned int pairs_size, reserved_size = 0;
+ 	uint32_t wanted = 1;
+ 	uint64_t base, end;
+-	pmap_paddr_t low = ~(pmap_paddr_t)0, high = 0;
++	const pmap_paddr_t window_end = gPhysBase + mem_size;
++	pmap_paddr_t low_min = ~(pmap_paddr_t)0, low_max = 0;
++	pmap_paddr_t high_min = ~(pmap_paddr_t)0, high_max = 0;
+ 
+ 	PE_parse_boot_argn("memory-outside", &wanted, sizeof(wanted));
+ 	if (!wanted || SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+@@ -677,30 +689,70 @@ arm_vm_outside_init(void)
+ 		reserved_size = 0;
+ 	}
+ 	for (unsigned int i = 0; arm_vm_outside_pair(pairs, pairs_size, i, &base, &end); i++) {
+-		if (end <= base || base < gDramBase || end > gPhysBase || end - gDramBase > gDramSize) {
++		if (end <= base || base < gDramBase || end > ARM_VM_OUTSIDE_HIGH_PA_LIMIT) {
+ 			continue;
+ 		}
+-		arm_vm_outside_add(base, end, reserved, reserved_size, 0);
+-	}
+-	for (unsigned int i = 0; i < arm_vm_outside_count; i++) {
+-		low = MIN(low, arm_vm_outside_table[i].base);
+-		high = MAX(high, arm_vm_outside_table[i].end);
++		/* Accept runs strictly below gPhysBase or strictly above the managed window. */
++		if (end <= gPhysBase || base >= window_end) {
++			arm_vm_outside_add(base, end, reserved, reserved_size, 0);
++		}
+ 	}
+ 	if (arm_vm_outside_count == 0) {
+ 		return;
+ 	}
+-	low &= ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
+-	high = (high + ARM_TT_TWIG_OFFMASK) & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
+-	if (high > gPhysBase) {
+-		high = gPhysBase & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++	for (unsigned int i = 0; i < arm_vm_outside_count; i++) {
++		if (arm_vm_outside_table[i].end <= gPhysBase) {
++			low_min = MIN(low_min, arm_vm_outside_table[i].base);
++			low_max = MAX(low_max, arm_vm_outside_table[i].end);
++		} else if (arm_vm_outside_table[i].base >= window_end) {
++			high_min = MIN(high_min, arm_vm_outside_table[i].base);
++			high_max = MAX(high_max, arm_vm_outside_table[i].end);
++		}
++	}
++	unsigned int spans = 0;
++	if (low_max > low_min) {
++		low_min &= ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++		low_max = (low_max + ARM_TT_TWIG_OFFMASK) & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++		if (low_max > gPhysBase) {
++			low_max = gPhysBase & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++		}
++		if (low_max > low_min && low_max - low_min <= ((pmap_paddr_t)4 << 30)) {
++			arm_vm_outside_spans[spans].base = low_min;
++			arm_vm_outside_spans[spans].end = low_max;
++			spans++;
++		}
+ 	}
+-	/* The aperture's addresses for the span come out of the kernel's address space: no more than 4 GiB of it. */
+-	if (high <= low || high - low > ((pmap_paddr_t)4 << 30)) {
++	if (high_max > high_min && spans < ARM_VM_OUTSIDE_MAX_SPANS) {
++		high_min &= ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++		if (high_min < window_end) {
++			high_min = (window_end + ARM_TT_TWIG_OFFMASK) & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++		}
++		high_max = (high_max + ARM_TT_TWIG_OFFMASK) & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++		if (high_max > high_min && high_max - high_min <= ((pmap_paddr_t)4 << 30)) {
++			arm_vm_outside_spans[spans].base = high_min;
++			arm_vm_outside_spans[spans].end = high_max;
++			spans++;
++		}
++	}
++	if (spans == 0) {
+ 		arm_vm_outside_count = 0;
+ 		return;
+ 	}
+-	arm_vm_outside_base = low;
+-	arm_vm_outside_end = high;
++	arm_vm_outside_span_count = spans;
++	arm_vm_outside_base = arm_vm_outside_spans[0].base;
++	arm_vm_outside_end = arm_vm_outside_spans[spans - 1].end;
++}
++
++ppnum_t
++arm_vm_outside_max_pnum(void)
++{
++	pmap_paddr_t max_end = 0;
++	for (unsigned int s = 0; s < arm_vm_outside_span_count; s++) {
++		if (arm_vm_outside_spans[s].end > max_end) {
++			max_end = arm_vm_outside_spans[s].end;
++		}
++	}
++	return max_end ? (ppnum_t)atop(max_end) : 0;
+ }
+ 
+ /* The runs of memory outside the span, in the order the loader listed them; false past the last. */
+@@ -1995,14 +2047,14 @@ arm_vm_physmap_init(boot_args *args)
+ 
+ 	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
+ 
+-	if (arm_vm_outside_end != 0) {
+-		/* The span of memory outside: translated, mapped page by page when its pages are adopted. */
++	for (unsigned int s = 0; s < arm_vm_outside_span_count; s++) {
++		/* Each span of memory outside: translated, mapped page by page when its pages are adopted. */
+ 		if (__improbable(ptov_index >= PTOV_TABLE_SIZE)) {
+ 			panic("%s: PTOV table limit exceeded by the memory outside the span", __func__);
+ 		}
+-		temp_ptov_table[ptov_index].pa = arm_vm_outside_base;
+-		temp_ptov_table[ptov_index].va = arm_vm_outside_va;
+-		temp_ptov_table[ptov_index].len = arm_vm_outside_end - arm_vm_outside_base;
++		temp_ptov_table[ptov_index].pa = arm_vm_outside_spans[s].base;
++		temp_ptov_table[ptov_index].va = arm_vm_outside_spans[s].va;
++		temp_ptov_table[ptov_index].len = arm_vm_outside_spans[s].end - arm_vm_outside_spans[s].base;
+ 		++ptov_index;
+ 	}
+ 
+@@ -2223,7 +2275,12 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	unsigned long physmap_l1_entries = ((real_phys_size + ARM64_PHYSMAP_SLIDE_RANGE) >> ARM_TT_L1_SHIFT) + 1;
+ 	physmap_base = VM_MIN_KERNEL_ADDRESS - (physmap_l1_entries << ARM_TT_L1_SHIFT);
+ #else
+-	physmap_base = phystokv(args->topOfKernelData);
++	const bool physmap_below_kernel = (mem_size > (8ULL << 30));
++	if (physmap_below_kernel) {
++		physmap_base = VM_MIN_KERNEL_ADDRESS + (4ULL << 30);
++	} else {
++		physmap_base = phystokv(args->topOfKernelData);
++	}
+ #endif
+ 
+ 	// Slide the physical aperture to a random page-aligned location within the slide range
+@@ -2251,21 +2308,36 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	static_memory_end = phystokv(args->topOfKernelData);
+ 	physmap_end = physmap_base + real_phys_size;
+ #else
+-	static_memory_end = physmap_base + mem_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
++	if (physmap_below_kernel) {
++		static_memory_end = phystokv(args->topOfKernelData);
++	} else {
++		static_memory_end = physmap_base + mem_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
++	}
+ 	physmap_end = physmap_base + real_phys_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
+ 	arm_vm_outside_init();
+-	if (arm_vm_outside_end != 0) {
++	if (arm_vm_outside_span_count != 0) {
+ 		/*
+-		 * The aperture's addresses for the memory outside the span: below the static region, 4 GiB and the
+-		 * span's own length (to a whole L1 entry) under it, far above the low globals' alias at the bottom.
++		 * 16K-safe VA placement: allocate each outside span in twig (32 MiB) granularity
++		 * descending from 4 GiB below gVirtBase.
+ 		 */
+-		const vm_map_address_t under = (gVirtBase & ~((vm_map_address_t)ARM_TT_L1_OFFMASK)) - ((vm_map_address_t)4 << 30);
+-		const vm_map_size_t length = arm_vm_outside_end - arm_vm_outside_base;
+-
+-		arm_vm_outside_va = under - ROUND_L1(length);
+-		arm_vm_outside_va_end = arm_vm_outside_va + length;
+-		if (arm_vm_outside_va < VM_MIN_KERNEL_AND_KEXT_ADDRESS + ((vm_map_address_t)4 << 30) || arm_vm_outside_va >= under) {
+-			panic("%s: no addresses below the static region for the memory outside the span", __func__);
++		vm_map_address_t cursor = (gVirtBase & ~((vm_map_address_t)ARM_TT_TWIG_OFFMASK)) - ((vm_map_address_t)4 << 30);
++		const vm_map_address_t top_limit = cursor;
++		for (unsigned int s = 0; s < arm_vm_outside_span_count; s++) {
++			const vm_map_size_t length = arm_vm_outside_spans[s].end - arm_vm_outside_spans[s].base;
++			const vm_map_size_t aligned_len = ROUND_TWIG(length);
++			const vm_map_address_t va = cursor - aligned_len;
++			if (va < VM_MIN_KERNEL_AND_KEXT_ADDRESS + ((vm_map_address_t)4 << 30) || va >= cursor) {
++				panic("%s: no addresses below the static region for the memory outside the span", __func__);
++			}
++			arm_vm_outside_spans[s].va = va;
++			arm_vm_outside_spans[s].va_end = va + length;
++			cursor = va;
++		}
++		arm_vm_outside_va = cursor;
++		arm_vm_outside_va_end = top_limit;
++		if (physmap_below_kernel && physmap_end > arm_vm_outside_va) {
++			panic("%s: physical aperture [%p, %p) overlaps outside-memory spans starting at %p",
++			    __func__, (void *)physmap_base, (void *)physmap_end, (void *)arm_vm_outside_va);
+ 		}
+ 	}
+ #endif // ARM_LARGE_MEMORY
+@@ -2361,6 +2433,10 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	 *   the rest of the kernel virtual address space
+ 	 */
+ 	init_ptpages(cpu_tte, physmap_base, ROUND_L1(physmap_end), TRUE, ARM_DYNAMIC_TABLE_XN | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
++#else
++	if (physmap_below_kernel) {
++		init_ptpages(cpu_tte, physmap_base, ROUND_L1(physmap_end), TRUE, ARM_DYNAMIC_TABLE_XN | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
++	}
+ #endif
+ 
+ 
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index 7f51aae..b3a2311 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2378,7 +2378,9 @@ ml_adopt_outside_memory(void)
+ 	}
+ 	ml_outside_memory_pages = adopted;
+ 	ml_outside_memory_refused = refused;
+-	printf("memory outside the span: %u pages adopted, %u refused\n", adopted, refused);
++	printf("GK3MEM16G outside: %u pages adopted (%u MiB), %u refused; max_mem=%llu mem_actual=%llu\n",
++	    adopted, (unsigned)(ptoa_64(adopted) >> 20), refused,
++	    (unsigned long long)max_mem, (unsigned long long)mem_actual);
+ }
+ STARTUP(EARLY_BOOT, STARTUP_RANK_MIDDLE, ml_adopt_outside_memory);
+ 
+@@ -2398,6 +2400,12 @@ ml_static_mfree(
+ 	uint32_t    freed_kernelcache_pages = 0;
+ 
+ 
++	/* When physmap is relocated below gVirtBase (>8 GiB), preserve the original early-return for static kernel VAs. */
++	extern vm_offset_t static_memory_end;
++	if ((physmap_base < gVirtBase) && (vaddr >= gVirtBase) && (vaddr < static_memory_end)) {
++		return;
++	}
++
+ 	/* It is acceptable (if bad) to fail to free. */
+ 	if (vaddr < physmap_base && !ml_static_takes_static_address(vaddr, size)) {
+ 		os_atomic_inc(&ml_static_mfree_dropped_calls, relaxed);
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+index 4f38dfe..72ec255 100644
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -2978,12 +2978,26 @@ vm_page_radix_slot(vm_page_radix_node_t node, uint32_t level, uint32_t index)
+ 	return node->vmpr_array + vm_page_radix_key(level, index);
+ }
+ 
++static inline ppnum_t
++vm_pages_radix_end_pnum(void)
++{
++	ppnum_t end = vm_pages_first_pnum;
++#if defined(__arm64__)
++	extern ppnum_t arm_vm_outside_max_pnum(void);
++	const ppnum_t outside_max = arm_vm_outside_max_pnum();
++	if (outside_max > end) {
++		end = outside_max;
++	}
++#endif
++	return end;
++}
++
+ __startup_func
+ __attribute__((noinline))
+ static vm_page_radix_node_t
+ vm_pages_radix_init_root(uint32_t *levelp)
+ {
+-	uint32_t max_index = vm_pages_first_pnum - pmap_first_pnum - 1;
++	uint32_t max_index = vm_pages_radix_end_pnum() - pmap_first_pnum - 1;
+ 	vm_page_radix_node_t root;
+ 	uint32_t level;
+ 	vm_size_t size;
+@@ -3023,7 +3037,7 @@ vm_pages_radix_startup(void)
+ {
+ 	uint32_t level;
+ 
+-	if (vm_pages_first_pnum > pmap_first_pnum && vm_pages_radix_load_root(&level) == NULL) {
++	if (vm_pages_radix_end_pnum() > pmap_first_pnum && vm_pages_radix_load_root(&level) == NULL) {
+ 		(void)vm_pages_radix_init_root(&level);
+ 	}
+ }
+@@ -3054,7 +3068,7 @@ vm_pages_radix_load_root(uint32_t *level)
+ vm_page_t
+ vm_pages_radix_next(uint32_t *cursor, ppnum_t *pnum)
+ {
+-	const uint32_t max_index = vm_pages_first_pnum - pmap_first_pnum;
++	const uint32_t max_index = vm_pages_radix_end_pnum() - pmap_first_pnum;
+ 	vm_page_radix_node_t node;
+ 	uint32_t level, index;
+ 
+@@ -3182,7 +3196,11 @@ vm_page_find_canonical(ppnum_t pnum)
+ 		vm_page_for_ppnum_panic(pnum);
+ 	}
+ 
+-	if (pnum >= vm_pages_first_pnum + vm_pages_count) {
++	if (__probable((pnum >= vm_pages_first_pnum) && (pnum < vm_pages_first_pnum + vm_pages_count))) {
++		return vm_page_get(pnum - vm_pages_first_pnum);
++	}
++
++	if (pnum >= vm_pages_radix_end_pnum()) {
+ 		/*
+ 		 * We could receive requests for pages which are beyond the xnu's managed space. (eg: ECC errors)
+ 		 * These need to be handled gracefully, so we return VM_PAGE_NULL here.
+@@ -3190,10 +3208,6 @@ vm_page_find_canonical(ppnum_t pnum)
+ 		return VM_PAGE_NULL;
+ 	}
+ 
+-	if (__probable(pnum >= vm_pages_first_pnum)) {
+-		return vm_page_get(pnum - vm_pages_first_pnum);
+-	}
+-
+ 	index = pnum - pmap_first_pnum;
+ 	node  = vm_pages_radix_load_root(&level);
+ 
