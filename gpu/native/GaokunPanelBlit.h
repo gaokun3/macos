@@ -57,6 +57,53 @@ inline unsigned encode(uint32_t *out,unsigned cap,uint64_t src,uint64_t dst,
     return b.error()==TargetError::Ok?unsigned(b.dwords()):0;
 }
 
+// Hardware A2D FP16 (RGhA) -> portrait 1600x2560 32-bit XBGR8888 UBWC 4.0 compressed (A2D rotates 90 deg; DPU scans 1:1 with zero rotation/QSEED4).
+inline unsigned encodeUbwc4(uint32_t *out,unsigned cap,uint64_t src,uint64_t flagVa,
+                            uint64_t stamp,uint32_t seq,unsigned slot) {
+    if(!out || cap<74 || slot>1 || stamp!=marker(slot) || !seq ||
+       (flagVa!=0x90000000ULL && flagVa!=0x91000000ULL) ||
+       src<0x20000000 || src>0x60000000-sourceBytes || (src&4095))return 0;
+    const uint64_t pixelVa = flagVa + 0x14000ULL;
+    Pm4Builder b(kChipIdA690,out,cap);
+    DrawStateGroup off{};
+    off.disableAllGroups=true;
+    b.waitForIdle();
+    b.setDrawStateGroup(off);
+    b.cacheInvalidate();
+    b.waitForIdle();
+    b.setMarker(12);
+    b.writeReg(0x8c01,0);
+    b.writeReg(0x8c00,0x00f03001); // RB_2D_BLIT_CNTL: mask=0xf, FMT6_8_8_8_8_UNORM (0x30), rot=1 (90 deg CW)
+    b.writeReg(0x8400,0x00f03001); // GRAS_2D_BLIT_CNTL
+    b.writeReg(0xacc0,0xf181);     // SP_A2D_OUTPUT_INFO: MASK=0xf | FMT6_8_8_8_8_UNORM(0x30<<3) | HALF_PRECISION
+    b.writeReg(0xb4c0,0x500062);   // TPL1_A2D_SRC_TEXTURE_INFO: RGhA FP16 linear
+    b.writeReg(0xb4c1,0x03200a00); // 2560x1600
+    b.writeReg64(0xb4c2,src);
+    b.writeReg(0xb4c4,0x28000);    // src pitch = 20480
+    b.writeReg(0x8c17,0x1330);     // RB_A2D_DEST_BUFFER_INFO: FMT6_8_8_8_8_UNORM(0x30) | TILE6_3(0x300) | WZYX(0) | FLAGS(0x1000)
+    b.writeReg64(0x8c18,pixelVa);  // pixel base (+0x14000)
+    b.writeReg(0x8c1a,0x64);       // pixel pitch = 6400 >> 6 = 0x64
+    b.writeReg64(0x8c20,flagVa);   // RB_A2D_DEST_FLAG_BUFFER_BASE
+    b.writeReg(0x8c22,0x2);        // RB_A2D_DEST_FLAG_BUFFER_PITCH = 128 >> 6 = 2
+    b.writeReg(0x8405,0);
+    b.writeReg(0x8406,0x09ff063f); // portrait BR (1599, 2559)
+    b.writeReg(0x8401,0);
+    b.writeReg(0x8402,0x9ff00);
+    b.writeReg(0x8403,0);
+    b.writeReg(0x8404,0x63f00);
+    b.writeReg(0x840a,0);
+    b.writeReg(0x840b,0x09ff063f);
+    b.waitForIdle();
+    b.emitRaw(pm4Type7Header(0x2c,1));
+    b.emitRaw(3);
+    b.eventWriteWithValue(kEventPcCcuFlushColorTs,stamp,0u);
+    b.waitForIdle();
+    b.eventWrite(kEventPcCcuInvalidateColor);
+    b.waitForIdle();
+    b.emitCacheFlushFence(stamp,seq);
+    return b.error()==TargetError::Ok?unsigned(b.dwords()):0;
+}
+
 // An exact conversion (no component tolerances) must explain the entire
 // private image and every later grid. The blitter may quantize from FP16
 // directly, or use its UNORM8 intermediate. No FP/SIMD in the kernel.

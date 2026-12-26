@@ -77,6 +77,19 @@ constexpr uint32_t kFetchConfigReset       = 0x00000087U;
 constexpr uint32_t kUbwc4RgbStaticCtrl     = 0x40000000U; // BIT(30) for UBWC 4.0 RGB
 constexpr uint32_t kUbwcErrClearBit        = 0x80000000U; // BIT(31) clears sticky UBWC error
 constexpr uint32_t kUbwcCanonicalUnpack    = 0x03010002U; // {C2_R(2), C0_G(0), C1_B(1), C3_A(3)}
+constexpr uint32_t kSsppDangerLutOff       = 0x060U;
+constexpr uint32_t kSsppSafeLutOff         = 0x064U;
+constexpr uint32_t kSsppQosCtrlOff         = 0x06cU;
+constexpr uint32_t kSsppCreqLut0Off        = 0x074U;
+constexpr uint32_t kSsppCreqLut1Off        = 0x078U;
+constexpr uint32_t kQosDangerMacrotile     = 0x0000ffffU; // Linux dpu_8_0_sc8280xp.h macrotile danger LUT
+constexpr uint32_t kQosSafeMacrotile       = 0x0000fe00U; // Linux dpu_8_0_sc8280xp.h macrotile safe LUT
+constexpr uint32_t kQosCreq0Macrotile      = 0x44556677U; // Linux sc8180x_qos_macrotile lo
+constexpr uint32_t kQosCreq1Macrotile      = 0x00000003U; // Linux sc8180x_qos_macrotile hi
+constexpr uint32_t kQosCtrlDangerSafeEn    = 0x00000001U;
+constexpr uint32_t kSsppCdpCntlOff         = 0x134U;
+constexpr uint32_t kCdpUbwcEnable          = 0x0fU;       // ENABLE | UBWC_META | TILE_AMORTIZE | PRELOAD_64
+constexpr uint32_t kSrcFmtXbgr8888UbwcNoRot= 0x800236ffU; // UBWC | TIGHT | 4-comp | 4bpp | 8bpc (no ROT90)
 constexpr uint32_t kSrcFmtXbgr8888UbwcRot  = 0x80023effU; // UBWC | TIGHT | 4-comp | ROT90 | 4bpp | 8bpc
 constexpr uint32_t kSrcFmtAbgr8888UbwcRot  = 0x80023fffU; // kSrcFmtXbgr8888UbwcRot | SRCC3_EN(BIT(8))
 
@@ -175,8 +188,9 @@ struct SurfaceDesc {
     bool     alphaEnable;    // false = XBGR8888 (0x80023eff), true = ABGR8888 (0x80023fff)
 
     constexpr bool validForPanel(uint32_t panelW = 1600U, uint32_t panelH = 2560U) const {
-        if (width != panelH || height != panelW) return false;
-        if ((height % 32U) != 0U || (height / 2U) > 1088U) return false; // 800 <= rot_maxheight 1088
+        const bool isPortrait = (width == panelW && height == panelH);
+        const bool isRotated  = (width == panelH && height == panelW && (height % 32U) == 0U && (height / 2U) <= 1088U);
+        if (!isPortrait && !isRotated) return false;
         if (!flagIova || (flagIova & 4095U) != 0U || pixelIova <= flagIova) return false;
         const uint32_t pixelOff = pixelIova - flagIova;
         if (uint64_t(flagIova) + totalBytes > (1ULL << 32)) return false;
@@ -242,6 +256,55 @@ constexpr SurfaceDesc trialSurface(unsigned slot) {
 }
 // Exactly the SSPP and scaler registers saved by readPipe(). Neither MDSS,
 // IRQ/error status, timing, nor any other pipe is writable from the trial.
+// Full-screen 2560x1600 32-bit UBWC 4.0 double-buffer carveout slots (0xc6200000..0xc8168000 < 0xc8600000).
+constexpr auto kGaokunPortraitLayout = ubwc4::computeRgb32Layout(1600U, 2560U);
+static_assert(kGaokunPortraitLayout.valid && kGaokunPortraitLayout.pixelOffset == 0x14000U &&
+              kGaokunPortraitLayout.pixelPitch == 6400U && kGaokunPortraitLayout.flagPitch == 128U &&
+              kGaokunPortraitLayout.totalBytes16K == 0xfb4000U,
+              "1600x2560 portrait UBWC4 layout must match 0xfb4000 carveout slot");
+constexpr uint32_t fullUbwcBase(unsigned slot) {
+    return GaokunDsiProbe::kCarveoutBase + slot * 0x01000000U;
+}
+constexpr uint64_t fullUbwcGpuVa(unsigned slot) {
+    return 0x90000000ULL + uint64_t(slot) * 0x01000000ULL;
+}
+constexpr SurfaceDesc fullUbwcSurface(unsigned slot) {
+    const uint32_t base = fullUbwcBase(slot);
+    return {
+        base,
+        base + kGaokunPortraitLayout.pixelOffset,
+        kGaokunPortraitLayout.totalBytes4K,
+        1600U, 2560U,
+        kGaokunPortraitLayout.pixelPitch,
+        kGaokunPortraitLayout.flagPitch,
+        16U, false
+    };
+}
+static_assert(fullUbwcBase(1) + ubwc4::kGaokunLandscapeLayout.totalBytes16K <= GaokunDsiProbe::kCarveoutEnd,
+              "dual full-screen 32-bit UBWC4 buffers must fit inside 36 MiB carveout");
+
+constexpr bool fullUbwcWriteAllowed(unsigned off, unsigned value) {
+    if(off==kCtlBase+kCtlFlushRegOff)return value==3;
+    if((off&3) || off<kVigBase || off>=kVigBase+2*kSsppStride)return false;
+    const unsigned r=(off-kVigBase)%kSsppStride;
+    if(r==GaokunDsiProbe::kSsppUbwcErrOff)return value==kUbwcErrClearBit;
+    if(r==kSsppCdpCntlOff || r==kSsppDangerLutOff || r==kSsppSafeLutOff ||
+       r==kSsppQosCtrlOff || r==kSsppCreqLut0Off || r==kSsppCreqLut1Off)return true;
+    if(r==kSsppSrc0AddrOff)return value==packed::boot || value==packed::plane(0) || value==packed::plane(1) ||
+        value==fullUbwcSurface(0).pixelIova || value==fullUbwcSurface(1).pixelIova;
+    if(r==kSsppSrcSizeOff || r==kSsppSrcXyOff || r==kSsppOutSizeOff || r==kSsppOutXyOff ||
+       r==kSsppSrc2AddrOff || r==kSsppYStride0Off || r==kSsppYStride1Off ||
+       r==kSsppSrcFmtOff || r==kSsppUnpackOff || r==kSsppOpModeOff ||
+       r==GaokunDsiProbe::kSsppUbwcStaticOff || r==GaokunDsiProbe::kSsppFetchCfgOff ||
+       r==kSsppMultirectOpOff || (r>=kSsppPixExtC0LrOff && r<=kSsppPixExtC0ReqOff) ||
+       (r>=kSsppPixExtC1LrOff && r<=kSsppPixExtC1ReqOff) ||
+       (r>=kSsppPixExtC3LrOff && r<=kSsppPixExtC3ReqOff))return true;
+    const unsigned q=r-kQseedBaseOff;
+    for(unsigned o:kPhaseRegs)if(q==o)return true;
+    return q==kQseedOpModeOff || q==kQseedPreloadOff ||
+           q==kQseedSrcSizeYOff || q==kQseedSrcSizeUvOff || q==kQseedDstSizeOff;
+}
+
 constexpr bool trialWriteAllowed(unsigned off,unsigned value) {
     if(off==kCtlBase+kCtlFlushRegOff)return value==3;
     if((off&3) || off<kVigBase || off>=kVigBase+2*kSsppStride)return false;
@@ -279,6 +342,8 @@ class Scanout {
     MdssIo &mdss;
     DpuIo  &dpu;
     SavedPipeRegs savedPipes[2]{};
+    uint32_t      savedCdp[2]{};
+    uint32_t      savedQos[2][5]{};
     SavedMdssUbwc savedMdss{};
     SurfaceDesc   slots[2]{};
     Orientation   orient = Orientation::ClockwiseMac;
@@ -364,10 +429,12 @@ class Scanout {
             return false;
         }
         const SurfaceDesc &S = slots[slot];
-        const uint32_t wantFmt   = S.alphaEnable ? kSrcFmtAbgr8888UbwcRot : kSrcFmtXbgr8888UbwcRot;
+        const bool portraitNoRot = (!Compact && S.width == 1600U && S.height == 2560U);
+        const uint32_t wantFmt   = portraitNoRot ? kSrcFmtXbgr8888UbwcNoRot
+                                                 : (S.alphaEnable ? kSrcFmtAbgr8888UbwcRot : kSrcFmtXbgr8888UbwcRot);
         const uint32_t wantFetch = encodeSsppFetchConfig(S.producerHbb);
         uint32_t wantQseed = qseed4RotRgbOpMode(S.alphaEnable);
-        if constexpr(Compact) t.blend=0;
+        t.blend=0;
 
         for (unsigned i = 0U; i < 2U; ++i) {
             const uint32_t b = kVigBase + i * kSsppStride;
@@ -378,8 +445,8 @@ class Scanout {
                 if(!(t.mask[0]|t.mask[1]) && bit!=4 && bit!=5)t.firstXor=actual^wanted;
                 t.mask[i]|=1U<<bit;
             };
-            compare(0, dpu.read(b + kSsppSrcSizeOff), kSrcHalfSz);
-            compare(1, dpu.read(b + kSsppSrcXyOff), pipeSrcXy(i));
+            compare(0, dpu.read(b + kSsppSrcSizeOff), portraitNoRot ? kOutHalfSz : kSrcHalfSz);
+            compare(1, dpu.read(b + kSsppSrcXyOff), portraitNoRot ? (i * kPanelHalfW) : pipeSrcXy(i));
             compare(2, dpu.read(b + kSsppOutSizeOff), kOutHalfSz);
             compare(3, dpu.read(b + kSsppOutXyOff), savedPipes[i].outXy);
             compare(4, dpu.read(b + kSsppSrc0AddrOff), S.pixelIova);
@@ -388,29 +455,31 @@ class Scanout {
             compare(7, (dpu.read(b + kSsppYStride1Off) & 0xffffU), S.flagPitch);
             compare(8, dpu.read(b + kSsppSrcFmtOff), wantFmt);
             compare(9, dpu.read(b + kSsppUnpackOff), kUbwcCanonicalUnpack);
-            compare(10, dpu.read(b + kSsppOpModeOff), pipeUbwcOpMode(i));
+            const uint32_t wantOp = portraitNoRot ? ((savedPipes[i].opMode & ~kOpClearMask) | kOpBwcEn) : pipeUbwcOpMode(i);
+            compare(10, dpu.read(b + kSsppOpModeOff), wantOp);
             compare(11, dpu.read(b + GaokunDsiProbe::kSsppUbwcStaticOff), kUbwc4RgbStaticCtrl);
             compare(12, dpu.read(b + GaokunDsiProbe::kSsppFetchCfgOff), wantFetch);
             compare(13, dpu.read(b + kSsppMultirectOpOff), 0U);
-            compare(14, dpu.read(b + kSsppPixExtC0ReqOff), kSrcHalfSz);
-            const uint32_t op = dpu.read(q + kQseedOpModeOff);
-            if constexpr(Compact) {
-                // Only the first VIG0 read can select the alternative word.
-                // Compare the other three full reads to that exact word.
-                if(i==0 && trialQseedRev && activeHbb==15 && !S.alphaEnable &&
-                   (owned ? blend[0]==0 : op==kTrialQseedReadback))
-                    wantQseed=kTrialQseedReadback;
-                t.blend|=(op>>31)<<i;
+            if (!portraitNoRot) {
+                compare(14, dpu.read(b + kSsppPixExtC0ReqOff), kSrcHalfSz);
+                const uint32_t op = dpu.read(q + kQseedOpModeOff);
+                {
+                    // SC8280XP QSEED4 0x3000 clears bit 31 (0x80000000) on readback.
+                    if(i==0 && (activeHbb==15 || activeHbb==16) && !S.alphaEnable &&
+                       ((op ^ wantQseed) == 0x80000000U || (owned && blend[0]==0)))
+                        wantQseed &= ~0x80000000U;
+                    t.blend|=(op>>31)<<i;
+                }
+                compare(15, op, wantQseed);
+                compare(16, dpu.read(q + kQseedPreloadOff), preload(i));
+                compare(17, dpu.read(q + kQseedSrcSizeYOff), kScalerSrc);
+                compare(18, dpu.read(q + kQseedSrcSizeUvOff), kScalerSrc);
+                compare(19, dpu.read(q + kQseedPhaseStepYH), stepX);
+                compare(20, dpu.read(q + kQseedPhaseStepUvH), stepX);
+                compare(21, dpu.read(q + kQseedPhaseStepYV), kQseedPhaseStep1To1);
+                compare(22, dpu.read(q + kQseedPhaseStepUvV), kQseedPhaseStep1To1);
+                compare(23, dpu.read(q + kQseedDstSizeOff), kOutHalfSz);
             }
-            compare(15, op, wantQseed);
-            compare(16, dpu.read(q + kQseedPreloadOff), preload(i));
-            compare(17, dpu.read(q + kQseedSrcSizeYOff), kScalerSrc);
-            compare(18, dpu.read(q + kQseedSrcSizeUvOff), kScalerSrc);
-            compare(19, dpu.read(q + kQseedPhaseStepYH), stepX);
-            compare(20, dpu.read(q + kQseedPhaseStepUvH), stepX);
-            compare(21, dpu.read(q + kQseedPhaseStepYV), kQseedPhaseStep1To1);
-            compare(22, dpu.read(q + kQseedPhaseStepUvV), kQseedPhaseStep1To1);
-            compare(23, dpu.read(q + kQseedDstSizeOff), kOutHalfSz);
         }
         return !(t.mask[0]|t.mask[1]);
     }
@@ -476,12 +545,21 @@ class Scanout {
     void snapshotPipes() {
         for (unsigned i=0;i<2;++i) {
             readPipe(i,savedPipes[i]);
+            const uint32_t b = kVigBase + i * kSsppStride;
+            savedCdp[i] = dpu.read(b + kSsppCdpCntlOff);
+            savedQos[i][0] = dpu.read(b + kSsppDangerLutOff);
+            savedQos[i][1] = dpu.read(b + kSsppSafeLutOff);
+            savedQos[i][2] = dpu.read(b + kSsppCreqLut0Off);
+            savedQos[i][3] = dpu.read(b + kSsppCreqLut1Off);
+            savedQos[i][4] = dpu.read(b + kSsppQosCtrlOff);
         }
         haveSnapshot = true;
     }
 
     void writeFullUbwcPipes(const SurfaceDesc &S) {
-        const uint32_t fmt   = S.alphaEnable ? kSrcFmtAbgr8888UbwcRot : kSrcFmtXbgr8888UbwcRot;
+        const bool portraitNoRot = (!Compact && S.width == 1600U && S.height == 2560U);
+        const uint32_t fmt   = portraitNoRot ? kSrcFmtXbgr8888UbwcNoRot
+                                             : (S.alphaEnable ? kSrcFmtAbgr8888UbwcRot : kSrcFmtXbgr8888UbwcRot);
         const uint32_t fetch = encodeSsppFetchConfig(S.producerHbb);
         const uint32_t qop   = qseed4RotRgbOpMode(S.alphaEnable);
 
@@ -489,12 +567,9 @@ class Scanout {
             const uint32_t b = kVigBase + i * kSsppStride;
             const uint32_t q = b + kQseedBaseOff;
 
-            // Solo mode required for inline rotation (patch 0053).
             dpu.write(b + kSsppMultirectOpOff, 0U);
-
-            // Source & destination rectangles (preserve SSPP_OUT_XY & SSPP_OUT_SIZE).
-            dpu.write(b + kSsppSrcSizeOff, kSrcHalfSz);
-            dpu.write(b + kSsppSrcXyOff,   pipeSrcXy(i));
+            dpu.write(b + kSsppSrcSizeOff, portraitNoRot ? kOutHalfSz : kSrcHalfSz);
+            dpu.write(b + kSsppSrcXyOff,   portraitNoRot ? (i * kPanelHalfW) : pipeSrcXy(i));
             dpu.write(b + kSsppOutSizeOff, kOutHalfSz);
 
             // UBWC 4.0 plane addresses & strides (meta @ SRC2_ADDR, pixels @ SRC0_ADDR).
@@ -505,7 +580,22 @@ class Scanout {
             dpu.write(b + kSsppYStride0Off, S.pixelPitch);
             dpu.write(b + kSsppYStride1Off, S.flagPitch);
 
-            // Pre-rotation SW pixel extension, including any seam overfetch.
+            dpu.write(b + GaokunDsiProbe::kSsppFetchCfgOff,   fetch);
+            dpu.write(b + GaokunDsiProbe::kSsppUbwcStaticOff, kUbwc4RgbStaticCtrl);
+            dpu.write(b + kSsppSrcFmtOff,                     fmt);
+            dpu.write(b + kSsppUnpackOff,                     kUbwcCanonicalUnpack);
+            if (portraitNoRot) {
+                dpu.write(b + kSsppOpModeOff, (savedPipes[i].opMode & ~kOpClearMask) | kOpBwcEn);
+                dpu.write(b + kSsppDangerLutOff, kQosDangerMacrotile);
+                dpu.write(b + kSsppSafeLutOff,   kQosSafeMacrotile);
+                dpu.write(b + kSsppCreqLut0Off,  kQosCreq0Macrotile);
+                dpu.write(b + kSsppCreqLut1Off,  kQosCreq1Macrotile);
+                dpu.write(b + kSsppQosCtrlOff,   kQosCtrlDangerSafeEn);
+                dpu.write(b + kSsppCdpCntlOff,   kCdpUbwcEnable);
+                dpu.write(b + GaokunDsiProbe::kSsppUbwcErrOff, kUbwcErrClearBit);
+                continue;
+            }
+            // Inline rotation path (Compact trial only): PIX_EXT + QSEED4.
             dpu.write(b + kSsppPixExtC0LrOff,  0U);
             dpu.write(b + kSsppPixExtC0TbOff,  0U);
             dpu.write(b + kSsppPixExtC0ReqOff, kSrcHalfSz);
@@ -515,16 +605,8 @@ class Scanout {
             dpu.write(b + kSsppPixExtC3LrOff,  0U);
             dpu.write(b + kSsppPixExtC3TbOff,  0U);
             dpu.write(b + kSsppPixExtC3ReqOff, kSrcHalfSz);
-
-            // UBWC4 fetch config, static ctrl, format, canonical RGB unpack & opmode.
-            dpu.write(b + GaokunDsiProbe::kSsppFetchCfgOff,   fetch);
-            dpu.write(b + GaokunDsiProbe::kSsppUbwcStaticOff, kUbwc4RgbStaticCtrl);
-            dpu.write(b + kSsppSrcFmtOff,                     fmt);
-            dpu.write(b + kSsppUnpackOff,                     kUbwcCanonicalUnpack);
-            dpu.write(b + kSsppOpModeOff,                     pipeUbwcOpMode(i));
+            dpu.write(b + kSsppOpModeOff, pipeUbwcOpMode(i));
             if constexpr(!Compact) dpu.write(b + GaokunDsiProbe::kSsppUbwcErrOff,kUbwcErrClearBit);
-
-            // Post-rotation QSEED4, 0050 + 0057.
             dpu.write(q + kQseedPhaseInitYH,  0U);
             dpu.write(q + kQseedPhaseInitYV,  0U);
             dpu.write(q + kQseedPhaseInitUvH, 0U);
@@ -579,7 +661,15 @@ class Scanout {
             dpu.write(b + kSsppSrcFmtOff,                     P.srcFmt);
             dpu.write(b + kSsppUnpackOff,                     P.unpack);
             dpu.write(b + kSsppOpModeOff,                     P.opMode);
-            if constexpr(!Compact) dpu.write(b + GaokunDsiProbe::kSsppUbwcErrOff,kUbwcErrClearBit);
+            if constexpr(!Compact) {
+                dpu.write(b + kSsppDangerLutOff, savedQos[i][0]);
+                dpu.write(b + kSsppSafeLutOff,   savedQos[i][1]);
+                dpu.write(b + kSsppCreqLut0Off,  savedQos[i][2]);
+                dpu.write(b + kSsppCreqLut1Off,  savedQos[i][3]);
+                dpu.write(b + kSsppQosCtrlOff,   savedQos[i][4]);
+                dpu.write(b + kSsppCdpCntlOff,   savedCdp[i]);
+                dpu.write(b + GaokunDsiProbe::kSsppUbwcErrOff,kUbwcErrClearBit);
+            }
             for(unsigned k=0;k<8;++k) dpu.write(q+kPhaseRegs[k],P.phase[k]);
             dpu.write(q + kQseedPreloadOff,                   P.qseedPreload);
             dpu.write(q + kQseedSrcSizeYOff,                  P.qseedSrcY);
@@ -617,12 +707,12 @@ class Scanout {
                     } else {
                         trace.wait|=64U;
                         const bool ok=matchesUbwcSlot(target,&trace);
-                        if constexpr(Compact) blend[owned ? 1 : 0]=trace.blend;
+                        blend[owned ? 1 : 0]=trace.blend;
                         // #90245 used the preflight error counters on a mismatch.
                         // Sample sticky status before the restore, without W1C.
                         const bool clean=checkNoUbwcErrors();
                         if(!ok || !clean) {
-                            if constexpr(Compact)failedLatch=trace;
+                            failedLatch=trace;
                             setError(clean ? Error::Readback : Error::UbwcDecodeErr);
                             return false;
                         }
@@ -662,6 +752,7 @@ class Scanout {
         front = queued;
         queued = 2U;
         blocked = false;
+        intervals.observe(armFrame, s.master);
         bump(flips);
         return true;
     }
@@ -860,7 +951,13 @@ public:
         return true;
     }
 
+    packed::LatchIntervals intervals{};
     bool poll() { return settle(); }
+    bool readyForTiming() {
+        Scan s{};
+        return owned && lastError()==Error::None && drain() && waitIdle(s) &&
+               !(s.flush & (1U<<31)) && matchesUbwcSlot(front) && checkNoUbwcErrors();
+    }
 
     // The first observation only proves latch. Wait a full additional scan
     // before reading the decode status. Do not infer a pixel CRC from it.
@@ -935,7 +1032,16 @@ public:
 
     // Restore exact pre-UBWC linear Dual-VIG registers (and MDSS_UBWC_STATIC if restoreMdssHbb=true).
     bool restore(bool restoreMdssHbb = false) {
-        if (queued != 2U && !drain()) return false;
+        if (queued != 2U) {
+            if (lastError() == Error::None) {
+                if (!drain()) return false;
+            } else {
+                Scan s{};
+                (void)waitIdle(s);
+                queued = 2U;
+                blocked = false;
+            }
+        }
         if (!owned && !blocked && front == 2U) {
             if constexpr(!Compact) if (restoreMdssHbb && savedMdss.valid && savedMdss.modified) {
                 mdss.write(GaokunDsiProbe::kMdssUbwcStaticOff, savedMdss.ubwcStatic);

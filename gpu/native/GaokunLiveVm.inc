@@ -1,7 +1,7 @@
 // Included in the staged NativeAdrenoVm class, under its existing driver gate.
 // The first allocation window belongs to the compositor. No new source PTEs.
 #if GK3_MAIN
-IOReturn installScanPair();
+IOReturn installScanPair(bool ubwcFull=false);
 #endif
 // Validate one non-coherent mapping for a specific CPU attribute on every
 // access. A normal WB CPU view must still run full software maintenance.

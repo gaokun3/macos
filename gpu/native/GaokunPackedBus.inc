@@ -71,3 +71,33 @@ struct TrialBus {
         reinterpret_cast<volatile uint32_t *>(bus.window->getVirtualAddress())[off/4]=value;
     }
 };
+
+// Whitelisted adapter for full-screen 32-bit UBWC 4.0 double-buffered DPU scanout.
+struct FullUbwcBus {
+    PackedBus &bus;
+    uint32_t oldMeta[2]{};
+    bool metaSaved=false;
+    explicit FullUbwcBus(PackedBus &b):bus(b) {}
+    void snapshotOldMeta() {
+        if(metaSaved || !bus.window)return;
+        for(unsigned i=0;i<2;i++)
+            oldMeta[i]=bus.read(GaokunDpuProbe::kVigBase+i*GaokunDpuProbe::kSsppStride+
+                                dpu_ubwc_rot::kSsppSrc2AddrOff);
+        metaSaved=true;
+    }
+    static uint64_t us(){return PackedBus::us();}
+    static void pause(){PackedBus::pause();}
+    static void barrier(){PackedBus::barrier();}
+    uint32_t read(unsigned off) const {return bus.read(off);}
+    void write(unsigned off,uint32_t value) {
+        using namespace GaokunDpuProbe;
+        using namespace dpu_ubwc_rot;
+        if(!bus.window || !fullUbwcWriteAllowed(off,value))return;
+        for(unsigned i=0;i<2;i++) {
+            const unsigned base=kVigBase+i*kSsppStride;
+            if(off==base+kSsppSrc2AddrOff && value!=oldMeta[i] &&
+               value!=fullUbwcSurface(0).flagIova && value!=fullUbwcSurface(1).flagIova)return;
+        }
+        reinterpret_cast<volatile uint32_t *>(bus.window->getVirtualAddress())[off/4]=value;
+    }
+};

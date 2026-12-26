@@ -166,3 +166,37 @@
 +            } else if(gaokun_live_return(false))copied=half ?
                  gkpanel::reduce<uint64_t>(dst,bootMapping->getLength(),video.v_rowBytes,src,
                      allocation,sourceStride,width,height,halfTable(),lit) :
+@@ -2132,6 +2132,12 @@ public:
+         word(36,vTotal);word(40,height);word(44,6);word(48,14);word(52,3);word(56,hz<<16);
+         word(68,(uint32_t)((uint64_t)hTotal*vTotal*hz));
+         OSObject *timing=native_legacy_ioav_timing(timingData,2,4);
++        OSObject *timing120=nullptr;
++        if(hz==60) {
++            word(56,120u<<16);
++            word(68,(uint32_t)((uint64_t)hTotal*vTotal*120u));
++            timing120=native_legacy_ioav_timing(timingData,2,4);
++        }
+         OSObject *color=native_legacy_ioav_color(2,8,0,0,0,16,false,nullptr,nullptr,nullptr,nullptr);
+         OSDictionary *attributes=OSDictionary::withCapacity(16),*product=OSDictionary::withCapacity(8),*chromaticity=OSDictionary::withCapacity(3);
+         OSDictionary *white=point(20493,21561),*transport=OSDictionary::withCapacity(2),*source=OSDictionary::withCapacity(5),*scaling=OSDictionary::withCapacity(2);
+@@ -2147,6 +2153,11 @@ public:
+             ident(color,kDisplayColorID);ident(timing,kDisplayTimingID);
+             if(!colors->setObject(color) || !timingColors->setObject(color) || !timings->setObject(timing))break;
+             native_legacy_ioav_timing_colors(timing,timingColors);
++            if(timing120) {
++                ident(timing120,kDisplayTimingID+1);
++                if(timings->setObject(timing120))
++                    native_legacy_ioav_timing_colors(timing120,timingColors);
++            }
+             if(!putString(product,"ManufacturerID","UNX") || !putNumber(product,"ProductID",0) || !putNumber(product,"SerialNumber",0) ||
+                !putString(product,"ProductName","UniXNU Display"))break;
+             if(!putPoint(chromaticity,"Red",41943,21627) || !putPoint(chromaticity,"Green",19661,39322) ||
+@@ -2173,7 +2184,7 @@ public:
+         } while(false);
+         OSSafeReleaseNULL(attributes);OSSafeReleaseNULL(product);OSSafeReleaseNULL(chromaticity);OSSafeReleaseNULL(white);
+         OSSafeReleaseNULL(transport);OSSafeReleaseNULL(source);OSSafeReleaseNULL(scaling);OSSafeReleaseNULL(colors);
+-        OSSafeReleaseNULL(timings);OSSafeReleaseNULL(timingColors);OSSafeReleaseNULL(color);OSSafeReleaseNULL(timing);
++        OSSafeReleaseNULL(timings);OSSafeReleaseNULL(timingColors);OSSafeReleaseNULL(color);OSSafeReleaseNULL(timing);OSSafeReleaseNULL(timing120);
+         return done;
+     }
+     // The display's container identifier, as macOS ties a touch screen to its display: WindowServer (WSHIDDisplayEventListener) takes
