@@ -33,9 +33,9 @@ OSDefineMetaClassAndStructors(GaokunNvmeBlock, IOBlockStorageDevice)
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" { uint32_t gk_storage_verified; }
 #if GK3_SHARED_APFS
-bool GaokunNvme::sharedMutable(uint64_t lba,uint64_t count) {
+bool GaokunNvme::sharedMutable(uint64_t base,uint64_t lba,uint64_t count) {
     if (!GkImages::gk_image_hashes) return false;
-    auto hit=GkShared::next(GkImages::volumes,GkImages::gk_image_hashes,kDataLba,lba);
+    auto hit=GkShared::next(GkImages::volumes,GkImages::gk_image_hashes,base,lba);
     return hit.first>=lba && hit.first-lba>=count;
 }
 #endif
@@ -252,7 +252,7 @@ const char *startLog(GaokunNvme::Queue<Bus> &q) {
     }
     logMMIO = reinterpret_cast<volatile uint32_t *>(q.bus.window->getVirtualAddress());
     journal = {next, next, q.r.dma[15], q.r.nsid, 0, q.pages + 13 * 1024,
-               q.pages + 14 * 1024, reinterpret_cast<Log::Record *>(q.pages + 15 * 1024)};
+               q.pages + 14 * 1024, reinterpret_cast<Log::Record *>(q.pages + 15 * 1024), q.r.logFile};
     LogIO io{LogIO::ms() + 500};
     constexpr char title[] = "Gaokun3 " GK3_RELEASE " macOS 27.3 " GK3_OS_BUILD;
     memcpy(journal.out->text, title, sizeof title - 1);
@@ -260,7 +260,7 @@ const char *startLog(GaokunNvme::Queue<Bus> &q) {
         setLogState("start-error");
         return nullptr;
     }
-    if (auto error = q.read(Log::file + 8*(1+(next-1)%Log::records),8)) return error;
+    if (auto error = q.read(q.r.logFile + 8*(1+(next-1)%Log::records),8)) return error;
     if (memcmp(q.pages+2048,journal.out,4096) || !journal.drain(io,consoleStream)) {
         setLogState("verify-error");
         return nullptr;
@@ -465,6 +465,7 @@ extern "C" void gaokun_log_transition(const char *phase) {
 namespace {
 
 GaokunNvme::Report report = {};
+unsigned publishedEspSlot = 0;
 constexpr char pending[] = "pending";
 const char *status = nullptr;
 constexpr char registered[] = "registered";
@@ -482,6 +483,7 @@ const char *publish(GaokunNvme::Report &r, uint32_t *pages) {
     if (auto error=startLog(queue)) return error;
     struct Lifetime {
         ~Lifetime() {
+            __atomic_store_n(&publishedEspSlot, 0U, __ATOMIC_RELEASE);
             __atomic_store_n(&logging, 0, __ATOMIC_RELEASE);
             while (__atomic_test_and_set(&recording, __ATOMIC_ACQUIRE)) IOSleep(1);
             __atomic_clear(&recording, __ATOMIC_RELEASE);
@@ -512,6 +514,7 @@ const char *publish(GaokunNvme::Report &r, uint32_t *pages) {
            r.model, r.mapped, (unsigned long long)r.blocks, r.sector, r.partitions,
            r.writeEnable ? 1U : 0U, r.writeSlot,
            (unsigned long long)r.writeStart, (unsigned long long)r.writeBlocks);
+    __atomic_store_n(&publishedEspSlot, r.espSlot, __ATOMIC_RELEASE);
     device->registerService(kIOServiceAsynchronous);
     const char *failure = device->serve(queue, requests, servedReadBytes, servedWriteBytes);
     printf("[GAOKUN-NVME] serve exited: %s\n", failure ? failure : "ok");
@@ -955,5 +958,9 @@ extern "C" void gaokun_nvme_probe(void) {
 extern "C" bool gaokun_data_provider(IOService *);
 extern "C" bool gaokun_data_provider(IOService *s) {
     return s && s==__atomic_load_n(&GkImages::provider,__ATOMIC_ACQUIRE) &&
-        report.writeEnable && report.writeSlot==GaokunNvme::kDataSlot && report.systemMask==7;
+        report.writeEnable && report.writeSlot!=0 && report.systemMask==7;
+}
+
+extern "C" unsigned gaokun_nvme_esp_slot(void) {
+    return __atomic_load_n(&publishedEspSlot, __ATOMIC_ACQUIRE);
 }

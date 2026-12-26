@@ -31,7 +31,7 @@ inline bool setup() {
 template<class Q> const char *read(Q &q,uint64_t lba,uint64_t count,
                                   const uint8_t **src,unsigned &n) {
 #if GK3_SHARED_APFS
-    auto hit=GkShared::next(volumes,gk_image_hashes,GaokunNvme::kDataLba,lba);
+    auto hit=GkShared::next(volumes,gk_image_hashes,q.r.writeStart,lba);
     if (hit.first<=lba) {
         if (!hit.sectors || hit.sectors>sectors || lba-hit.first>=hit.sectors) return "image-range";
         auto &slot=cached[(hit.first/8)%entries];

@@ -61,18 +61,23 @@ const char *probeGpt(Bus &bus, Report &r, uint32_t *pages) {
     const uint32_t expected = data[4];
     data[4] = 0;
     if (~crc32Update(UINT32_MAX, bytes, size) != expected) return "header-crc";
-    r.headerOk = true;
     const uint64_t first = wordPair(data + 10), last = wordPair(data + 12), table = wordPair(data + 18);
     const uint32_t count = data[20], stride = data[21], arrayCrc = data[22];
     if (stride != 128 || !count || count > 1024) return "entry-format";
-    unsigned remaining = count * stride;
+    const unsigned entryBytes = count * stride;
+    unsigned remaining = entryBytes;
     const unsigned sectors = (remaining + r.sector - 1) / r.sector;
-    if (first > last || last >= r.blocks - 1 || table < 2 || table >= first ||
+    if (r.blocks<68 || first > last || last >= r.blocks - 1 || table < 2 || table >= first ||
         sectors > first - table || sectors > r.blocks - 2 - last) return "layout";
+    uint8_t diskGuid[16];
+    memcpy(diskGuid, bytes + 56, sizeof(diskGuid));
+    r.headerOk = true;
 
     uint64_t rwLo = 0, rwBlocks = 0;
     uint32_t rwSlot = 0;
     r.rwMatches = 0;
+    r.espStart = r.espSlot = r.logCluster = r.logFile = 0;
+    r.espWritable = false;
     r.logEsp = false;
     r.systemMask = 0;
     r.writeEnable = false;
@@ -91,17 +96,20 @@ const char *probeGpt(Bus &bus, Report &r, uint32_t *pages) {
             if (lo < first || hi > last || lo > hi) return "entry-range";
             const unsigned slot = (i * r.sector + j * 4) / stride + 1;
             const uint8_t *eb = reinterpret_cast<const uint8_t *>(data + j);
-            if (slot == 5 && wordPair(data + j) == 0x11d2f81fc12a7328ULL &&
+            if (wordPair(data + j) == 0x11d2f81fc12a7328ULL &&
                 wordPair(data + j + 2) == 0x3bc93ec9a0004bbaULL &&
                 wordPair(data + j + 4) == 0x422d031c2064b796ULL &&
-                wordPair(data + j + 6) == 0x5c2d83e531a3fcbaULL) r.logEsp = true;
+                wordPair(data + j + 6) == 0x5c2d83e531a3fcbaULL) {
+                if (r.logEsp || hi-lo+1!=Log::espSize) return "invalid-esp";
+                r.logEsp=true;
+                r.espStart=lo;
+                r.espSlot=slot;
+            }
             if (r.partitions < kMaxParts)
                 r.parts[r.partitions] = {lo, hi - lo + 1, slot, nullptr};
             ++r.partitions;
 #if GK3_SHARED_APFS
-            if (slot>=7 && slot<=9) return "stale-split-layout";
-            if (slot==kDataSlot && lo==kDataLba && dataSizeAllowed(hi-lo+1) &&
-                appleApfsType(data+j) && isMacosDataName(eb) && !memcmp(eb+16,GkImages::storeGuid,16)) {
+            if (appleApfsType(data+j) && isMacosDataName(eb) && !memcmp(eb+16,GkImages::storeGuid,16)) {
 #else
             if (slot>=6 && slot<=8) {
                 const auto &im=GkImages::volumes[slot-6];
@@ -123,13 +131,42 @@ const char *probeGpt(Bus &bus, Report &r, uint32_t *pages) {
         remaining -= used;
     }
     r.arrayOk = (~crc == arrayCrc);
-    if (!r.arrayOk || !r.protective) return r.arrayOk ? "gpt-ok" : "array-crc";
+    if (!r.arrayOk) return "array-crc";
+
+    // Verify the backup GPT before allowing any write capability. The primary
+    // header's BackupLBA/last-usable checks alone do not authenticate the copy
+    // that firmware may fall back to after an interrupted metadata update.
+    const uint64_t backupHeaderLba = r.blocks - 1;
+    const uint64_t backupTableLba = backupHeaderLba - sectors;
+    if ((err = q.read(backupHeaderLba))) return err;
+    const uint32_t backupExpected = data[4];
+    if (memcmp(bytes, "EFI PART", 8) || data[3] != size ||
+        wordPair(data + 6) != backupHeaderLba || wordPair(data + 8) != 1 ||
+        wordPair(data + 10) != first || wordPair(data + 12) != last ||
+        memcmp(bytes + 56, diskGuid, sizeof(diskGuid)) ||
+        wordPair(data + 18) != backupTableLba || data[20] != count ||
+        data[21] != stride || data[22] != arrayCrc) return "backup-header-fields";
+    data[4] = 0;
+    if (~crc32Update(UINT32_MAX, bytes, size) != backupExpected) return "backup-header-crc";
+    uint32_t backupCrc = UINT32_MAX;
+    unsigned backupRemaining = entryBytes;
+    for (unsigned i = 0; i < sectors; ++i) {
+        if ((err = q.read(backupTableLba + i))) return err;
+        const unsigned used = backupRemaining < r.sector ? backupRemaining : r.sector;
+        backupCrc = crc32Update(backupCrc, bytes, used);
+        backupRemaining -= used;
+    }
+    if (~backupCrc != arrayCrc) {
+        r.arrayOk = false;
+        return "backup-array-crc";
+    }
+    if (!r.protective) return "gpt-ok";
 
     #if !GK3_SHARED_APFS
     if (r.systemMask != 7) return "layout-mismatch";
 #endif
     if (r.partitions>kMaxParts || !r.logEsp ||
-        rwSlot!=kDataSlot || r.rwMatches!=1) return "layout-mismatch";
+        !rwSlot || r.rwMatches!=1) return "layout-mismatch";
     for (unsigned i=0;i<r.partitions;++i) {
         const auto &a=r.parts[i];
         for (unsigned j=0;j<i;++j) {
@@ -139,7 +176,9 @@ const char *probeGpt(Bus &bus, Report &r, uint32_t *pages) {
     }
     // Enable writes ONLY on the unique, non-overlapping Apple_APFS "macOS-Data" container
     // when explicitly requested by gaokun-nvme-rw=1 and verified to hold NXSB superblock.
-    if (r.rwRequested && r.partitions <= kMaxParts && r.rwMatches == 1 && rwSlot == kDataSlot && dataSizeAllowed(rwBlocks)) {
+    if (!r.rwRequested) return "shared-store-disabled";
+    if (rwBlocks!=kSharedImageSectors) return "store-size";
+    if (r.rwRequested && r.partitions <= kMaxParts && r.rwMatches == 1 && rwSlot && rwBlocks==kSharedImageSectors) {
         bool overlap = false;
         for (uint32_t i = 0; i < r.partitions; ++i) {
             const auto &p = r.parts[i];

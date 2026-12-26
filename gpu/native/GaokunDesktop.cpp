@@ -15,6 +15,7 @@
 #include <mach/kmod.h>
 #include <kern/clock.h>
 #include <libkern/c++/OSSymbol.h>
+#include <sys/errno.h>
 #if GK3_MAIN
 #include <mach/mach_time.h>
 #include "GaokunCache.h"
