@@ -200,8 +200,8 @@ bool normalDram(const Memory *m,uint64_t base,uint64_t size,unsigned normal,
         const auto &s=m->spans()[n];
         if(s.offset!=cursor || !s.bytes || s.bytes>m->bytes()-cursor ||
            ((s.physical|s.bytes)&alignmentMask))return reject(InvalidBacking);
-        if(s.physical<base || s.bytes>size || s.physical-base>size-s.bytes ||
-           s.physical>UINT64_MAX-s.bytes)return reject(Physical);
+        if(s.physical>UINT64_MAX-s.bytes)return reject(Physical);
+        if(size && (s.physical<base || s.bytes>size || s.physical-base>size-s.bytes))return reject(Physical);
         if(profile && ((s.physical|s.bytes)&16383))split=true;
         const uint64_t last=(s.physical+s.bytes-1)>>14;
         for(uint64_t pn=s.physical>>14;pn<=last;pn++) {

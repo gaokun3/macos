@@ -8,8 +8,8 @@
 +extern "C" bool gaokun_normal_dram(const NativeAdrenoMemory *m) {
 +    auto *diag=m && m->imported() && gkcache::stats.liveInputBytes &&
 +               m->bytes()==gkcache::stats.liveInputBytes ? &gkcache::stats : nullptr;
-+    return gkcache::normalDram(m,gPhysBase,gPhysSize,VM_WIMG_DEFAULT,VM_WIMG_WCOMB,
-+        [](uint64_t pn){return pmap_cache_attributes(ppnum_t(pn))&VM_WIMG_MASK;},diag);
++    return gkcache::normalDram(m,0,0,VM_WIMG_DEFAULT,VM_WIMG_WCOMB,
++        [](uint64_t pn){return pmap_valid_page(ppnum_t(pn))?(pmap_cache_attributes(ppnum_t(pn))&VM_WIMG_MASK):~0u;},diag);
 +}
  /* Time and bytes of every CPU cache maintenance pass (the board page shows them per submission), and the pages user BOs made
   * write-combined: [0] ticks, [1] bytes, [2] longest pass in ticks, [3] passes, [4] write-combined pages now. */

@@ -7,16 +7,16 @@
 +extern "C" bool gaokun_wc_pages(const NativeAdrenoMemory *m) {
 +    // Stricter than Adreno740 NativeAdrenoPagesUncached: reject device
 +    // memory, partial CPU pages and any attribute other than exact WCOMB.
-+    return gkcache::wcPages(m,gPhysBase,gPhysSize,VM_WIMG_WCOMB,VM_WIMG_DEFAULT,
-+        [](uint64_t pn){return pmap_cache_attributes(ppnum_t(pn))&VM_WIMG_MASK;},
++    return gkcache::wcPages(m,0,0,VM_WIMG_WCOMB,VM_WIMG_DEFAULT,
++        [](uint64_t pn){return pmap_valid_page(ppnum_t(pn))?(pmap_cache_attributes(ppnum_t(pn))&VM_WIMG_MASK):~0u;},
 +        gkcache::wcAudit);
 +}
 +extern "C" bool gaokun_sw_pages(const NativeAdrenoMemory *);
 +extern "C" bool gaokun_sw_pages(const NativeAdrenoMemory *m) {
 +    // CPU WB on a non-coherent GPU mapping. Never a cache skip. Avoid
 +    // counting these repeated checks as new WB-IS imports.
-+    return gkcache::normalDram(m,gPhysBase,gPhysSize,VM_WIMG_DEFAULT,VM_WIMG_WCOMB,
-+        [](uint64_t pn){return pmap_cache_attributes(ppnum_t(pn))&VM_WIMG_MASK;},nullptr,16383);
++    return gkcache::normalDram(m,0,0,VM_WIMG_DEFAULT,VM_WIMG_WCOMB,
++        [](uint64_t pn){return pmap_valid_page(ppnum_t(pn))?(pmap_cache_attributes(ppnum_t(pn))&VM_WIMG_MASK):~0u;},nullptr,16383);
 +}
  extern "C" bool gaokun_normal_dram(const NativeAdrenoMemory *m) {
      auto *diag=m && m->imported() && gkcache::stats.liveInputBytes &&

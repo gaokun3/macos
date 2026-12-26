@@ -1,6 +1,14 @@
 --- a/NativeAdrenoCpu.cpp
 +++ b/NativeAdrenoCpu.cpp
-@@ -36,8 +36,8 @@
+@@ -5,6 +5,7 @@
+ #include <mach/vm_param.h>
+ #include <kern/clock.h>
+ #include <vm/memory_types.h>
++extern "C" boolean_t pmap_valid_page(ppnum_t pn);
+ extern "C" vm_offset_t phystokv(uint64_t pa);
+ extern "C" uint64_t gPhysBase,gPhysSize;   /* the physical range phystokv covers (the kernel's own DRAM); anything else panics in phystokv */
+ extern "C" void pmap_set_cache_attributes(ppnum_t pn,unsigned int cacheattr);
+@@ -36,8 +37,8 @@ IOReturn NativeAdrenoQueryCpu4K(NativeAdrenoCpuState *out)
      out->kernel_page_bytes=page_size;
      out->kernel_map_page_bytes=vm_map_page_size(kernel_map);
      enable_preemption();
@@ -11,7 +19,7 @@
          (out->sctlr&1) && (out->ttbr1&UINT64_C(0x0000fffffffff000));
      return native?kIOReturnSuccess:kIOReturnUnsupported;
  }
-@@ -66,7 +66,14 @@
+@@ -66,7 +67,14 @@ static IOReturn maintainOwnedPages(void *mapping,size_t bytes,NativeAdrenoCacheO
  IOReturn NativeAdrenoMaintainOwnedPages(void *mapping,size_t bytes,NativeAdrenoCacheOperation op)
  {
      const uint64_t began=mach_absolute_time();
@@ -27,14 +35,25 @@
      if(!status)noteMaintenance(began,bytes);
      return status;
  }
-@@ -115,13 +122,13 @@
+@@ -88,7 +96,7 @@ IOReturn NativeAdrenoMaintainPhysicalPages(uint64_t physical,size_t bytes,Native
+              * uncached (kIOMapInhibitCache), no cache line of it exists to maintain, and phystokv would panic on it (int-080: illegal PA
+              * 0xb8000000). */
+             const uint64_t page=physical+offset;
+-            if(page<gPhysBase || page-gPhysBase>=gPhysSize)continue;
++            if(!pmap_valid_page((ppnum_t)(page>>14)))continue;
+             const vm_offset_t alias=phystokv(page);
+             if(!alias) {__asm__ volatile("dsb sy":::"memory");enable_preemption();return kIOReturnUnsupported;}
+             for(uintptr_t address=alias,end=alias+4096;address<end;address+=line) {
+@@ -115,13 +123,14 @@ IOReturn NativeAdrenoSetPagesCacheMode(const NativeAdrenoPhysicalSpan *spans,siz
      uint64_t pages=0;
      for(size_t i=0;i<count;++i) {
          const NativeAdrenoPhysicalSpan &span=spans[i];
 -        if(!span.bytes || ((span.physical|span.bytes)&4095) || span.physical>UINT64_MAX-span.bytes ||
-+        if(!span.bytes || (span.physical&16383) || (span.bytes&4095) || span.physical>UINT64_MAX-span.bytes ||
-             span.physical<gPhysBase || span.physical+span.bytes-gPhysBase>gPhysSize)return kIOReturnBadArgument;
+-            span.physical<gPhysBase || span.physical+span.bytes-gPhysBase>gPhysSize)return kIOReturnBadArgument;
 -        pages+=span.bytes/4096;
++        if(!span.bytes || (span.physical&16383) || (span.bytes&4095) || span.physical>UINT64_MAX-span.bytes)return kIOReturnBadArgument;
++        for(uint64_t offset=0;offset<span.bytes;offset+=16384)
++            if(!pmap_valid_page((ppnum_t)((span.physical+offset)>>14)))return kIOReturnBadArgument;
 +        pages+=(span.bytes+16383)/16384;
      }
      for(size_t i=0;i<count;++i)
@@ -45,15 +64,17 @@
      if(write_combined)__atomic_fetch_add(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
      else __atomic_fetch_sub(&native_adreno_cache_stats[4],pages,__ATOMIC_RELAXED);
      return kIOReturnSuccess;
-@@ -132,10 +139,10 @@
+@@ -132,10 +141,11 @@ IOReturn NativeAdrenoReassertWriteCombined(const NativeAdrenoPhysicalSpan *spans
      const uint64_t began=mach_absolute_time();
      for(size_t i=0;i<count;++i) {
          const NativeAdrenoPhysicalSpan &span=spans[i];
 -        if(!span.bytes || ((span.physical|span.bytes)&4095) || span.physical>UINT64_MAX-span.bytes ||
-+        if(!span.bytes || (span.physical&16383) || (span.bytes&4095) || span.physical>UINT64_MAX-span.bytes ||
-             span.physical<gPhysBase || span.physical+span.bytes-gPhysBase>gPhysSize)return kIOReturnBadArgument;
+-            span.physical<gPhysBase || span.physical+span.bytes-gPhysBase>gPhysSize)return kIOReturnBadArgument;
 -        for(uint64_t offset=0;offset<span.bytes;offset+=4096) {
 -            const ppnum_t pn=(ppnum_t)((span.physical+offset)>>12);
++        if(!span.bytes || (span.physical&16383) || (span.bytes&4095) || span.physical>UINT64_MAX-span.bytes)return kIOReturnBadArgument;
++        for(uint64_t offset=0;offset<span.bytes;offset+=16384)
++            if(!pmap_valid_page((ppnum_t)((span.physical+offset)>>14)))return kIOReturnBadArgument;
 +        for(uint64_t offset=0;offset<span.bytes;offset+=16384) {
 +            const ppnum_t pn=(ppnum_t)((span.physical+offset)>>14);
              /* From the default attribute the pmap also cleans and invalidates the page (pmap_sync_wimg), so lines a cacheable view
