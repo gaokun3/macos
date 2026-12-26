@@ -3,6 +3,7 @@
 // The physical cover binds at the USB interface, before the generic HID
 // probe. No GET_REPORT is ever forwarded, no other HID personality is edited.
 #include "OriginalHidDeviceABI.h"
+#include "GaokunUsb.h"
 #include "GaokunCoverDescriptor.inc"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOCatalogue.h>
@@ -34,12 +35,22 @@ bool gaokun_cover_bind();
 IOBufferMemoryDescriptor *gaokun_cover_rx_buffer(void);
 void gaokun_hid_stats(char *,size_t);
 void gaokun_cover_input_stats(char *,size_t);
-// Exact nonvirtual calls. No private layout, virtual slot, or PAC guess.
+typedef void (*UsbCompAction)(void *,void *,IOReturn,uint32_t);
+struct UsbCompletion {
+    void *owner;
+    UsbCompAction action;
+    void *parameter;
+};
+// Exact nonvirtual calls. Verified against 26C62 symbols via cover_abi.py.
 IOReturn control(IOService *,Request &,void *,uint32_t &,uint32_t)
     __asm__("__ZN18IOUSBHostInterface13deviceRequestERN11StandardUSB13DeviceRequestEPvRjj");
 OSObject *copyInPipe(IOService *,uint8_t) __asm__("__ZN18IOUSBHostInterface8copyPipeEh");
-IOReturn receive(OSObject *,IOMemoryDescriptor *,uint32_t,uint32_t &,uint32_t)
-    __asm__("__ZN13IOUSBHostPipe2ioEP18IOMemoryDescriptorjRjj");
+IOBufferMemoryDescriptor *createIfBuf(IOService *,IOOptionBits,mach_vm_size_t)
+    __asm__("__ZN18IOUSBHostInterface14createIOBufferEjy");
+IOReturn setIfIdle(IOService *,uint32_t) __asm__("__ZN18IOUSBHostInterface13setIdlePolicyEj");
+IOReturn setPipeIdle(OSObject *,uint32_t) __asm__("__ZN13IOUSBHostPipe13setIdlePolicyEj");
+IOReturn receiveAsync(OSObject *,IOMemoryDescriptor *,uint32_t,UsbCompletion *,uint32_t)
+    __asm__("__ZN13IOUSBHostPipe2ioEP18IOMemoryDescriptorjP19IOUSBHostCompletionj");
 IOReturn cancelIn(OSObject *,uint32_t,IOReturn,IOService *)
     __asm__("__ZN13IOUSBHostPipe5abortEjiP9IOService");
 }
@@ -50,6 +61,9 @@ constexpr uint8_t consumer[]={
     0x15,0,0x25,1,0x75,1,0x95,4,0x81,2,0x75,4,0x95,1,0x81,3,0xc0};
 unsigned bound,keys,pads,errors,blocked,regs,buttonEvents,ready;
 unsigned seen,configured,padFrames,scrolls,buttonEdges,setupFaults,pipeError;
+unsigned rxPkts,rx0Pkts,lastRxLen,epIf2,epIf0,ep2Mask,devStsInfo,rd0Len,rd2Len;
+IOService *gIf0Ref=nullptr;
+uint8_t gInputModeId=0x0a,gSwitchId=0x0b;
 static_assert(WN8030_KEYBOARD_REPORT==9 && WN8030_POINTER_REPORT==8 &&
               WN8030_TOUCHPAD_FINGERS==3 && WN8030_TOUCHPAD_REPORT==21);
 void bump(unsigned &v){__atomic_add_fetch(&v,1u,__ATOMIC_RELAXED);}
@@ -121,6 +135,8 @@ class GaokunCoverIf final:public IOService {
     OSDeclareDefaultStructors(GaokunCoverIf)
     GaokunBoardHid *hid=nullptr;
     OSObject *pipe=nullptr;
+    IOBufferMemoryDescriptor *rxBuf=nullptr;
+    IOService *ifaceRef=nullptr;
     unsigned stopping=0;
     bool opened=false;
     bool aux=false;
@@ -146,13 +162,44 @@ class GaokunCoverIf final:public IOService {
             else __atomic_fetch_or(&setupFaults,bit,__ATOMIC_RELEASE);
             return !p->isInactive() && !get(stopping);
         };
-        if(!step(1,{0,1,1,0,0}))return false;  // CLEAR_FEATURE DEVICE_REMOTE_WAKEUP
-        if(i==0)return step(2,{0x21,10,0,0,0});
-        // R35 12d1:10b8 interface 2: Report protocol, idle off, Precision
-        // Touchpad Input Mode and Selective Reporting. Keep interrupt IN live.
-        uint8_t mode[]={0x0a,3},sw[]={0x0b,3};
-        return step(4,{0x21,11,1,2,0}) && step(8,{0x21,10,0,2,0}) &&
-            step(16,{0x21,9,0x030a,2,2},mode) && step(32,{0x21,9,0x030b,2,2},sw);
+        if(auto *dev=p->getProvider()) {
+            dev->setProperty("kUSBRemoteWakeOverride",false);
+            dev->setProperty("kUSBHostDevicePropertyRemoteWakeOverride",false);
+        }
+        // Read HID Report Descriptor (GET_DESCRIPTOR 0x2200) like Windows/Linux/R35 IOUSBHostHIDDevice;
+        // 12d1:10b8 firmware may gate Interrupt IN reporting until the report descriptor is fetched.
+        if(auto *rdBuf=static_cast<uint8_t *>(IOMalloc(1024))) {
+            bzero(rdBuf,1024);
+            uint32_t rdN=0;
+            Request rDesc={0x81,0x06,0x2200,uint16_t(i),uint16_t(i==2?679:256)};
+            (void)control(p,rDesc,rdBuf,rdN,1000);
+            if(i==0) __atomic_store_n(&rd0Len,rdN,__ATOMIC_RELEASE);
+            else {
+                __atomic_store_n(&rd2Len,rdN,__ATOMIC_RELEASE);
+                uint32_t curPage=0,curId=0;
+                for(uint32_t off=0;off<rdN;) {
+                    uint8_t b0=rdBuf[off];
+                    uint32_t sz=(b0&3u)==3u?4u:(b0&3u);
+                    if(b0==0xfe){if(off+2>=rdN)break; off+=3u+rdBuf[off+1]; continue;}
+                    if(off+1u+sz>rdN)break;
+                    uint32_t val=0;
+                    for(uint32_t k=0;k<sz;++k) val|=uint32_t(rdBuf[off+1u+k])<<(8u*k);
+                    uint8_t tag=b0&0xfcu;
+                    if(tag==0x04) curPage=val;
+                    else if(tag==0x84) curId=val;
+                    else if(tag==0x08) {
+                        if(curPage==0x0du && val==0x52u && curId) gInputModeId=uint8_t(curId);
+                        if(curPage==0x0du && val==0x57u && curId) gSwitchId=uint8_t(curId);
+                    }
+                    off+=1u+sz;
+                }
+            }
+            IOFree(rdBuf,1024);
+        }
+        // Exact R35 ordering: only set IDLE=0 at start (like IOUSBHostHIDDevice);
+        // run CLEAR_FEATURE + SET_PROTOCOL + InputMode=3 + Switch=3 in delayedWake AFTER EP1 IN is live!
+        if(i==0) return step(2,{0x21,10,0,0,0});
+        return step(8,{0x21,10,0,2,0});
     }
     void deliver(const uint8_t *b,unsigned n) {
         if(n==8 || (n==9 && b[0]==2)) {
@@ -216,30 +263,85 @@ class GaokunCoverIf final:public IOService {
         hid->send(emptyKeys,sizeof emptyKeys);
         hid->send(emptyPointer,sizeof emptyPointer);
     }
-    static void reader(void *ctx,wait_result_t) {
-        auto *self=static_cast<GaokunCoverIf *>(ctx);
-        thread_set_thread_name(current_thread(),"gaokun-cover-in");
-        auto *buf=gaokun_cover_rx_buffer();
-        if(buf) {
-            while(!get(self->stopping)) {
-                uint32_t n=0;
-                auto status=receive(self->pipe,buf,64,n,0);
-                if(get(self->stopping))break;
-                if(status || !n || n>64) {
-                    __atomic_store_n(&pipeError,unsigned(status?status:kIOReturnUnderrun),__ATOMIC_RELEASE);
-                    bump(errors);
-                    self->allUp();
-                    break;
-                }
-                __asm__ volatile("dmb oshld" ::: "memory");
-                self->deliver(static_cast<const uint8_t *>(buf->getBytesNoCopy()),n);
-                bzero(buf->getBytesNoCopy(),64);
+    bool submitAsync() {
+        if(get(stopping) || !pipe || !rxBuf) return false;
+        UsbCompletion comp{this, &GaokunCoverIf::onRxComplete, nullptr};
+        retain();
+        IOReturn rc=receiveAsync(pipe,rxBuf,64,&comp,0);
+        if(rc!=kIOReturnSuccess) {
+            if(!aux) {
+                __atomic_store_n(&pipeError,unsigned(rc),__ATOMIC_RELEASE);
+                bump(errors);
             }
-            bzero(buf->getBytesNoCopy(),64);
-            buf->release();
-        } else bump(errors);
-        self->keyboardState(false);
-        __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
+            release();
+            return false;
+        }
+        return true;
+    }
+    static void onRxComplete(void *owner,void *,IOReturn status,uint32_t n) {
+        auto *self=static_cast<GaokunCoverIf *>(owner);
+        if(!self) return;
+        if(!get(self->stopping)) {
+            if(status==kIOReturnSuccess && n && n<=64) {
+                __asm__ volatile("dmb oshld" ::: "memory");
+                if(self->aux) {
+                    bump(rx0Pkts);
+                } else {
+                    bump(rxPkts);
+                    __atomic_store_n(&lastRxLen,n,__ATOMIC_RELEASE);
+                    self->deliver(static_cast<const uint8_t *>(self->rxBuf->getBytesNoCopy()),n);
+                }
+                bzero(self->rxBuf->getBytesNoCopy(),64);
+                (void)self->submitAsync();
+            } else if(!self->aux) {
+                __atomic_store_n(&pipeError,unsigned(status?status:kIOReturnUnderrun),__ATOMIC_RELEASE);
+                bump(errors);
+                self->allUp();
+                self->keyboardState(false);
+                __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
+            }
+        }
+        self->release();
+    }
+    static void delayedWake(void *ctx,wait_result_t) {
+        auto *self=static_cast<GaokunCoverIf *>(ctx);
+        thread_set_thread_name(current_thread(),"gaokun-cover-wake");
+        IOSleep(1600);
+        if(!get(self->stopping) && self->ifaceRef && !self->ifaceRef->isInactive()) {
+            IOService *p=self->ifaceRef;
+            uint8_t st0[4]={}, st1[4]={}, pro[4]={};
+            uint32_t n=0;
+            Request rGetSt={0x80,0x00,0x0000,0x0000,2};
+            Request rClrRw={0x00,0x01,0x0001,0x0000,0};
+            Request rSetPr={0x21,0x0b,0x0001,0x0002,0};
+            Request rGetPr={0xa1,0x03,0x0000,0x0002,1};
+            Request rIdle0={0x21,0x0a,0x0000,0x0000,0};
+            Request rIdle2={0x21,0x0a,0x0000,0x0002,0};
+            uint8_t mode[2]={gInputModeId,3}, sw[2]={gSwitchId,3}, ledOff[2]={0x02,0x00};
+            Request rMode={0x21,0x09,uint16_t(0x0300u|gInputModeId),0x0002,2};
+            Request rSw  ={0x21,0x09,uint16_t(0x0300u|gSwitchId),0x0002,2};
+            Request rLed ={0x21,0x09,0x0202,0x0002,2};
+            n=0; (void)control(p,rGetSt,st0,n,1000);
+            n=0; IOReturn rcClr=control(p,rClrRw,nullptr,n,1000);
+            if(!rcClr) __atomic_fetch_or(&configured,1u,__ATOMIC_RELEASE);
+            n=0; (void)control(p,rGetSt,st1,n,1000);
+            n=0; IOReturn rcPr=control(p,rSetPr,nullptr,n,1000);
+            if(!rcPr) __atomic_fetch_or(&configured,4u,__ATOMIC_RELEASE);
+            n=0; (void)control(p,rGetPr,pro,n,1000);
+            IOSleep(250);
+            if(auto *p0=__atomic_load_n(&gIf0Ref,__ATOMIC_ACQUIRE)) {
+                if(!p0->isInactive()) { n=0; (void)control(p0,rIdle0,nullptr,n,1000); }
+            }
+            n=0; (void)control(p,rIdle2,nullptr,n,1000);
+            n=0; IOReturn rcM=control(p,rMode,mode,n,1000);
+            if(!rcM) __atomic_fetch_or(&configured,16u,__ATOMIC_RELEASE);
+            n=0; IOReturn rcS=control(p,rSw,sw,n,1000);
+            if(!rcS) __atomic_fetch_or(&configured,32u,__ATOMIC_RELEASE);
+            n=0; IOReturn rcLed=control(p,rLed,ledOff,n,1000);
+            unsigned flags=1u|(rcClr?2u:0u)|(rcLed?4u:0u);
+            unsigned info=(unsigned(st0[0])<<24)|(unsigned(st1[0])<<16)|(unsigned(pro[0])<<8)|flags;
+            __atomic_store_n(&devStsInfo,info,__ATOMIC_RELEASE);
+        }
         self->release();
         thread_terminate(current_thread());
     }
@@ -258,19 +360,50 @@ public:
         opened=true;
         unsigned i=prop(p,"bInterfaceNumber",2)?2:0;
         aux=i==0;
+        (void)setIfIdle(p,0);
         if(configure(p,i)) {
-            if(!i) {__atomic_fetch_or(&bound,1u,__ATOMIC_RELEASE);return true;}
-            pipe=copyInPipe(p,0x81);
+            if(!i) {
+                unsigned foundEp0=0;
+                for(unsigned ep=0x81; !pipe && ep<=0x87; ++ep) {
+                    pipe=copyInPipe(p,uint8_t(ep));
+                    if(pipe) foundEp0=ep;
+                }
+                __atomic_store_n(&epIf0,foundEp0,__ATOMIC_RELEASE);
+                __atomic_store_n(&gIf0Ref,p,__ATOMIC_RELEASE);
+                __atomic_fetch_or(&bound,1u,__ATOMIC_RELEASE);
+                if(pipe) {
+                    (void)setPipeIdle(pipe,0);
+                    rxBuf=createIfBuf(p,kIODirectionIn,64);
+                    if(!rxBuf) rxBuf=IOBufferMemoryDescriptor::withCapacity(64,kIODirectionIn);
+                    if(rxBuf) (void)submitAsync();
+                }
+                return true;
+            }
+            unsigned foundEp=0, emask=0;
+            for(unsigned ep=0x81; ep<=0x8f; ++ep) {
+                OSObject *cand=copyInPipe(p,uint8_t(ep));
+                if(cand) {
+                    emask|=(1u<<(ep&15u));
+                    if(!pipe) { pipe=cand; foundEp=ep; }
+                    else cand->release();
+                }
+            }
+            __atomic_store_n(&epIf2,foundEp,__ATOMIC_RELEASE);
+            __atomic_store_n(&ep2Mask,emask,__ATOMIC_RELEASE);
             if(pipe && (hid=GaokunBoardHid::make(this,true))) {
-                thread_t worker=nullptr;
-                retain();
+                (void)setPipeIdle(pipe,0);
+                rxBuf=createIfBuf(p,kIODirectionIn,64);
+                if(!rxBuf) rxBuf=gaokun_cover_rx_buffer();
+                ifaceRef=p;
                 __atomic_fetch_or(&bound,4u,__ATOMIC_RELEASE);
-                if(kernel_thread_start(reader,this,&worker)==KERN_SUCCESS) {
-                    thread_deallocate(worker);
+                if(rxBuf && submitAsync()) {
+                    thread_t waker=nullptr;
+                    retain();
+                    if(kernel_thread_start(delayedWake,this,&waker)==KERN_SUCCESS) thread_deallocate(waker);
+                    else release();
                     return true;
                 }
                 __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
-                release();
                 hid->terminate();
             }
         }
@@ -291,6 +424,7 @@ public:
     }
     void free() override {
         OSSafeReleaseNULL(hid);
+        OSSafeReleaseNULL(rxBuf);
         OSSafeReleaseNULL(pipe);
         IOService::free();
     }
@@ -317,22 +451,29 @@ extern "C" bool gaokun_input_init() {
 }
 extern "C" bool gaokun_cover_bind() {
     if(!__atomic_load_n(&ready,__ATOMIC_ACQUIRE))return false;
-    auto *p=OSDictionary::withCapacity(7);
-    auto *arr=OSArray::withCapacity(1);
-    auto str=[&](const char *key,const char *val){
-        auto *v=OSString::withCString(val);
-        bool ok=v && p->setObject(key,v);
-        OSSafeReleaseNULL(v); return ok;
+    auto *arr=OSArray::withCapacity(2);
+    if(!arr)return false;
+    auto addIf=[&](unsigned ifNum){
+        auto *p=OSDictionary::withCapacity(7);
+        auto str=[&](const char *key,const char *val){
+            auto *v=OSString::withCString(val);
+            bool ok=v && p->setObject(key,v);
+            OSSafeReleaseNULL(v); return ok;
+        };
+        auto num=[&](const char *key,unsigned val){
+            auto *v=OSNumber::withNumber(val,32);
+            bool ok=v && p->setObject(key,v);
+            OSSafeReleaseNULL(v); return ok;
+        };
+        bool ok=p && str("IOClass","GaokunCoverIf") && str("IOProviderClass","IOUSBHostInterface") &&
+            num("idVendor",0x12d1) && num("idProduct",0x10b8) &&
+            num("bConfigurationValue",1) && num("bInterfaceNumber",ifNum) &&
+            num("IOProbeScore",1000000) && arr->setObject(p);
+        OSSafeReleaseNULL(p);
+        return ok;
     };
-    auto num=[&](const char *key,unsigned val){
-        auto *v=OSNumber::withNumber(val,32);
-        bool ok=v && p->setObject(key,v);
-        OSSafeReleaseNULL(v); return ok;
-    };
-    bool ok=p && arr && str("IOClass","GaokunCoverIf") && str("IOProviderClass","IOUSBHostInterface") &&
-        num("idVendor",0x12d1) && num("idProduct",0x10b8) && num("bInterfaceClass",3) &&
-        num("IOProbeScore",1000000) && arr->setObject(p) && gIOCatalogue->addDrivers(arr,false);
-    OSSafeReleaseNULL(arr);OSSafeReleaseNULL(p);
+    bool ok=addIf(0) && addIf(2) && gIOCatalogue->addDrivers(arr,false);
+    OSSafeReleaseNULL(arr);
     if(ok)bump(regs);
     return ok;
 }
@@ -341,7 +482,8 @@ extern "C" void gaokun_hid_stats(char *s,size_t n) {
              get(keys),get(pads),get(errors),get(blocked),get(buttonEvents));
 }
 
+extern "C" unsigned gaokun_cover_rx_count(void) { return get(rxPkts) + get(rx0Pkts); }
 extern "C" void gaokun_cover_input_stats(char *s,size_t n) {
-    snprintf(s,n,"PAD seen=%u cfg=%u fail=%u raw=%u wheel=%u click=%u pipe=%x",
-        get(seen),get(configured),get(setupFaults),get(padFrames),get(scrolls),get(buttonEdges),get(pipeError));
+    snprintf(s,n,"PAD seen=%u cfg=%u rx=%u/%u epm=%x id=%x/%x st=%x pipe=%x",
+        get(seen),get(configured),get(rxPkts),get(rx0Pkts),get(ep2Mask),unsigned(gInputModeId),unsigned(gSwitchId),get(devStsInfo),get(pipeError));
 }
