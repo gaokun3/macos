@@ -151,6 +151,12 @@ def profile():
         not dest.is_symlink() and not (dest / "profile.toml").is_symlink(),
         "profile link",
     )
+    if '"com.apple.driver.AppleUSBAudio"' not in text and '"com.apple.iokit.IOUSBMassStorageDriver"' in text:
+        text = text.replace(
+            '"com.apple.iokit.IOUSBMassStorageDriver"',
+            '"com.apple.iokit.IOUSBMassStorageDriver", "com.apple.driver.AppleUSBAudio"',
+            1,
+        )
     (dest / "profile.toml").write_text(text)
 
 
