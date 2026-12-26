@@ -981,4 +981,24 @@ int qualifyMP(bool runCommand,Window &context,Window &stage2) {
     }
     return rc;
 }
+
+int externalRoute(unsigned index,unsigned active,bool claim,bool (*idle)(void *),void *hw) {
+    if(index>1 || active>3 || bool(active&(1u<<index))==claim || !idle)return -301;
+    Window s,b;
+    if(!mpCoherentActive() || !s.open(apps,0x2000,false) ||
+       !b.open(apps+aperture/2+100*4096,0x1000,true))return -300;
+    const unsigned slot=6u+index, smrOff=0x800u+4u*slot, s2crOff=0xc00u+4u*slot;
+    const unsigned expectSmr=index?0x80000860u:0x80000820u;
+    const unsigned from=claim?6u:100u, to=claim?100u:6u;
+    if(claim && (s.read(0x48) || !(b.read(0)&1u) || (b.read(0x58)&cbFaultBits)))return -302;
+    if(!idle(hw) || s.read(smrOff)!=expectSmr || s.read(s2crOff)!=from)return -303;
+    s.ptr[s2crOff/4]=to;
+    __asm__ volatile("dsb sy":::"memory");
+    if(s.read(s2crOff)!=to || (claim && s.read(0x48))) {
+        s.ptr[s2crOff/4]=from;
+        __asm__ volatile("dsb sy":::"memory");
+        return -304;
+    }
+    return 0;
+}
 }
