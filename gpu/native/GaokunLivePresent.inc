@@ -67,6 +67,76 @@ struct LivePanel {
 #if GK3_MAIN || defined(GK3_PACKED_TEST)
     PackedBus bus{};
     packed::Scanout<PackedBus> scan{bus};
+#if GK3_MAIN
+    bool ubwcScanRequested=false, ubwcFailed=false, ubwcFlagsInit[2]{false,false};
+    unsigned ubwcNextSlot=0;
+    uint32_t ubwcDbg[4]{};
+    FullUbwcBus fullUbwcBus{bus};
+    struct MdssUbwcBus {
+        IOMemoryMap *window = nullptr;
+        ~MdssUbwcBus() { if (window) window->release(); }
+        bool map(uint32_t address, uint32_t length) {
+            if (window) { window->release(); window = nullptr; }
+            IODeviceMemory *mem = IODeviceMemory::withRange(address, length);
+            window = mem ? mem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+            if (mem) mem->release();
+            return window && window->getVirtualAddress() && window->getPhysicalAddress()==address &&
+                   window->getLength()==length && (window->getMapOptions() & kIOMapCacheMask)==kIOMapInhibitCache;
+        }
+        uint32_t read(unsigned offset) const {
+            if (!window || (offset & 3U) || uint64_t(offset)+4 > window->getLength()) return UINT32_MAX;
+            const auto v = reinterpret_cast<volatile const uint32_t *>(window->getVirtualAddress())[offset / 4U];
+            __asm__ volatile("dsb ld" ::: "memory");
+            return v;
+        }
+        void write(unsigned offset, uint32_t value) const {
+            if (!window || (offset & 3U) || uint64_t(offset)+4 > window->getLength()) return;
+            if (offset != GaokunDsiProbe::kMdssUbwcStaticOff &&
+                offset != GaokunDsiProbe::kMdssUbwcCtrl2Off &&
+                offset != GaokunDsiProbe::kMdssUbwcPredOff) return;
+            reinterpret_cast<volatile uint32_t *>(window->getVirtualAddress())[offset / 4U] = value;
+            __asm__ volatile("dsb st" ::: "memory");
+        }
+    };
+    MdssUbwcBus fullUbwcMdss{};
+    dpu_ubwc_rot::Scanout<MdssUbwcBus, FullUbwcBus, false> ubwcScan{fullUbwcMdss, fullUbwcBus};
+    bool openFullUbwcMdss() {
+        return fullUbwcMdss.window || fullUbwcMdss.map(GaokunDpuProbe::kMdss0Base, GaokunDpuProbe::kMdss0Len);
+    }
+    void sampleUbwcBuf(unsigned physSlot) {
+        if(physSlot>1)return;
+        const uint32_t addr=dpu_ubwc_rot::fullUbwcBase(physSlot);
+        const uint32_t bytes=dpu_ubwc_rot::kGaokunPortraitLayout.pixelOffset + 0x10000U;
+        IODeviceMemory *mem=IODeviceMemory::withRange(addr,bytes);
+        IOMemoryMap *m=mem?mem->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+        if(mem)mem->release();
+        if(!m || !m->getVirtualAddress() || m->getLength()<bytes) { if(m)m->release(); return; }
+        auto *w=reinterpret_cast<volatile const uint32_t *>(m->getVirtualAddress());
+        ubwcDbg[0]=w[0];
+        ubwcDbg[1]=w[0x8000/4];
+        ubwcDbg[2]=w[dpu_ubwc_rot::kGaokunPortraitLayout.pixelOffset/4];
+        ubwcDbg[3]=w[(dpu_ubwc_rot::kGaokunPortraitLayout.pixelOffset+0x8000)/4];
+        m->release();
+    }
+    bool initUbwcFlags(unsigned physSlot) {
+        if(physSlot>1)return false;
+        const uint32_t addr=dpu_ubwc_rot::fullUbwcBase(physSlot);
+        const uint32_t bytes=dpu_ubwc_rot::kGaokunPortraitLayout.flagBytes;
+        IODeviceMemory *mem=IODeviceMemory::withRange(addr,bytes);
+        IOMemoryMap *m=mem?mem->map(kIOMapAnywhere|kIOMapWriteCombineCache):nullptr;
+        if(mem)mem->release();
+        if(!m || !m->getVirtualAddress() || m->getLength()<bytes) {
+            if(m)m->release();
+            return false;
+        }
+        auto *w=reinterpret_cast<volatile uint32_t *>(m->getVirtualAddress());
+        for(unsigned i=0;i<bytes/4;++i)w[i]=ubwc4::kUncompressedFlagU32;
+        __asm__ volatile("dsb sy":::"memory");
+        m->release();
+        ubwcFlagsInit[physSlot]=true;
+        return true;
+    }
+#endif
     bool flipRequested=false, asyncFlip=false;
     unsigned stopping=0, timingGate=0, gateSkips=0;
 #endif
@@ -176,6 +246,38 @@ struct LivePanel {
         job.pack565=false;
         job.a2d=0;
         if(flipRequested && get(stopping))return false;
+        bool useFullUbwc=false;
+        unsigned ubwcPhysSlot=1U;
+#if GK3_MAIN
+        if(ubwcScanRequested && !ubwcFailed && !job.input8 && job.paired && get(frames)>=8) {
+            if(!bus.mayWait())return false;
+            if(stride!=6400 || !bus.open() || !openFullUbwcMdss()) {
+                ubwcFailed=true;
+                return false;
+            }
+            fullUbwcBus.snapshotOldMeta();
+            if(ubwcScan.active()) {
+                if(!ubwcScan.acquireFlagIova(ubwcNextSlot)) {
+                    ubwcScan.restore(true);
+                    ubwcFailed=true;
+                    return false;
+                }
+                ubwcPhysSlot=(ubwcNextSlot==0U)?1U:0U;
+                job.scanTarget=dpu_ubwc_rot::fullUbwcGpuVa(ubwcPhysSlot);
+                job.pack565=true;
+                useFullUbwc=true;
+            } else {
+                if(!ubwcFlagsInit[1] && !initUbwcFlags(1)) {
+                    ubwcFailed=true;
+                    return false;
+                }
+                ubwcPhysSlot=1U;
+                job.scanTarget=dpu_ubwc_rot::fullUbwcGpuVa(1U);
+                job.pack565=true;
+                useFullUbwc=true;
+            }
+        } else
+#endif
         if(flipRequested && !get(scan.error) && job.paired && get(frames)>=8) {
             if(!bus.mayWait())return false;
             if(stride!=6400 || !bus.open())scan.fail(2);
@@ -192,7 +294,7 @@ struct LivePanel {
         static_assert(packed::gpu(0)==nm::blit::scan(0) && packed::gpu(1)==nm::blit::scan(1));
         // Only already qualified hardware can write to the leased WC page.
         // An unqualified frame is redirected below before issuing its IB.
-        if(blitRequested && job.pack565 && !job.input8 && lut && !get(blitBad) &&
+        if(blitRequested && job.pack565 && !useFullUbwc && !job.input8 && lut && !get(blitBad) &&
            (get(blitQuant) || (get(blitTests)<3 && get(blitWaiting)<1024)))job.a2d=get(blitRot);
 #endif
 #if GK3_MAIN
@@ -259,8 +361,8 @@ struct LivePanel {
             return false;
         };
         if(segment && maintain) {
-            if(descriptorRequested && job.pack565 && job.scanTarget && split &&
-               job.slot<2 && get(delivered[job.slot]) && accepted>=8 &&
+            if(descriptorRequested && (job.pack565 || useFullUbwc) && job.scanTarget && split &&
+               job.slot<2 && (get(delivered[job.slot]) || useFullUbwc) && accepted>=8 &&
                gaokun_descriptor_source()) {
                 if(!sourcePages(job.pages,segment,memory,sourceBytes))bump(descriptorBad);
                 else if(takeForScan()) {
@@ -400,15 +502,24 @@ struct LivePanel {
         // Validate the first whole frame as before. Later snapshots must
         // precede unlock: a subsequent batch may already reuse this source.
         const bool firstForSlot=job.paired && !get(delivered[job.slot]);
-        const bool overlap=(!job.pack565 || job.scanTarget) && split && accepted && !firstForSlot && gaokun_can_await_flush();
+        const bool overlap=(useFullUbwc || ((!job.pack565 || job.scanTarget) && !firstForSlot)) && split && accepted && gaokun_can_await_flush();
         uint64_t issueEnd=0,relock=0;
         const auto begin=NmPort::monotonicUs();
         if (!current()) {
             bump(changed);
         } else {
-            if (overlap) {
+            if (s.submit.ensureTable(&s.vm,&clock,true)!=kIOReturnSuccess) result=20;
+            else if (overlap) {
 #if GK3_MAIN
-                if(trialDst) {
+                if(useFullUbwc) {
+                    result=job.issueWith(s.vm,*s.ring,fence,va,h,[&] {
+                        const auto words=nm::blit::encodeUbwc4(
+                            trialCmd.ib,256U,va,dpu_ubwc_rot::fullUbwcGpuVa(ubwcPhysSlot),
+                            job.targetAt(job.slot),fence+1,job.slot);
+                        if(words)__builtin_memcpy(job.ro.mapping(),trialCmd.ib,words*4U);
+                        return words;
+                    });
+                } else if(trialDst) {
                     __atomic_store_n(&trialState,2u,__ATOMIC_RELEASE);
                     for(unsigned i=0;i<ubwc_trial::samples;i++)
                         expected[i]=ubwc4::bgraToUbwcAbgr(pixel(ubwc_trial::sampleX(i),
@@ -497,6 +608,48 @@ struct LivePanel {
         auto *out=job.acquire(parallel);
         const auto endAcquire=NmPort::monotonicUs();
         if (!out) {halt(8);return false;}
+#if GK3_MAIN
+        if(useFullUbwc) {
+            __asm__ volatile("dsb sy":::"memory");
+            if(faulted(p.events) || get(stopping) ||
+               __atomic_load_n(&p.events.stopping,__ATOMIC_ACQUIRE)) {
+                if(ubwcScan.active())ubwcScan.restore(true);
+                ubwcFailed=true;
+                return false;
+            }
+            if(!ubwcScan.active()) {
+                sampleUbwcBuf(ubwcPhysSlot);
+                const dpu_ubwc_rot::SurfaceDesc surfs[2]={
+                    dpu_ubwc_rot::fullUbwcSurface(1U),
+                    dpu_ubwc_rot::fullUbwcSurface(0U),
+                };
+                if(!ubwcScan.template preflight<true>(16U,true) ||
+                   !ubwcScan.enter(surfs,2U,dpu_ubwc_rot::Orientation::ClockwiseMac)) {
+                    ubwcFailed=true;
+                    return false;
+                }
+                if(!ubwcFlagsInit[0])(void)initUbwcFlags(0U);
+                ubwcNextSlot=1U;
+            } else {
+                if(!ubwcScan.present(ubwcNextSlot,true,asyncFlip)) {
+                    ubwcScan.restore(true);
+                    ubwcFailed=true;
+                    return false;
+                }
+                ubwcNextSlot^=1U;
+            }
+            const auto end=NmPort::monotonicUs();
+            __atomic_store_n(&lastGpuUs,unsigned(beginAcquire-begin),__ATOMIC_RELAXED);
+            __atomic_store_n(&lastAcquireUs,unsigned(endAcquire-beginAcquire),__ATOMIC_RELAXED);
+            __atomic_store_n(&lastStoreUs,0u,__ATOMIC_RELAXED);
+            __atomic_store_n(&us,unsigned(end-begin),__ATOMIC_RELAXED);
+            bump(delivered[job.slot]);
+            job.slot^=1U;
+            bump(frames);
+            job.armed=true;
+            return true;
+        }
+#endif
 #if GK3_MAIN || defined(GK3_PACKED_TEST)
         // First packed dispatch into scratch must match every pixel.
         // Later GPU writes go straight to the inactive half of the WC GOP.
@@ -683,7 +836,7 @@ extern "C" int gaokun_live_present(volatile void *dst,uint64_t length,uint64_t s
         if(!acquired) {
             // No lease: the other owner can change Scanout::owned, so do
             // not inspect it here. Never fall through to a live CPU store.
-            if(!livePanel->asyncFlip)return livePanel->flipRequested ? -1 : 0;
+            if(!livePanel->asyncFlip)return (livePanel->flipRequested || livePanel->ubwcScanRequested) ? -1 : 0;
             livePanel->bump(livePanel->gateSkips);
             return -1;
         }
@@ -698,6 +851,16 @@ extern "C" int gaokun_live_present(volatile void *dst,uint64_t length,uint64_t s
     if(ok && !lut)livePanel->bump(livePanel->bgraFrames);
     // Do not read a possibly reused source a second time on the failed
     // swap. Subsequent swaps use the ordinary, gated CPU fallback.
+#if GK3_MAIN
+    if(!ok && livePanel->ubwcScanRequested && livePanel->ubwcScan.active()) {
+        // A transient source race must not write linear BGRA over the two live UBWC pages.
+        discard=true;
+        if(!livePanel->job.armed || livePanel->get(livePanel->stop) || livePanel->ubwcFailed) {
+            livePanel->ubwcScan.restore(true);
+            livePanel->ubwcFailed=true;
+        }
+    }
+#endif
 #if GK3_MAIN || defined(GK3_PACKED_TEST)
     if(!ok && livePanel->flipRequested) {
         if(!livePanel->job.armed || livePanel->get(livePanel->stop))livePanel->scan.fail(10);
@@ -728,13 +891,17 @@ extern "C" bool gaokun_scan_gate(bool timing, bool release) {
     if(n->get(n->stopping) || __atomic_exchange_n(&n->held,1u,__ATOMIC_ACQUIRE))return false;
     if(timing && !n->get(n->stopping) && !n->get(n->stop) && n->bus.mayWait()) {
         __atomic_store_n(&n->timingGate,1u,__ATOMIC_RELEASE);
-        if(n->scan.readyForTiming() && !n->get(n->stopping)) {
-            n->scan.intervals.cut();
+        if((n->ubwcScan.active() ? n->ubwcScan.readyForTiming() : n->scan.readyForTiming()) && !n->get(n->stopping)) {
+            if(n->ubwcScan.active())n->ubwcScan.intervals.cut();
+            else n->scan.intervals.cut();
             return true;
         }
         __atomic_store_n(&n->timingGate,0u,__ATOMIC_RELEASE);
     }
-    if(!timing)n->scan.poll();
+    if(!timing) {
+        if(n->ubwcScan.active())n->ubwcScan.poll();
+        else n->scan.poll();
+    }
     __atomic_store_n(&n->held,0u,__ATOMIC_RELEASE);
     return false;
 }
@@ -751,7 +918,8 @@ extern "C" bool gaokun_live_return(bool shutdown) {
         if(!retries--)return false;
         n->bus.pause();
     }
-    bool ok=!(n->job.scanTarget && n->get(n->stop)) && n->scan.restore();
+    bool ok=!(n->job.scanTarget && n->get(n->stop)) &&
+            (n->ubwcScan.active() ? n->ubwcScan.restore(true) : n->scan.restore());
     if(ok && !shutdown)n->bump(n->scan.cpu);
     __atomic_store_n(&n->held,0u,__ATOMIC_RELEASE);
     return ok;

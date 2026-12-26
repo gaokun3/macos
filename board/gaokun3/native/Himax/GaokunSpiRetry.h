@@ -208,18 +208,21 @@ struct SpiReportPace {
     unsigned warm = 0;
 
     unsigned waitMs(bool contact, unsigned failures) {
-        // A read overtaken by the IC must not keep the same phase.
-        // Retain HakiOS's 80 ms guard for sustained invalid frames.
-        if (failures) return failures >= 4U ? 80U : 10U << (failures - 1U);
+        // Keep failure retry >= 5 ms (> half an IC scan period) so retries
+        // never burn through resync limits inside a single in-flight IC update.
+        if (failures) {
+            if (contact) return failures == 1U ? 5U : failures == 2U ? 10U : failures == 3U ? 20U : 40U;
+            return failures >= 4U ? 80U : 10U << (failures - 1U);
+        }
         if (contact) {
-            warm = 20;
-            return 3;
+            warm = 25;
+            return 2;
         }
         if (warm) {
             --warm;
-            return 8;
+            return 6;
         }
-        return 24;
+        return 12;
     }
 };
 

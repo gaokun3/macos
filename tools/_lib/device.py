@@ -243,6 +243,7 @@ def configure():
             "native-isa.patch",
             "native-journal.patch",
             "platform-transition.patch",
+            "pm-active-event-sources.patch",
             "boot-media.patch",
             "scanout.patch",
         ):

@@ -187,6 +187,22 @@ def core(ring):
     s = hook + s.replace(call, "    {uint64_t gkpt=0;if(gaokun_pt_take(&gkpt))ring_->useTable(gkpt);}\n" + call)
     pub = ring / "NativeAdrenoPublish.cpp"
     s = pub.read_text().replace('"backboardd"', '"WindowServer"')
+    old_win = (
+        "enum : unsigned {NativeAdrenoMaxClients=4};\n"
+        "static const struct {uint64_t start,bytes;} kClientWindows[NativeAdrenoMaxClients]={\n"
+        "    {0x20000000ull,0x40000000ull},{0x60000000ull,0x0AAA9000ull},{0x6AAA9000ull,0x0AAA9000ull},{0x75552000ull,0x0AAA9000ull}};"
+    )
+    new_win = (
+        "enum : unsigned {NativeAdrenoMaxClients=12};\n"
+        "static const struct {uint64_t start,bytes;} kClientWindows[NativeAdrenoMaxClients]={\n"
+        "    {0x20000000ull,0x40000000ull},\n"
+        "    {0x60000000ull,0x10000000ull},{0x70108000ull,0x10000000ull},\n"
+        "    {0x94000000ull,0x0C000000ull},{0xA0000000ull,0x0C000000ull},{0xAC000000ull,0x0C000000ull},\n"
+        "    {0xB8000000ull,0x0C000000ull},{0xC4000000ull,0x0C000000ull},{0xD0000000ull,0x0C000000ull},\n"
+        "    {0xDC000000ull,0x0C000000ull},{0xE8000000ull,0x0C000000ull},{0xF4000000ull,0x0C000000ull}};"
+    )
+    require(old_win in s, "client window table changed")
+    s = s.replace(old_win, new_win, 1)
     # One hardware address space. Restrict direct IB submission to the platform
     # compositor and its owning task. Leave the normal XNU MAC/filter gates intact.
     s = edit(
@@ -218,17 +234,38 @@ static bool desktopTask() {
         identity && !strcmp(identity,"com.apple.WindowServer"))return true;
     return sandboxTask(name);
 }
-// gk-apps=1: let ordinary processes open the accelerator for Metal. They take
-// client slots 1..3 (170 MiB windows of the shared A650 aperture) and never
-// the scanout, mailbox, handoff or export paths. Wallpaper renderers stay
-// refused as before. Shared GPU address space: no hardware isolation yet.
+extern "C" unsigned gaokun_ttbr_mode(void);
+extern "C" IOReturn gaokun_create_process_vm(void **,NativeAdrenoVm **);
+extern "C" IOReturn gaokun_destroy_process_vm(void *);
+// Per-process pagetable (gpu-ttbr=1/2): every non-desktop process gets its own
+// isolated NativeAdrenoVm + ASID + full 1.5 GiB VA window with no slot cap.
+// Legacy gk-apps=1/2: shared-VM fallback with 12 slots.
 static bool appTask() {
+    if(gaokun_ttbr_mode()!=0) {
+        char name[32]={};
+        proc_selfname(name,sizeof name);
+        if(!name[0] || !strncasecmp(name,"Wallpaper",9) || !strncasecmp(name,"IdleScreen",10) ||
+           !strncasecmp(name,"ScreenSaver",11) || !strncasecmp(name,"Aerial",6))return false;
+        return true;
+    }
     unsigned enabled=0;
-    if(!PE_parse_boot_argn("gk-apps",&enabled,sizeof enabled) || enabled!=1)return false;
+    if(!PE_parse_boot_argn("gk-apps",&enabled,sizeof enabled) || (enabled!=1 && enabled!=2))return false;
     char name[32]={};
     proc_selfname(name,sizeof name);
     if(!name[0] || !strncasecmp(name,"Wallpaper",9) || !strncasecmp(name,"IdleScreen",10) ||
        !strncasecmp(name,"ScreenSaver",11) || !strncasecmp(name,"Aerial",6))return false;
+    if(enabled==1) {
+        static const char *const kSkipPrefixes[]={
+            "loginwindow","Assistive","MenuBarAgent","Dock","ControlCenter",
+            "NotificationCen","SystemUIServer","Spotlight",
+            "WidgetRenderer","CoreServicesUI","TextInput","universalaccess",
+            "OSDUIHelper","WindowManager","Siri","com.apple.dock",
+            "CursorUIView","avconferenced","com.apple.appkit"
+        };
+        for(const char *pfx:kSkipPrefixes) {
+            if(!strncasecmp(name,pfx,strlen(pfx)))return false;
+        }
+    }
     return true;
 }
 """,
@@ -344,6 +381,246 @@ static bool appTask() {
         pub.write_text('extern "C" void gaokun_display_gate_released(void);\n' + code)
         run("git", "apply", "--no-index", GPU / "manifest-flex.patch", cwd=ring)
         run("git", "apply", "--no-index", GPU / "wc-frames.patch", cwd=ring)
+        # --- Per-Process Pagetable (M1+M2: NativeAdrenoVm + NativeAdrenoSubmit + UserClient + Publish) ---
+        # 1) NativeAdrenoVm.h/.cpp: keepStreamsOnFailure(), ttbr0(), invalidateAsid(), removeCp()
+        vh = (ring / "NativeAdrenoVm.h").read_text()
+        v_mem = '    bool attached_=false,poisoned_=false,distrust_write_combined_=false;'
+        require(vh.count(v_mem) == 1, "Vm.h attached_ member changed")
+        vh = vh.replace(v_mem, v_mem + "\n    bool fault_streams_=true;", 1)
+        v_pub = "    IOReturn detach();"
+        require(vh.count(v_pub) == 1, "Vm.h detach() changed")
+        vh = vh.replace(v_pub, (
+            "    void keepStreamsOnFailure() {fault_streams_=false;}\n"
+            "    uint64_t ttbr0() const {return regions_[0].state && context_?"
+            "regions_[0].state->tables.root_physical|(uint64_t(context_->asid)<<48):0;}\n"
+            "    IOReturn removeCp();\n"
+            "    IOReturn invalidateAsid();\n"
+            "    IOReturn detach();"
+        ), 1)
+        (ring / "NativeAdrenoVm.h").write_text(vh)
+
+        vc = (ring / "NativeAdrenoVm.cpp").read_text()
+        v_fail = "    result_.quarantine=ArmSmmu4KFaultStreams(&io_,streams_,&routes);"
+        require(vc.count(v_fail) == 1, "Vm.cpp fail() changed")
+        vc = vc.replace(v_fail, "    result_.quarantine=fault_streams_?ArmSmmu4KFaultStreams(&io_,streams_,&routes):ArmSmmu4KSuccess;", 1)
+        (ring / "NativeAdrenoVm.cpp").write_text(vc)
+
+        # 2) NativeAdrenoSubmit.h/.cpp: per-job VM, table_vm_, ensureTable(gpu-ttbr=2/1), forgetVm()
+        sh = (ring / "NativeAdrenoSubmit.h").read_text()
+        require("} jobs_[8];" in sh, "Submit.h jobs_[8] changed")
+        sh = sh.replace("} jobs_[8];", "} jobs_[32];", 1)
+        j_anc = "        bool scoped=false;"
+        require(sh.count(j_anc) == 1, "Submit.h Job::scoped changed")
+        sh = sh.replace(j_anc, "        bool scoped=false;\n        NativeAdrenoVm *vm=nullptr;", 1)
+        vm_anc = "    NativeAdrenoVm *vm_=nullptr;"
+        require(sh.count(vm_anc) == 1, "Submit.h vm_ changed")
+        sh = sh.replace(vm_anc, "    NativeAdrenoVm *vm_=nullptr;\n    NativeAdrenoVm *table_vm_=nullptr;", 1)
+        sub_sig = "    IOReturn submit(const NativeAdrenoSubmitBuffer *,size_t,uint32_t queue,\n        uint32_t *fence,const gkcache::Plan *plan=nullptr);"
+        require(sh.count(sub_sig) == 1, "Submit.h submit sig changed")
+        sh = sh.replace(sub_sig, (
+            "    IOReturn ensureTable(NativeAdrenoVm *target,const NativeAdrenoRingClock *clock,bool immediate=false);\n"
+            "    void forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingClock *clock);\n"
+            "    IOReturn submit(const NativeAdrenoSubmitBuffer *,size_t,uint32_t queue,\n"
+            "        uint32_t *fence,const gkcache::Plan *plan=nullptr,NativeAdrenoVm *jobVm=nullptr,const NativeAdrenoRingClock *clock=nullptr);"
+        ), 1)
+        (ring / "NativeAdrenoSubmit.h").write_text(sh)
+
+        sc = (ring / "NativeAdrenoSubmit.cpp").read_text()
+        inc_io = '#include <IOKit/IOLib.h>\n'
+        require(sc.count(inc_io) == 1, "Submit.cpp IOLib include changed")
+        sc = sc.replace(inc_io, inc_io + 'extern "C" unsigned gaokun_ttbr_mode(void);\nextern "C" IOReturn gaokun_write_ttbr0(uint64_t);\n', 1)
+        require("SubmitMaxJobs=8," in sc, "Submit.cpp SubmitMaxJobs=8 changed")
+        sc = sc.replace("SubmitMaxJobs=8,", "SubmitMaxJobs=32,", 1)
+        att_anc = "    vm_=vm;ring_=ring;attached_=true;stats_={};"
+        require(sc.count(att_anc) == 1, "Submit.cpp attach changed")
+        sc = sc.replace(att_anc, "    vm_=vm;table_vm_=vm;ring_=ring;attached_=true;stats_={};", 1)
+
+        rel_old = (
+            "IOReturn NativeAdrenoSubmit::release(Job &job)\n{\n"
+            "    IOReturn status=kIOReturnSuccess;\n"
+            "    for(size_t i=0;i<job.count;++i) {\n"
+            "        IOReturn retired=vm_->retireJobAfterCompletion(job.handles[i]);\n"
+            "        if(retired)status=retired;else ++stats_.references_retired;\n"
+            "    }\n"
+            "    if(status)return poison();\n"
+            "    // g.lock keeps mappings live until this returns. A new alias or client\n"
+            "    // since submission invalidates the optimization, never the full pass.\n"
+            "    const bool scoped=job.scoped && vm_->cacheIsolated() && gkcache::singleClient();\n"
+            "    if(vm_->acquireImported(scoped?job.handles:nullptr,job.count,\n"
+            "            scoped && gkcache::knownOwners(gkcache::stats,jobs_)))return poison();\n"
+            "    job={};return kIOReturnSuccess;\n}"
+        )
+        rel_new = (
+            "IOReturn NativeAdrenoSubmit::ensureTable(NativeAdrenoVm *target,const NativeAdrenoRingClock *clock,bool immediate)\n{\n"
+            "    if(!attached_ || poisoned_)return kIOReturnNotReady;\n"
+            "    if(!target)target=vm_;\n"
+            "    if(target==table_vm_)return kIOReturnSuccess;\n"
+            "    const unsigned mode=gaokun_ttbr_mode();\n"
+            "    if(!mode)return kIOReturnSuccess;\n"
+            "    const uint64_t ttbr=target->ttbr0();\n"
+            "    if(!ttbr)return kIOReturnNotReady;\n"
+            "    if(mode==2u) {\n"
+            "        ring_->useTable(ttbr);\n"
+            "        if(immediate) {\n"
+            "            const uint32_t nop=0x70108000u;\n"
+            "            uint32_t f=0;\n"
+            "            const IOReturn st=ring_->submitFramed(&nop,1,&f);\n"
+            "            if(st)return st;\n"
+            "        }\n"
+            "        table_vm_=target;\n"
+            "        return kIOReturnSuccess;\n"
+            "    }\n"
+            "    if(clock) {\n"
+            "        const IOReturn w=waitAll(clock,2000000);\n"
+            "        if(w)return w;\n"
+            "    }\n"
+            "    const IOReturn wr=gaokun_write_ttbr0(ttbr);\n"
+            "    if(wr)return wr;\n"
+            "    ring_->tableInstalled(ttbr);\n"
+            "    table_vm_=target;\n"
+            "    return kIOReturnSuccess;\n"
+            "}\n"
+            "void NativeAdrenoSubmit::forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingClock *clock)\n{\n"
+            "    if(vm && vm!=vm_ && table_vm_==vm){if(!ensureTable(vm_,clock,true) && clock)(void)ring_->wait(ring_->lastSubmitted(),clock,500000,nullptr);}\n"
+            "}\n"
+            "IOReturn NativeAdrenoSubmit::release(Job &job)\n{\n"
+            "    NativeAdrenoVm *avm=job.vm?job.vm:vm_;\n"
+            "    const bool isolated=(avm!=vm_);\n"
+            "    IOReturn status=kIOReturnSuccess;\n"
+            "    for(size_t i=0;i<job.count;++i) {\n"
+            "        IOReturn retired=avm->retireJobAfterCompletion(job.handles[i]);\n"
+            "        if(retired)status=retired;else ++stats_.references_retired;\n"
+            "    }\n"
+            "    if(status) {if(isolated){job={};return kIOReturnSuccess;}return poison();}\n"
+            "    const bool scoped=!isolated && job.scoped && avm->cacheIsolated() && gkcache::singleClient();\n"
+            "    if(avm->acquireImported(scoped?job.handles:nullptr,job.count,\n"
+            "            scoped && gkcache::knownOwners(gkcache::stats,jobs_))) {\n"
+            "        if(isolated){job={};return kIOReturnSuccess;}\n"
+            "        return poison();\n"
+            "    }\n"
+            "    job={};return kIOReturnSuccess;\n}"
+        )
+        require(rel_old in sc, "Submit.cpp release() changed")
+        sc = sc.replace(rel_old, rel_new, 1)
+
+        sub_head_old = (
+            "IOReturn NativeAdrenoSubmit::submit(const NativeAdrenoSubmitBuffer *buffers,size_t count,\n"
+            "    uint32_t queue,uint32_t *fence,const gkcache::Plan *plan)\n{"
+        )
+        sub_head_new = (
+            "IOReturn NativeAdrenoSubmit::submit(const NativeAdrenoSubmitBuffer *buffers,size_t count,\n"
+            "    uint32_t queue,uint32_t *fence,const gkcache::Plan *plan,NativeAdrenoVm *jobVm,const NativeAdrenoRingClock *clock)\n{\n"
+            "    NativeAdrenoVm *avm=jobVm?jobVm:vm_;\n"
+            "    if(!avm || avm->poisoned())return kIOReturnNotReady;"
+        )
+        require(sub_head_old in sc, "Submit.cpp submit() header changed")
+        # Replace vm_-> inside submit() body with avm->
+        s_start = sc.index(sub_head_old)
+        s_end = sc.index("IOReturn NativeAdrenoSubmit::retireCompleted()", s_start)
+        sub_body = sc[s_start:s_end]
+        sub_body = sub_body.replace(sub_head_old, sub_head_new, 1)
+        sub_body = sub_body.replace("vm_->", "avm->")
+        # Before ring_->submitFramed, switch table to avm!
+        rf_anc = "    status=ring_->submitFramed(words,word_count,&value);"
+        require(sub_body.count(rf_anc) == 1, "Submit.cpp submitFramed anchor changed")
+        sub_body = sub_body.replace(rf_anc, (
+            "    status=ensureTable(avm,clock,false);\n"
+            "    if(!status)status=ring_->submitFramed(words,word_count,&value);"
+        ), 1)
+        # Store job->vm = avm when recording active job
+        jn_anc = "job->active=true;job->vm_next=avm->nextHandle();"
+        require(sub_body.count(jn_anc) >= 1, "Submit.cpp job->active anchor changed")
+        sub_body = sub_body.replace(jn_anc, "job->active=true;job->vm=avm;job->vm_next=avm->nextHandle();")
+        sc = sc[:s_start] + sub_body + sc[s_end:]
+        (ring / "NativeAdrenoSubmit.cpp").write_text(sc)
+
+        # 3) NativeAdrenoUserClient.cpp: pass vm_, clock to submit_->submit(...)
+        uc = (ring / "NativeAdrenoUserClient.cpp").read_text()
+        uc_call = "        queue_base_+static_cast<uint32_t>(request->queue),&fence,plan);"
+        require(uc.count(uc_call) == 1, "UserClient.cpp submit call changed")
+        uc = uc.replace(uc_call, "        queue_base_+static_cast<uint32_t>(request->queue),&fence,plan,vm_,clock);", 1)
+        (ring / "NativeAdrenoUserClient.cpp").write_text(uc)
+
+        # 4) NativeAdrenoPublish.cpp: unlimited per-process VMs when gaokun_ttbr_mode() != 0
+        pc = pub.read_text()
+        fld_anc = "    unsigned slot_=NativeAdrenoMaxClients;"
+        require(pc.count(fld_anc) == 1, "Publish.cpp slot_ field changed")
+        pc = pc.replace(fld_anc, (
+            "    unsigned slot_=NativeAdrenoMaxClients;\n"
+            "    void *procVm_=nullptr;\n"
+            "    NativeAdrenoVm *procVmObj_=nullptr;\n"
+            "    bool perProc_=false;"
+        ), 1)
+
+        mnt_old = (
+            "    unsigned slot=NativeAdrenoMaxClients;\n"
+            "    if(kernel)slot=g.kernel_client?NativeAdrenoMaxClients:0;\n"
+            "    else {\n"
+            '        if(!strncmp(name_,"WindowServer",sizeof name_) && !g.slots[0])slot=0;\n'
+            "        for(unsigned i=1;slot==NativeAdrenoMaxClients && i<NativeAdrenoMaxClients;++i)if(!g.slots[i])slot=i;\n"
+            "    }\n"
+            "    const IOReturn opened=slot<NativeAdrenoMaxClients?core->open(NativeAdrenoAbiVersion,g.vm,g.submit,g.ring,g.input_bits,g.output_bits):kIOReturnNoSpace;"
+        )
+        mnt_new = (
+            "    unsigned slot=NativeAdrenoMaxClients;\n"
+            "    bool wantPerProc=!kernel && strncmp(name_,\"WindowServer\",sizeof name_)!=0 && gaokun_ttbr_mode()!=0;\n"
+            "    void *pHandle=nullptr;\n"
+            "    NativeAdrenoVm *targetVm=g.vm;\n"
+            "    uint32_t qBase=0;\n"
+            "    uint64_t wStart=0,wBytes=0;\n"
+            "    IOReturn opened=kIOReturnNoSpace;\n"
+            "    if(wantPerProc) {\n"
+            "        opened=gaokun_create_process_vm(&pHandle,&targetVm);\n"
+            "        if(opened==kIOReturnSuccess) {\n"
+            "            static uint32_t nextProcIdx=NativeAdrenoMaxClients;\n"
+            "            qBase=(nextProcIdx++)*NativeAdrenoAbiMaxQueues;\n"
+            "            wStart=0x20000000ull;wBytes=0xE0000000ull;\n"
+            "            opened=core->open(NativeAdrenoAbiVersion,targetVm,g.submit,g.ring,g.input_bits,g.output_bits);\n"
+            "            if(opened!=kIOReturnSuccess) {(void)gaokun_destroy_process_vm(pHandle);pHandle=nullptr;}\n"
+            "        }\n"
+            "    } else {\n"
+            "        if(kernel)slot=g.kernel_client?NativeAdrenoMaxClients:0;\n"
+            "        else {\n"
+            '            if(!strncmp(name_,"WindowServer",sizeof name_) && !g.slots[0])slot=0;\n'
+            "            for(unsigned i=1;slot==NativeAdrenoMaxClients && i<NativeAdrenoMaxClients;++i)if(!g.slots[i])slot=i;\n"
+            "        }\n"
+            "        if(slot<NativeAdrenoMaxClients) {\n"
+            "            qBase=slot*NativeAdrenoAbiMaxQueues;\n"
+            "            wStart=kClientWindows[slot].start;wBytes=kClientWindows[slot].bytes;\n"
+            "            opened=core->open(NativeAdrenoAbiVersion,g.vm,g.submit,g.ring,g.input_bits,g.output_bits);\n"
+            "        }\n"
+            "    }"
+        )
+        require(mnt_old in pc, "Publish.cpp mount() slot block changed")
+        pc = pc.replace(mnt_old, mnt_new, 1)
+
+        scope_old = (
+            "        const IOReturn scoped=kernel?core->setScope(0,0,0):core->setScope(slot*NativeAdrenoAbiMaxQueues,kClientWindows[slot].start,kClientWindows[slot].bytes);\n"
+            "        if(scoped==kIOReturnSuccess) {\n"
+            "            core_=core;core=nullptr;slot_=slot;kernel_=kernel;live_=true;ok=true;\n"
+            "            if(kernel)g.kernel_client=true;else g.slots[slot]=true;"
+        )
+        scope_new = (
+            "        const IOReturn scoped=kernel?core->setScope(0,0,0):core->setScope(qBase,wStart,wBytes);\n"
+            "        if(scoped==kIOReturnSuccess) {\n"
+            "            core_=core;core=nullptr;slot_=slot;kernel_=kernel;perProc_=wantPerProc;procVm_=pHandle;procVmObj_=targetVm;live_=true;ok=true;\n"
+            "            if(kernel)g.kernel_client=true;else if(!wantPerProc)g.slots[slot]=true;"
+        )
+        require(scope_old in pc, "Publish.cpp setScope block changed")
+        pc = pc.replace(scope_old, scope_new, 1)
+
+        close_old = "            if(kernel_)g.kernel_client=false;else if(slot_<NativeAdrenoMaxClients)g.slots[slot_]=false;"
+        close_new = (
+            "            if(kernel_)g.kernel_client=false;\n"
+            "            else if(perProc_) {\n"
+            "                if(g.submit)g.submit->forgetVm(procVmObj_,&g.clock);\n"
+            "                (void)gaokun_destroy_process_vm(procVm_);\n"
+            "                procVm_=nullptr;procVmObj_=nullptr;perProc_=false;\n"
+            "            } else if(slot_<NativeAdrenoMaxClients)g.slots[slot_]=false;"
+        )
+        require(close_old in pc, "Publish.cpp clientClose block changed")
+        pc = pc.replace(close_old, close_new, 1)
+        pub.write_text(pc)
     if os.environ.get("A740_PORT_VM") == "1":
         # Base port experiment: Adreno740 VM/Memory/ABI group replaces the A650-derived copies; callers adapt below.
         # Keep the A650 fixed HandleIndex for the A650-derived UserClient; the A740 VM gets its dynamic index under a new name.

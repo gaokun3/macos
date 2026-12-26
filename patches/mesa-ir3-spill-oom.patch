@@ -1,0 +1,98 @@
+diff --git a/src/freedreno/ir3/ir3_spill.c b/src/freedreno/ir3/ir3_spill.c
+index 503f49c..fb4fbec 100644
+--- a/src/freedreno/ir3/ir3_spill.c
++++ b/src/freedreno/ir3/ir3_spill.c
+@@ -286,6 +286,64 @@ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+ static void
+ compute_next_distance(struct ra_spill_ctx *ctx, struct ir3 *ir)
+ {
++   foreach_block (block, &ir->block_list) {
++      struct ra_spill_block_state *state = &ctx->blocks[block->index];
++      state->cycles = 0;
++      foreach_instr (instr, &block->instr_list) {
++         state->cycles += instr_cycles(instr);
++         foreach_dst (dst, instr) {
++            dst->spill_slot = ~0;
++         }
++      }
++   }
++
++   /* Avoid O(blocks * defs) multi-GiB matrix OOM on huge uber-shaders
++    * (e.g. QuartzCore fixed_frag_lph_cpf). Use O(defs) local next-use fallback
++    * when 2 * blocks * defs exceeds 16M entries (64 MiB). */
++   const uint64_t matrix_entries =
++      2ull * (uint64_t)ctx->live->block_count * (uint64_t)ctx->live->definitions_count;
++   if (matrix_entries > 16777216ull) {
++      unsigned *tmp_next_use =
++         ralloc_array(ctx, unsigned, ctx->live->definitions_count);
++      foreach_block (block, &ir->block_list) {
++         struct ra_spill_block_state *state = &ctx->blocks[block->index];
++         state->next_use_start = NULL;
++         state->next_use_end = NULL;
++         for (unsigned j = 0; j < ctx->live->definitions_count; j++)
++            tmp_next_use[j] = UINT_MAX;
++         unsigned cycle = state->cycles;
++         foreach_instr_rev (instr, &block->instr_list) {
++            ra_foreach_dst (dst, instr) {
++               dst->next_use = tmp_next_use[dst->name];
++            }
++            ra_foreach_src (src, instr) {
++               src->next_use = tmp_next_use[src->def->name];
++            }
++            cycle -= instr_cycles(instr);
++            if (instr->opc == OPC_META_PARALLEL_COPY) {
++               ra_foreach_src_n (src, i, instr) {
++                  if (src->def->merge_set == instr->dsts[i]->merge_set &&
++                      src->def->merge_set_offset == instr->dsts[i]->merge_set_offset) {
++                     tmp_next_use[src->def->name] =
++                        tmp_next_use[instr->dsts[i]->name];
++                  } else {
++                     tmp_next_use[src->def->name] = cycle;
++                  }
++               }
++            } else if (instr->opc != OPC_META_PHI) {
++               ra_foreach_src (src, instr) {
++                  tmp_next_use[src->def->name] = cycle;
++               }
++            }
++            ra_foreach_dst (dst, instr) {
++               tmp_next_use[dst->name] = UINT_MAX;
++            }
++         }
++      }
++      ralloc_free(tmp_next_use);
++      return;
++   }
++
+    for (unsigned i = 0; i < ctx->live->block_count; i++) {
+       ctx->blocks[i].next_use_start =
+          ralloc_array(ctx, unsigned, ctx->live->definitions_count);
+@@ -298,17 +356,6 @@ compute_next_distance(struct ra_spill_ctx *ctx, struct ir3 *ir)
+       }
+    }
+ 
+-   foreach_block (block, &ir->block_list) {
+-      struct ra_spill_block_state *state = &ctx->blocks[block->index];
+-      state->cycles = 0;
+-      foreach_instr (instr, &block->instr_list) {
+-         state->cycles += instr_cycles(instr);
+-         foreach_dst (dst, instr) {
+-            dst->spill_slot = ~0;
+-         }
+-      }
+-   }
+-
+    unsigned *tmp_next_use =
+       ralloc_array(ctx, unsigned, ctx->live->definitions_count);
+ 
+@@ -1346,7 +1393,9 @@ handle_live_in(struct ra_spill_ctx *ctx, struct ir3_block *block,
+    ra_spill_interval_init(interval, def);
+    if (ctx->spilling) {
+       interval->next_use_distance =
+-         ctx->blocks[block->index].next_use_start[def->name];
++         ctx->blocks[block->index].next_use_start
++            ? ctx->blocks[block->index].next_use_start[def->name]
++            : 100000u;
+    }
+ 
+    ra_spill_ctx_insert(ctx, interval);
