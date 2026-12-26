@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // 26C5035r. See cover_abi.py and Kernel.framework IOKit/usb.
 // The physical cover binds at the USB interface, before the generic HID
-// probe. No GET_REPORT is ever forwarded, no other HID personality is edited.
+// probe. Feature reports for the virtual trackpad are answered locally.
 #include "OriginalHidDeviceABI.h"
 #include "GaokunUsb.h"
 #include "GaokunCoverDescriptor.inc"
+#include "GaokunTrackpad.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOCatalogue.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <kern/thread.h>
@@ -16,6 +18,7 @@
 #include <mach/kmod.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSNumber.h>
+#include <libkern/c++/OSOrderedSet.h>
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
 
@@ -35,6 +38,8 @@ bool gaokun_cover_bind();
 IOBufferMemoryDescriptor *gaokun_cover_rx_buffer(void);
 void gaokun_hid_stats(char *,size_t);
 void gaokun_cover_input_stats(char *,size_t);
+void gaokun_trackpad_stats(char *,size_t);
+void gaokun_input_activity(void);
 typedef void (*UsbCompAction)(void *,void *,IOReturn,uint32_t);
 struct UsbCompletion {
     void *owner;
@@ -62,6 +67,7 @@ constexpr uint8_t consumer[]={
 unsigned bound,keys,pads,errors,blocked,regs,buttonEvents,ready;
 unsigned seen,configured,padFrames,scrolls,buttonEdges,setupFaults,pipeError;
 unsigned rxPkts,rx0Pkts,lastRxLen,epIf2,epIf0,ep2Mask,devStsInfo,rd0Len,rd2Len;
+unsigned trackpadProduct,mtGets,mtSets,mtFailed,mtDown,mtUp,mtPeak,mtClicks;
 IOService *gIf0Ref=nullptr;
 uint8_t gInputModeId=0x0a,gSwitchId=0x0b,gConsumerId=0;
 unsigned ledWrites=0;
@@ -85,7 +91,165 @@ bool isCover(IOService *p) {
     for(auto *i=d;i;i=i->getProvider())if(i->metaCast("GaokunCoverHost"))return true;
     return false;
 }
+
+// Copy the prelinked USB trackpad rule only for our new child. The Huawei
+// switch is mechanical. Advertising a force sensor suppresses real clicks.
+bool registerTrackpad(OSDictionary *stock) {
+    auto *defaults=OSDynamicCast(OSDictionary,stock->getObject("DefaultMultitouchProperties"));
+    if(!defaults)return false;
+    auto *caps=OSDictionary::withDictionary(defaults);
+    auto *rule=OSDictionary::withDictionary(stock);
+    auto *parent=IOService::serviceMatching("GaokunTrackpad");
+    auto *score=OSNumber::withNumber(100000,32);
+    auto *rules=OSArray::withCapacity(1);
+    const bool ok=caps && rule && parent && score && rules &&
+        caps->setObject("ForceSupported",kOSBooleanFalse) &&
+        caps->setObject("ActuationSupported",kOSBooleanFalse) &&
+        rule->setObject("DefaultMultitouchProperties",caps) &&
+        rule->setObject("IOParentMatch",parent) &&
+        rule->setObject("IOProbeScore",score) && rules->setObject(rule) &&
+        gIOCatalogue->addDrivers(rules,false);
+    OSSafeReleaseNULL(rules);
+    OSSafeReleaseNULL(score);
+    OSSafeReleaseNULL(parent);
+    OSSafeReleaseNULL(rule);
+    OSSafeReleaseNULL(caps);
+    return ok;
 }
+
+unsigned prepareTrackpad() {
+    (void)OSKextLoadKextWithIdentifier("com.apple.driver.AppleMultitouchDriver");
+    (void)OSKextLoadKextWithIdentifier("com.apple.driver.AppleTopCaseHIDEventDriver");
+    (void)OSKextLoadKextWithIdentifier("com.apple.driver.AppleTopCaseDriverV2");
+    auto *query=OSDictionary::withCapacity(1);
+    auto *cls=OSString::withCString("AppleMultitouchTrackpadHIDEventDriver");
+    SInt32 generation=0;
+    auto *candidates=query && cls && query->setObject("IOClass",cls)
+        ? gIOCatalogue->findDrivers(query,&generation) : nullptr;
+    OSSafeReleaseNULL(cls);
+    OSSafeReleaseNULL(query);
+    if(!candidates)return 0;
+    // Prefer the USB TopCase profile. Some collections have only HID Bridge.
+    OSDictionary *usb=nullptr,*bridge=nullptr;
+    for(unsigned i=0;i<candidates->getCount();++i) {
+        auto *rule=OSDynamicCast(OSDictionary,candidates->getObject(i));
+        if(!rule || rule->getObject("IOParentMatch"))continue;
+        auto *vendor=OSDynamicCast(OSNumber,rule->getObject("VendorID"));
+        auto *ids=OSDynamicCast(OSArray,rule->getObject("ProductIDArray"));
+        auto *transport=OSDynamicCast(OSString,rule->getObject("Transport"));
+        if(!vendor || vendor->unsigned32BitValue()!=0x05ac || !ids || ids->getCount()!=1 ||
+           (transport && !transport->isEqualTo("USB")))continue;
+        auto *product=OSDynamicCast(OSNumber,ids->getObject(0));
+        if(!product)continue;
+        if(product->unsigned32BitValue()==0x0265)usb=rule;
+        if(product->unsigned32BitValue()==2)bridge=rule;
+    }
+    unsigned id=0;
+    if(usb && registerTrackpad(usb))id=0x0265;
+    else if(bridge && registerTrackpad(bridge))id=2;
+    candidates->release();
+    return id;
+}
+}
+
+class GaokunTrackpad final:public IOHIDDevice {
+    OSDeclareDefaultStructors(GaokunTrackpad)
+    gkpad::Features features{};
+    gkpad::Stream stream{};
+    IOLock *inputLock=nullptr;
+    unsigned generation=0,observed=0;
+
+    bool send(const gkpad::Input &report) {
+        auto *buf=IOBufferMemoryDescriptor::withBytes(report.bytes,report.length,kIODirectionNone);
+        const bool ok=buf && handleReport(buf,kIOHIDReportTypeInput,0)==kIOReturnSuccess;
+        OSSafeReleaseNULL(buf);
+        if(!ok){bump(errors);return false;}
+        bump(pads);
+        unsigned fingers=0;
+        for(unsigned pos=12;pos<report.length;pos+=9) {
+            const unsigned phase=report.bytes[pos+3]>>5;
+            if(phase==3)bump(mtDown);
+            if(phase==7)bump(mtUp);
+            else ++fingers;
+        }
+        if(fingers>get(mtPeak))__atomic_store_n(&mtPeak,fingers,__ATOMIC_RELAXED);
+        if(report.bytes[1] && !stream.delivered.click)bump(mtClicks);
+        return true;
+    }
+
+public:
+    OSString *newTransportString() const override {return OSString::withCString("USB");}
+    OSString *newProductString() const override {return OSString::withCString("Huawei Magnetic Keyboard Trackpad");}
+    OSNumber *newVendorIDNumber() const override {return OSNumber::withNumber(0x05ac,32);}
+    OSNumber *newProductIDNumber() const override {return OSNumber::withNumber(get(trackpadProduct),32);}
+    OSNumber *newLocationIDNumber() const override {return OSNumber::withNumber(0x03300002,32);}
+    OSNumber *newPrimaryUsagePageNumber() const override {return OSNumber::withNumber(1,32);}
+    OSNumber *newPrimaryUsageNumber() const override {return OSNumber::withNumber(2,32);}
+    IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
+        if(!out)return kIOReturnBadArgument;
+        *out=IOBufferMemoryDescriptor::withBytes(gkpad::descriptor,sizeof(gkpad::descriptor),kIODirectionNone);
+        return *out?kIOReturnSuccess:kIOReturnNoMemory;
+    }
+    using IOHIDDevice::getReport;
+    using IOHIDDevice::setReport;
+    IOReturn getReport(IOMemoryDescriptor *report,IOHIDReportType type,IOOptionBits opts) override {
+        if(type!=kIOHIDReportTypeFeature || !report)return kIOReturnUnsupported;
+        bump(mtGets);
+        uint8_t bytes[gkpad::Features::capacity];
+        const unsigned length=features.read(uint8_t(opts),bytes);
+        if(!length){bump(mtFailed);return kIOReturnUnsupported;}
+        if(report->getLength()<length){bump(mtFailed);return kIOReturnNoSpace;}
+        if(report->writeBytes(0,bytes,length)!=length){bump(mtFailed);return kIOReturnError;}
+        if(auto *buf=OSDynamicCast(IOBufferMemoryDescriptor,report))buf->setLength(length);
+        return kIOReturnSuccess;
+    }
+    IOReturn setReport(IOMemoryDescriptor *report,IOHIDReportType type,IOOptionBits opts) override {
+        if(type!=kIOHIDReportTypeFeature || !report)return kIOReturnUnsupported;
+        bump(mtSets);
+        uint8_t bytes[2];
+        if(report->getLength()!=sizeof bytes || report->readBytes(0,bytes,sizeof bytes)!=sizeof bytes ||
+           !features.write(uint8_t(opts),bytes,sizeof bytes)) {
+            bump(mtFailed);
+            return kIOReturnUnsupported;
+        }
+        if(uint8_t(opts)!=1)__atomic_add_fetch(&generation,1u,__ATOMIC_RELEASE);
+        return kIOReturnSuccess;
+    }
+    void frame(const uint8_t *raw,uint64_t ms) {
+        IOLockLock(inputLock);
+        auto transmit=[this](const gkpad::Input &r){return send(r);};
+        const unsigned mode=__atomic_load_n(&generation,__ATOMIC_ACQUIRE);
+        if(mode!=observed) {
+            if(stream.delivered.count() || stream.delivered.click)stream.emit({},ms,transmit);
+            observed=mode;
+        }
+        if(__atomic_load_n(&features.enabled,__ATOMIC_ACQUIRE))stream.update(raw,ms,transmit);
+        IOLockUnlock(inputLock);
+    }
+    static GaokunTrackpad *make(IOService *parent) {
+        if(!get(trackpadProduct))return nullptr;
+        auto *pad=OSTypeAlloc(GaokunTrackpad);
+        if(!pad || !pad->init() || !(pad->inputLock=IOLockAlloc()) || !pad->attach(parent)) {
+            OSSafeReleaseNULL(pad);
+            return nullptr;
+        }
+        pad->setProperty("Built-In",false);
+        pad->setProperty("HIDDefaultBehavior",true);
+        pad->setProperty("MultipleInterfaceEnabled",false);
+        if(!pad->start(parent)) {
+            pad->detach(parent);
+            pad->release();
+            return nullptr;
+        }
+        return pad;
+    }
+    void free() override {
+        if(inputLock)IOLockFree(inputLock);
+        IOHIDDevice::free();
+    }
+};
+OSDefineMetaClassAndStructors(GaokunTrackpad,IOHIDDevice)
+
 class GaokunBoardHid final:public IOHIDDevice {
     OSDeclareDefaultStructors(GaokunBoardHid)
 public:
@@ -93,14 +257,19 @@ public:
     bool cover=false;
     void (*ledSink)(void *,uint8_t)=nullptr;
     void *ledCtx=nullptr;
+    bool keyboardOnly=false;
     OSString *newTransportString() const override {return OSString::withCString(cover?"USB":"Embedded");}
     OSString *newProductString() const override {return OSString::withCString(cover?"Huawei Magnetic Keyboard Cover":"Gaokun3 Buttons");}
     OSNumber *newVendorIDNumber() const override {return OSNumber::withNumber(0x12d1,32);}
     OSNumber *newProductIDNumber() const override {return OSNumber::withNumber(cover?0x10b8:0,32);}
     IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
         if(!out)return kIOReturnBadArgument;
+        // The first two complete collections are keyboard and consumer keys.
+        // The pinned descriptor's final collection is the fallback mouse.
+        static_assert(sizeof(smartCoverDescriptor)==179);
+        const unsigned coverLength=keyboardOnly?90:sizeof(smartCoverDescriptor);
         *out=IOBufferMemoryDescriptor::withBytes(cover?smartCoverDescriptor:consumer,
-                   cover?sizeof(smartCoverDescriptor):sizeof(consumer),kIODirectionNone);
+                   cover?coverLength:sizeof(consumer),kIODirectionNone);
         return *out?kIOReturnSuccess:kIOReturnNoMemory;
     }
     IOReturn getReport(IOMemoryDescriptor *,IOHIDReportType,IOOptionBits) override {
@@ -133,12 +302,11 @@ public:
         const uint8_t r[]={2,uint8_t(mask&14)};
         if(static_cast<GaokunBoardHid *>(ctx)->send(r,sizeof(r)))bump(buttonEvents);
     }
-    static GaokunBoardHid *make(IOService *parent,bool usb) {
+    static GaokunBoardHid *make(IOService *parent,bool usb,bool separatePad=false) {
         auto *dev=OSTypeAlloc(GaokunBoardHid);
         if(!dev || !dev->init() || !dev->attach(parent)){OSSafeReleaseNULL(dev);return nullptr;}
         dev->cover=usb;
-        // Keep the cover a removable keyboard/mouse. Keyboard Power
-        // (usage 0x66) has power-key semantics on macOS, unlike iPadOS.
+        dev->keyboardOnly=separatePad;
         if(!usb)dev->setProperty("Built-In",true);
         dev->setProperty("HIDDefaultBehavior",true);
         if(!dev->start(parent)){dev->detach(parent);dev->release();return nullptr;}
@@ -150,6 +318,7 @@ OSDefineMetaClassAndStructors(GaokunBoardHid,IOHIDDevice)
 class GaokunCoverIf final:public IOService {
     OSDeclareDefaultStructors(GaokunCoverIf)
     GaokunBoardHid *hid=nullptr;
+    GaokunTrackpad *trackpad=nullptr;
     OSObject *pipe=nullptr;
     IOBufferMemoryDescriptor *rxBuf[2]={nullptr,nullptr};
     UsbCompletion rxComp[2]={};
@@ -275,6 +444,11 @@ class GaokunCoverIf final:public IOService {
         bump(padFrames);
         uint64_t ns=0;
         absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+        if(trackpad) {
+            gaokun_input_activity();
+            trackpad->frame(b,ns/1000000);
+            return;
+        }
         const uint32_t nowMs=uint32_t(ns/1000000);
         if(nowMs-lastPadMs>WN8030_POINTER_GAP_MS) { smMask=0; scrValid=false; scrAccX=scrAccY=0; }
         lastPadMs=nowMs;
@@ -398,7 +572,10 @@ class GaokunCoverIf final:public IOService {
         const uint8_t emptyPointer[WN8030_POINTER_REPORT]={WN8030_POINTER_ID};
         hid->send(emptyKeys,sizeof emptyKeys);
         hid->send(emptyConsumer,sizeof emptyConsumer);
-        hid->send(emptyPointer,sizeof emptyPointer);
+        if(trackpad) {
+            const uint8_t released[29]={};
+            padFrame(released);
+        } else hid->send(emptyPointer,sizeof emptyPointer);
     }
     bool submitSlot(unsigned slot) {
         if(slot>=2u || get(stopping) || !pipe || !rxBuf[slot]) return false;
@@ -574,7 +751,8 @@ public:
             }
             __atomic_store_n(&epIf2,foundEp,__ATOMIC_RELEASE);
             __atomic_store_n(&ep2Mask,emask,__ATOMIC_RELEASE);
-            if(pipe && (hid=GaokunBoardHid::make(this,true))) {
+            if(pipe)trackpad=GaokunTrackpad::make(this);
+            if(pipe && (hid=GaokunBoardHid::make(this,true,trackpad!=nullptr))) {
                 (void)setPipeIdle(pipe,0);
                 for(unsigned s=0;s<2u;++s) {
                     rxBuf[s]=createIfBuf(p,kIODirectionIn,64);
@@ -595,6 +773,7 @@ public:
                 __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
                 hid->terminate();
             }
+            if(trackpad)trackpad->terminate();
         }
         bump(errors);
         p->close(this);
@@ -616,6 +795,7 @@ public:
             allUp();
             keyboardState(false);
             __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
+            if(trackpad && !trackpad->isInactive()) trackpad->terminate();
             if(hid && !hid->isInactive()) hid->terminate();
         }
         if(opened){p->close(this);opened=false;}
@@ -623,6 +803,7 @@ public:
     }
     void free() override {
         OSSafeReleaseNULL(hid);
+        OSSafeReleaseNULL(trackpad);
         OSSafeReleaseNULL(rxBuf[0]);
         OSSafeReleaseNULL(rxBuf[1]);
         OSSafeReleaseNULL(pipe);
@@ -651,6 +832,7 @@ extern "C" bool gaokun_input_init() {
 }
 extern "C" bool gaokun_cover_bind() {
     if(!__atomic_load_n(&ready,__ATOMIC_ACQUIRE))return false;
+    __atomic_store_n(&trackpadProduct,prepareTrackpad(),__ATOMIC_RELEASE);
     auto *arr=OSArray::withCapacity(2);
     if(!arr)return false;
     auto addIf=[&](unsigned ifNum){
@@ -685,4 +867,10 @@ extern "C" void gaokun_hid_stats(char *s,size_t n) {
 extern "C" void gaokun_cover_input_stats(char *s,size_t n) {
     snprintf(s,n,"PAD seen=%u cfg=%u rx=%u/%u epm=%x id=%x/%x st=%x pipe=%x",
         get(seen),get(configured),get(rxPkts),get(rx0Pkts),get(ep2Mask),unsigned(gInputModeId),unsigned(gSwitchId),get(devStsInfo),get(pipeError));
+}
+
+extern "C" void gaokun_trackpad_stats(char *s,size_t n) {
+    snprintf(s,n,"MT pid=%x get=%u set=%u fail=%u down=%u up=%u peak=%u click=%u",
+             get(trackpadProduct),get(mtGets),get(mtSets),get(mtFailed),
+             get(mtDown),get(mtUp),get(mtPeak),get(mtClicks));
 }

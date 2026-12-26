@@ -60,6 +60,7 @@ def bindings(
         import cover_abi
 
         verify_hid(out / "GaokunBoardHid.o", prior, "__ZTV14GaokunBoardHid")
+        verify_hid(out / "GaokunBoardHid.o", prior, "__ZTV14GaokunTrackpad")
         native = set(read(nm, "-u", "-j", board_hid).split())
         imports.update(x for x in native if "11IOHIDDevice" in x)
         cover.update(cover_abi.pipe_symbols(native, symbols))

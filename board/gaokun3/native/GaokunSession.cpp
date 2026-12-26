@@ -85,6 +85,7 @@ void gaokun_ec_stats(char *,size_t);
 void gaokun_btn_stats(char *,size_t);
 void gaokun_hid_stats(char *,size_t);
 void gaokun_cover_input_stats(char *,size_t);
+void gaokun_trackpad_stats(char *,size_t);
 unsigned gaokun_cover_sample(char (*)[96]);
 unsigned gaokun_cover_mode(void);
 uint32_t gk_display_submit;
@@ -648,7 +649,7 @@ void run(void *,wait_result_t) {
         // Mixed mode adds COHR/COHA/COHP/COHS/COHT alongside two COH rows.
         // NMP, RGB565 latch/CPU handoff, DFQ, DRATE, DTS and DPU4.
         // DSIP, DFET and DTR on a user-requested rate transition.
-        static char rows[138][96]; // DSW, DE2, optional A2F/A2R/A2W, WCA, WSQ and A2O
+        static char rows[139][96]; // DSW, DE2, optional A2F/A2R/A2W, WCA, WSQ, A2O and MT
         bzero(rows,sizeof(rows));
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
@@ -701,6 +702,7 @@ void run(void *,wait_result_t) {
         count+=gaokun_cover_sample(rows+count);
         gaokun_hid_stats(rows[count++],96);
         gaokun_cover_input_stats(rows[count++],96);
+        if(cover)gaokun_trackpad_stats(rows[count++],96);
         displayStats(rows+count,now.wallpaper);
         count+=4;
         if(native_legacy_swap_rejected_count) {
