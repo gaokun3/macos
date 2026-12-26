@@ -96,7 +96,19 @@ int prepareCoverHost() {
     IODelay(200);
     if(!qsc.change(8,1<<8,0)||!qsc.change(8,1<<24,1<<24))return -110;
     IODelay(50);
-    // No QSCRATCH power-event W1C or wake IRQ writes without an owner.
+    // R35 GaokunUsbXhci.cpp:1892-1903: QSCRATCH Port 0..3 wake/IRQ enable
+    {
+        static const unsigned kPwrEv[4][3] = {
+            {0x058u, 0x05cu, 0x024u}, {0x1dcu, 0x1e0u, 0x1f0u},
+            {0x228u, 0x22cu, 0x230u}, {0x238u, 0x23cu, 0x240u},
+        };
+        for(unsigned idx=0;idx<4;++idx) {
+            qsc.write(kPwrEv[idx][0], qsc.read(kPwrEv[idx][0]));
+            qsc.write(kPwrEv[idx][1], qsc.read(kPwrEv[idx][1]) | 0x1028u);
+            qsc.write(kPwrEv[idx][2], qsc.read(kPwrEv[idx][2]));
+            qsc.write(0x020u, qsc.read(0x020u) | (1u << (12u + idx)));
+        }
+    }
     if(core.read(0xc120)!=0x33313130 || !core.change(0xc110,0x800,0x800))return -111;
     constexpr unsigned rst=1u<<31;
     for(unsigned i=0;i<4;i++)

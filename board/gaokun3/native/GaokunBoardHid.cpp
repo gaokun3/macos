@@ -135,8 +135,17 @@ class GaokunCoverIf final:public IOService {
     OSDeclareDefaultStructors(GaokunCoverIf)
     GaokunBoardHid *hid=nullptr;
     OSObject *pipe=nullptr;
-    IOBufferMemoryDescriptor *rxBuf=nullptr;
+    IOBufferMemoryDescriptor *rxBuf[2]={nullptr,nullptr};
     IOService *ifaceRef=nullptr;
+    // Velocity-adaptive EMA smoother (4-bit fixed point), tap-to-click, and fine scroll state
+    int32_t smX[16]={}, smY[16]={};
+    unsigned smMask=0;
+    uint32_t lastPadMs=0;
+    bool tapActive=false, tapMoved=false, tapPhys=false;
+    uint32_t tapStartMs=0;
+    unsigned tapMaxFingers=0, tapStartX=0, tapStartY=0;
+    bool scrValid=false;
+    int32_t scrPrevX=0, scrPrevY=0, scrAccX=0, scrAccY=0;
     unsigned stopping=0;
     bool opened=false;
     bool aux=false;
@@ -224,13 +233,17 @@ class GaokunCoverIf final:public IOService {
     }
     void padFrame(const uint8_t *b) {
         bump(padFrames);
-        // Report 7: five 5-byte finger slots, scan time, count, click.
-        // Adapt only the contact representation, not sheng's I2C transport.
-        // R35 describes 1480x800 units over 112.5x55.1 mm. The selected
-        // relative pointer descriptor uses 828 counts per inch. The codec
-        // already reverses Y, so do not apply the iPadOS inversion here.
+        uint64_t ns=0;
+        absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+        const uint32_t nowMs=uint32_t(ns/1000000);
+        if(nowMs-lastPadMs>WN8030_POINTER_GAP_MS) { smMask=0; scrValid=false; scrAccX=scrAccY=0; }
+        lastPadMs=nowMs;
+
+        const bool physClick=(b[28]&1u)!=0;
         uint8_t pad[WN8030_TOUCHPAD_REPORT]={WN8030_TOUCHPAD_ID,uint8_t(b[28]&1)};
         unsigned count=0,ids=0;
+        unsigned rawX0=0,rawY0=0;
+        int32_t sumSX=0,sumSY=0;
         for(unsigned j=0;j<5;++j) {
             const uint8_t *f=b+j*5;
             if((f[0]&3)!=3)continue; // confidence and contact
@@ -239,22 +252,103 @@ class GaokunCoverIf final:public IOService {
             if(x>1480 || y>800 || (ids&(1u<<id)))continue;
             ids|=1u<<id;
             if(count==WN8030_TOUCHPAD_FINGERS) {count=0;break;}
+            if(count==0) { rawX0=x; rawY0=y; }
+            const int32_t tx=int32_t(x)<<4, ty=int32_t(y)<<4;
+            if(!(smMask&(1u<<id))) {
+                smX[id]=tx; smY[id]=ty;
+                smMask|=(1u<<id);
+            } else {
+                const int32_t dx=tx-smX[id], dy=ty-smY[id];
+                const int32_t adx=dx<0?-dx:dx, ady=dy<0?-dy:dy;
+                const int32_t dist=adx+ady;
+                if(dist>=96) {
+                    smX[id]+=(dx*3)>>2; smY[id]+=(dy*3)>>2; // Fast swipe: 0.75 (zero lag)
+                } else if(dist>=32) {
+                    smX[id]+=dx>>1; smY[id]+=dy>>1;         // Medium: 0.50 (silky)
+                } else if(dist>=6) {
+                    smX[id]+=(dx*3)>>3; smY[id]+=(dy*3)>>3; // Precision: 0.375 (kills +-1 jitter)
+                }
+            }
+            uint32_t ox=uint32_t((uint64_t(smX[id]<0?0:smX[id])*3667ULL+11840ULL)/23680ULL);
+            uint32_t oy=uint32_t((uint64_t(smY[id]<0?0:smY[id])*1796ULL+6400ULL)/12800ULL);
+            if(ox>3667u)ox=3667u;
+            if(oy>1796u)oy=1796u;
+            // Huawei 12d1:10b8 Y grows downward (0=top..800=bottom), whereas wn8030_pointer_report_at
+            // negates Y (expecting Xiaomi WN8030 upward Y). Flip once so cursor & scroll match native macOS.
+            oy=1796u-oy;
+            sumSX+=int32_t(ox); sumSY+=int32_t(oy);
             uint8_t *to=pad+2+6*count++;
             to[0]=7; to[1]=uint8_t(id);
-            put_le16(to+2,(x*3667u+740)/1480);
-            put_le16(to+4,(y*1796u+400)/800);
+            put_le16(to+2,ox);
+            put_le16(to+4,oy);
         }
+        smMask&=ids;
         if(!count)memset(pad+2,0,sizeof(pad)-2);
         pad[sizeof(pad)-1]=uint8_t(count);
-        uint64_t ns=0;
-        absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+
+        // Tap-to-click state machine: 1-finger tap -> Left Click, 2-finger tap -> Right Click
+        uint8_t tapBtn=0;
+        if(count>0) {
+            if(!tapActive) {
+                tapActive=true; tapStartMs=nowMs; tapMaxFingers=count;
+                tapStartX=rawX0; tapStartY=rawY0; tapMoved=false; tapPhys=physClick;
+            } else {
+                if(count>tapMaxFingers && (nowMs-tapStartMs)<90u) tapMaxFingers=count;
+                if(physClick) tapPhys=true;
+                int32_t mx=int32_t(rawX0)-int32_t(tapStartX);
+                int32_t my=int32_t(rawY0)-int32_t(tapStartY);
+                if(mx<-22 || mx>22 || my<-22 || my>22) tapMoved=true;
+            }
+        } else if(tapActive) {
+            tapActive=false;
+            uint32_t dur=nowMs-tapStartMs;
+            if(!tapMoved && !tapPhys && dur>=12u && dur<=220u && (tapMaxFingers==1u || tapMaxFingers==2u))
+                tapBtn=uint8_t(tapMaxFingers==2u?2u:1u);
+        }
+
+        // Finer 2-finger scroll (20 counts/step instead of 48, exact same direction as wn8030_pointer_report_at)
+        int32_t fineSx=0, fineSy=0;
+        if(count>=2u) {
+            int32_t ax=sumSX/int32_t(count), ay=sumSY/int32_t(count);
+            if(scrValid) {
+                int32_t sdx=ax-scrPrevX, sdy=scrPrevY-ay;
+                scrAccX+=sdx; scrAccY-=sdy;
+                constexpr int32_t kUnit=20;
+                fineSy=scrAccY/kUnit; if(fineSy>127)fineSy=127; if(fineSy<-127)fineSy=-127; scrAccY-=fineSy*kUnit;
+                fineSx=scrAccX/kUnit; if(fineSx>127)fineSx=127; if(fineSx<-127)fineSx=-127; scrAccX-=fineSx*kUnit;
+            }
+            scrPrevX=ax; scrPrevY=ay; scrValid=true;
+        } else {
+            scrValid=false; scrAccX=scrAccY=0;
+        }
+
         uint8_t out[WN8030_POINTER_REPORT]={};
         uint8_t previous=pointer.buttons;
-        unsigned len=wn8030_pointer_report_at(&pointer,pad,uint32_t(ns/1000000),out);
+        unsigned len=wn8030_pointer_report_at(&pointer,pad,nowMs,out);
+        if(count>=2u) {
+            // Replace coarse 48-count scroll with our 20-count fine scroll
+            if(!len && (fineSx || fineSy)) {
+                out[0]=WN8030_POINTER_ID; out[1]=pointer.buttons;
+                len=WN8030_POINTER_REPORT;
+            }
+            if(len) {
+                out[6]=uint8_t(int8_t(fineSy));
+                out[7]=uint8_t(int8_t(fineSx));
+                if(!out[2] && !out[3] && !out[4] && !out[5] && !out[6] && !out[7] && out[1]==previous) len=0;
+            }
+        }
         if(len && hid->send(out,len)) {
             bump(pads);
             if(out[6] || out[7])bump(scrolls);
             if(previous!=out[1])bump(buttonEdges);
+        }
+        if(tapBtn && !pointer.buttons) {
+            uint8_t dn[WN8030_POINTER_REPORT]={WN8030_POINTER_ID,tapBtn};
+            uint8_t up[WN8030_POINTER_REPORT]={WN8030_POINTER_ID,0};
+            if(hid->send(dn,sizeof dn) && hid->send(up,sizeof up)) {
+                bump(pads);
+                bump(buttonEdges);
+            }
         }
     }
     void allUp() {
@@ -263,11 +357,11 @@ class GaokunCoverIf final:public IOService {
         hid->send(emptyKeys,sizeof emptyKeys);
         hid->send(emptyPointer,sizeof emptyPointer);
     }
-    bool submitAsync() {
-        if(get(stopping) || !pipe || !rxBuf) return false;
-        UsbCompletion comp{this, &GaokunCoverIf::onRxComplete, nullptr};
+    bool submitSlot(unsigned slot) {
+        if(slot>=2u || get(stopping) || !pipe || !rxBuf[slot]) return false;
+        UsbCompletion comp{this, &GaokunCoverIf::onRxComplete, reinterpret_cast<void *>(uintptr_t(slot))};
         retain();
-        IOReturn rc=receiveAsync(pipe,rxBuf,64,&comp,0);
+        IOReturn rc=receiveAsync(pipe,rxBuf[slot],64,&comp,0);
         if(rc!=kIOReturnSuccess) {
             if(!aux) {
                 __atomic_store_n(&pipeError,unsigned(rc),__ATOMIC_RELEASE);
@@ -278,21 +372,25 @@ class GaokunCoverIf final:public IOService {
         }
         return true;
     }
-    static void onRxComplete(void *owner,void *,IOReturn status,uint32_t n) {
+    static void onRxComplete(void *owner,void *param,IOReturn status,uint32_t n) {
         auto *self=static_cast<GaokunCoverIf *>(owner);
         if(!self) return;
+        const unsigned slot=unsigned(reinterpret_cast<uintptr_t>(param))&1u;
         if(!get(self->stopping)) {
-            if(status==kIOReturnSuccess && n && n<=64) {
+            if(status==kIOReturnSuccess && n && n<=64 && self->rxBuf[slot]) {
                 __asm__ volatile("dmb oshld" ::: "memory");
+                uint8_t pkt[64];
+                memcpy(pkt,self->rxBuf[slot]->getBytesNoCopy(),n);
+                bzero(self->rxBuf[slot]->getBytesNoCopy(),64);
+                // Re-arm USB IN immediately BEFORE HID processing for zero frame gap!
+                (void)self->submitSlot(slot);
                 if(self->aux) {
                     bump(rx0Pkts);
                 } else {
                     bump(rxPkts);
                     __atomic_store_n(&lastRxLen,n,__ATOMIC_RELEASE);
-                    self->deliver(static_cast<const uint8_t *>(self->rxBuf->getBytesNoCopy()),n);
+                    self->deliver(pkt,n);
                 }
-                bzero(self->rxBuf->getBytesNoCopy(),64);
-                (void)self->submitAsync();
             } else if(!self->aux) {
                 __atomic_store_n(&pipeError,unsigned(status?status:kIOReturnUnderrun),__ATOMIC_RELEASE);
                 bump(errors);
@@ -373,9 +471,9 @@ public:
                 __atomic_fetch_or(&bound,1u,__ATOMIC_RELEASE);
                 if(pipe) {
                     (void)setPipeIdle(pipe,0);
-                    rxBuf=createIfBuf(p,kIODirectionIn,64);
-                    if(!rxBuf) rxBuf=IOBufferMemoryDescriptor::withCapacity(64,kIODirectionIn);
-                    if(rxBuf) (void)submitAsync();
+                    rxBuf[0]=createIfBuf(p,kIODirectionIn,64);
+                    if(!rxBuf[0]) rxBuf[0]=IOBufferMemoryDescriptor::withCapacity(64,kIODirectionIn);
+                    if(rxBuf[0]) (void)submitSlot(0);
                 }
                 return true;
             }
@@ -392,11 +490,14 @@ public:
             __atomic_store_n(&ep2Mask,emask,__ATOMIC_RELEASE);
             if(pipe && (hid=GaokunBoardHid::make(this,true))) {
                 (void)setPipeIdle(pipe,0);
-                rxBuf=createIfBuf(p,kIODirectionIn,64);
-                if(!rxBuf) rxBuf=gaokun_cover_rx_buffer();
+                for(unsigned s=0;s<2u;++s) {
+                    rxBuf[s]=createIfBuf(p,kIODirectionIn,64);
+                    if(!rxBuf[s]) rxBuf[s]=gaokun_cover_rx_buffer();
+                }
                 ifaceRef=p;
                 __atomic_fetch_or(&bound,4u,__ATOMIC_RELEASE);
-                if(rxBuf && submitAsync()) {
+                if(rxBuf[0] && submitSlot(0)) {
+                    if(rxBuf[1]) (void)submitSlot(1);
                     thread_t waker=nullptr;
                     retain();
                     if(kernel_thread_start(delayedWake,this,&waker)==KERN_SUCCESS) thread_deallocate(waker);
@@ -424,7 +525,8 @@ public:
     }
     void free() override {
         OSSafeReleaseNULL(hid);
-        OSSafeReleaseNULL(rxBuf);
+        OSSafeReleaseNULL(rxBuf[0]);
+        OSSafeReleaseNULL(rxBuf[1]);
         OSSafeReleaseNULL(pipe);
         IOService::free();
     }
@@ -482,7 +584,6 @@ extern "C" void gaokun_hid_stats(char *s,size_t n) {
              get(keys),get(pads),get(errors),get(blocked),get(buttonEvents));
 }
 
-extern "C" unsigned gaokun_cover_rx_count(void) { return get(rxPkts) + get(rx0Pkts); }
 extern "C" void gaokun_cover_input_stats(char *s,size_t n) {
     snprintf(s,n,"PAD seen=%u cfg=%u rx=%u/%u epm=%x id=%x/%x st=%x pipe=%x",
         get(seen),get(configured),get(rxPkts),get(rx0Pkts),get(ep2Mask),unsigned(gInputModeId),unsigned(gSwitchId),get(devStsInfo),get(pipeError));

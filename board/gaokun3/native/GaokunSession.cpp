@@ -584,7 +584,7 @@ void run(void *,wait_result_t) {
     unsigned portReset=0,cover=0;
     PE_parse_boot_argn("gaokun-usbc-reset",&portReset,sizeof(portReset));
     PE_parse_boot_argn("gaokun-cover",&cover,sizeof(cover));
-    const bool externalOnly=wifiMode==5 || enabled("gaokun-usbc-ports") || enabled("gaokun-wifi-ipcr");
+    const bool externalOnly=(wifiMode==5 && !cover) || enabled("gaokun-usbc-ports") || enabled("gaokun-wifi-ipcr");
     const bool portCheck=enabled("gaokun-usbc-ports") && !cover && portReset<=2 &&
         (!portReset || wifiMode<2);
     unsigned btSurveyMode = 0U;

@@ -88,6 +88,7 @@ bool poolAuditRequested();
 bool pageProofRequested();
 constexpr uint32_t cbFaultBits=0xc00001feu;
 int qualifyMP(bool runCommand,Window &context,Window &stage2);
+bool mpCoherentActive();
 }
 extern "C" unsigned gaokun_cover_mode(void);
 extern "C" void gaokun_cover_start(void);
