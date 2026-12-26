@@ -424,7 +424,7 @@ struct DomainView {
         // contents of any firmware mapping.
         if(!r.secondOff || !r.second.mapping || r.matches!=1 || r.slot!=8 || r.cb!=6 ||
            nextContext(r.cbar)!=126 || r.id0!=0x7c017ed4u || r.id1!=0x6000007fu ||
-           r.id2!=0x5111 || r.control!=0x210406 || !(r.secondCtl&1) ||
+           r.id2!=0x5111 || (r.control!=0x210406 && r.control!=0x2e0406) || !(r.secondCtl&1) ||
            !(r.firstFormat&1) || !(r.secondFormat&1) ||
            r.global.read(0x48) || (r.bank.read(0x58)&cbFaultBits) ||
            (r.second.read(0x58)&cbFaultBits))return -240;
