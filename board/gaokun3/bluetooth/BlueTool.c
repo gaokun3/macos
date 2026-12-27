@@ -1,0 +1,70 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* XPC bootstrap adapter. HCI, pairing, keys and profiles stay in bluetoothd. */
+#include <dispatch/dispatch.h>
+#include <errno.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/sysctl.h>
+#include <xpc/xpc.h>
+/* Present in the target's BlueTool imports; the public app SDK hides listeners. */
+extern xpc_connection_t qbt_xpc_listener(const char *,dispatch_queue_t,uint64_t)
+    __asm__("_xpc_connection_create_mach_service");
+
+static int power_on(void) {
+    int result=EIO;size_t length=sizeof(result);
+    if(sysctlbyname("kern.qbt_power_on",&result,&length,NULL,0))return errno;
+    return length==sizeof(result)?result:EIO;
+}
+#include "device.h"
+static void handle(xpc_object_t message) {
+    if(xpc_get_type(message)!=XPC_TYPE_DICTIONARY)return;
+    xpc_connection_t caller=xpc_dictionary_get_remote_connection(message);
+    if(!caller || xpc_connection_get_euid(caller)!=geteuid())return;
+    xpc_object_t reply=xpc_dictionary_create_reply(message);if(!reply)return;
+    const char *id=xpc_dictionary_get_string(message,"kMsgId");
+    int error=ENOTSUP;
+    if(id && !strcmp(id,"RunBuiltinScript")) {
+        xpc_object_t args=xpc_dictionary_get_value(message,"kMsgArgs");
+        const char *script=args && xpc_get_type(args)==XPC_TYPE_DICTIONARY?xpc_dictionary_get_string(args,"script"):NULL;
+        // The address is optional metadata. Never log it or program the controller with it.
+        xpc_object_t address = script ? xpc_dictionary_get_value(args,"btaddress") : NULL;
+        if(address && xpc_get_type(address)!=XPC_TYPE_STRING)error=EINVAL;
+        else if(script && (!strcmp(script,"boot") || !strcmp(script,"init")))error=start_cycle();
+        else if(script && !strcmp(script,"deepsleep"))error=end_cycle();
+        else error=EINVAL;
+
+    }
+    if(!error || !finished) {
+        fprintf(stderr,"BT57 result=%d parked=%d owner=%d phase=%d\n",error,parked,claimed,phase());
+        fflush(stderr);
+    }
+    xpc_dictionary_set_int64(reply,"result",error?1:0);
+    if(!error) {
+        const char *firmware="WCN6855";
+        xpc_dictionary_set_int64(reply,"manufacturer",29);
+        xpc_dictionary_set_string(reply,"firmware",firmware);
+    }
+    if(id && !strcmp(id,"RunCommand"))xpc_dictionary_set_string(reply,"output","Unsupported controller command");
+    xpc_connection_t remote=xpc_dictionary_get_remote_connection(message);
+    if(remote)xpc_connection_send_message(remote,reply);
+    xpc_release(reply);
+}
+#include "lifecycle.h"
+int main(int argc,char **argv) {
+    if(argc==2 && !strcmp(argv[1],"--check")) return allowed()?0:1;
+    if(argc!=1)return 2;
+
+    dispatch_queue_t queue=dispatch_queue_create("org.unixnu.bluetooth.bootstrap",DISPATCH_QUEUE_SERIAL);
+    if(!queue || observe_shutdown(queue))return 2;
+    xpc_connection_t listener=qbt_xpc_listener("com.apple.BlueTool",queue,XPC_CONNECTION_MACH_SERVICE_LISTENER);
+    if(!listener)return 1;
+    xpc_connection_set_event_handler(listener,^(xpc_object_t peer){
+        if(xpc_get_type(peer)!=XPC_TYPE_CONNECTION)return;
+        xpc_connection_set_target_queue(peer,queue);
+        xpc_connection_set_event_handler(peer,^(xpc_object_t event){handle(event);});
+        xpc_connection_resume(peer);
+    });
+    xpc_connection_resume(listener);dispatch_main();
+}
