@@ -17,7 +17,7 @@ The internal test system uses the [daily flags](board/gaokun3/configs/rework-dai
 | [Video decode](board/gaokun3/VIDEO.md) | Iris VPU2 and VideoToolbox. H.264, HEVC Main and Main10 passed 2,164 isolated frame checks and 894 AVPlayer/Metal readbacks. Automatic registration worked across two boots. | Requires `--iris-vt`, `gk-vfw=1 gk-vt=1` and the pinned VPU image on Data. Encoding is disabled. Safari and 4K need separate verification. |
 | [Built-in speakers](board/gaokun3/AUDIO.md) | Stereo CoreAudio output at 48 kHz. Both channels were heard. Audio and HEVC Main10 passed playback in both start orders. | Internal speaker EFI entry and HAL required. The speaker driver remains output only. |
 | [Built-in microphone](board/gaokun3/AUDIO.md#内置麦克风) | WCD9380 MICB1 and VA DMIC1. 48 kHz mono input, live macOS input meter and concurrent playback and capture in both start orders. | Optional internal boot with `--speaker-efi`, `--microphone` and the separate GaokunMic HAL. Array processing and headset capture remain untested. |
-| Bluetooth | No verified controller for daily use. | Work is paused. |
+| Bluetooth | [Experimental WCN6855 UART and H4 driver](board/gaokun3/BLUETOOTH.md), disabled by default. | System integration, pairing persistence and audio need testing. |
 
 ## Internal verification
 
