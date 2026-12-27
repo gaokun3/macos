@@ -40,10 +40,55 @@ the resident driver. Keep a known-good boot slot when testing this code.
 
    A compatible H4 client and a development environment that can host
    the `com.apple.BlueTool` service are required. The source tree does
-   not install jobs or supply an adapted system daemon. The adapter's
+   not install jobs or ship a signed adapted system daemon; the 26C62
+   daemon adapter is in `bluetooth/bluetoothd/` and must be built,
+   signed and trusted separately (see below). The adapter's
    `--check` mode checks root privileges, boot flags and device presence.
    It does not start the radio. Publishing device nodes alone will not
    enable the Bluetooth switch in System Settings.
+
+## Native bluetoothd adaptation
+
+`board/gaokun3/bluetooth/bluetoothd/` holds the source-only macOS 27.3
+(26C62) adapter for Apple's `bluetoothd` and its capability library:
+
+| File | Role |
+| --- | --- |
+| `native_macos26c62.py` | Patcher for the locked 26C62 arm64e `bluetoothd`: selects the physical controller paths at the two board decision sites, adds the H4 pre-stop handling and installs the capability publisher that loads `/usr/lib/QcaBTType0.dylib`. The platform key store is deliberately left to the stock daemon. |
+| `Type0.c` | The `QcaBTType0.dylib` capability library (controller type 0, BLE 4.1-5.1 event mask and advertisement limits). |
+| `native_ios27.py`, `inspect-ios.py` | Image-inspection helpers from the same QcaBluetooth pin used by the patcher. |
+| `build.py` | Applies the patches and builds `QcaBTType0.dylib` for arm64e macOS 27.0 from a locally supplied original binary. |
+
+The original Apple binary is not included. Use a local copy of the
+26C62 arm64e slice (SHA-256
+`12deca4cf838c0cedbdfc6f0955cd8bc5e79f7d164f38f79d6d9b21c1e7fecd4`):
+
+```sh
+lipo -thin arm64e /path/to/local/bluetoothd -output "$BUILD_DIR/bluetoothd.arm64e"
+python3 board/gaokun3/bluetooth/bluetoothd/build.py \
+    "$BUILD_DIR/bluetoothd.arm64e" --output "$BUILD_DIR/bluetoothd-adapter"
+```
+
+The command writes `bluetoothd.patched`, `QcaBTType0.dylib`,
+`qbt_macos27_layout.h` and `report.json`. On macOS it uses the installed
+Xcode SDK. On Linux it needs Zig's macOS headers, clang, LLVM and
+`ld64.lld`, plus Apple ld (`APPLE_LD`, default
+`/opt/unixnu-linux/CommandLineTools/usr/bin/ld`). A run against the
+locked input produces the patched daemon SHA-256
+`4ff1c0908f5065125c8ee537f5eaeba77d15227ad6449b867bf5b99100ff4636`
+and library SHA-256
+`acf3e813849da14830635b698be9a82163e32172cb677ef31876fe9662e3d88e`.
+
+This branch does not sign, trust or start either product. Those are
+deployment steps for a developer image: inspect/re-sign the patched
+daemon on macOS with its existing identifier and entitlements preserved
+(`codesign --force --sign - --pagesize 4096 --preserve-metadata=identifier,entitlements,flags --timestamp=none`),
+ad-hoc sign `QcaBTType0.dylib`, and add both CDHashes to the trust cache
+used by the booted kernel. The patched daemon loads the library from
+`/usr/lib/QcaBTType0.dylib`; mounting the files at their system paths
+and providing a service environment (for example a third-party
+`/Library/LaunchDaemons` job and the owner sbin/lib overlay) remain
+outside this firmware-only change.
 
 ## Controller lifetime
 
