@@ -118,6 +118,16 @@ def modules(tree, out, cc):
     )
     shutil.copyfile(X / "src/UniXNU-sheng/package/BootPower.h", out / "BootPower.h")
     extra = []
+    if os.environ.get("GK3_BT_TTY") == "1":
+        require(kind == "stable", "WCN6855 requires the D39 desktop build")
+        qbt = SOURCE / "qbt"
+        includes.extend(["-DGK3_BT_TTY=1", f"-I{qbt}/include"])
+        for unit in ("qbt_core", "gk_runtime", "qbt_tty"):
+            source = qbt / "src" / (unit + ".c")
+            obj = out / (unit + ".o")
+            cc(tree, source, obj, [*includes, "-DBSD_KERNEL_PRIVATE", "-Wno-sign-compare"])
+            extra.append(obj)
+
     cover_links = {}
     board_hid = None
     if kind == "stable":

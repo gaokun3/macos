@@ -4,6 +4,9 @@ Original board support, patches, build scripts, and documentation in this reposi
 
 ## Component Licenses
 
+- Gaokun3 Bluetooth adapts the H4/IBS core and serial front end from [UniXNU/QcaBluetooth](https://github.com/UniXNU/QcaBluetooth/tree/2e10ce0cb3282d24ba511dc3ac11b9d108ec2073). The Gaokun3 integration uses a board-owned GENI FIFO, one resident worker, generation checks and a separate shutdown handshake.
+- Under `board/gaokun3/native/`, `qbt/src/{qbt_core.c,qbt_internal.h,gk_runtime.c}`, `qbt/include/gk_runtime.h` and `GaokunBtCore.h` are GPL-2.0-only, as is `tests/gaokun_bt_core.cpp`. See `board/gaokun3/native/qbt/COPYING`. Other files retain their individual SPDX notices. The Bluetooth firmware is supplied locally and excluded from this source tree.
+
 - `efi/slbounce/`: Licensed under BSD-3-Clause (`SPDX-License-Identifier: BSD-3-Clause`). Implements the Qualcomm Secure Launch EL1-to-EL2 bounce protocol documented by Nikita Travkin in `TravMurav/slbounce`.
 - `firmware/`: Contains redistributable Qualcomm hardware firmware blobs (Adreno 690 GMU/SQE/ZAP and WCN6855 Wi-Fi). See `firmware/README.md` for checksums, provenance, and `tcblaunch.exe` extraction instructions.
 

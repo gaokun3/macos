@@ -26,6 +26,21 @@ extern "C" uint64_t gk_swap_stats[gkswap::Count];
 #include "GaokunGeniSpi.h"
 #include "GaokunReadBus.h"
 #include "GaokunPeriphBridge.h"
+#if defined(GK3_BT_TTY)
+extern "C" {
+#include <sys/conf.h>
+#include <sys/ioccom.h>
+#include <sys/errno.h>
+#include <miscfs/devfs/devfs.h>
+}
+#include <qbt_transport.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOPlatformExpert.h>
+#include "GaokunBtLoop.h"
+#include <IOKit/IODeviceTreeSupport.h>
+#include <libkern/c++/OSData.h>
+#include <libkern/crypto/sha2.h>
+#endif
 // kern/queue.h defines enqueue/dequeue as function-like macros.
 #pragma push_macro("enqueue")
 #pragma push_macro("dequeue")
@@ -211,6 +226,10 @@ struct GccVoteBus {
     }
     void delayUs(unsigned us) { IODelay(us); }
 };
+
+#if defined(GK3_BT_TTY)
+#include "GaokunBtSession.inc"
+#endif
 
 // B1/B2 non-invasive surveys: caller passes only explicit boot-arg opted-in
 // ranges. btMode=1 is strictly read-only; btMode=2 adds a reversible RMW
@@ -603,6 +622,13 @@ void run(void *,wait_result_t) {
     PE_parse_boot_argn("gaokun-bt-survey",&btSurveyMode,sizeof(btSurveyMode));
     if (btSurveyMode > 2U) btSurveyMode = 0U;
     const bool btSurvey = (btSurveyMode != 0U);
+#if defined(GK3_BT_TTY)
+    const bool btResident = !btSurvey && enabled("gaokun-bt-power") &&
+        enabled("gaokun-bt-bootstrap") && enabled("gaokun-bt-live") &&
+        enabled("gaokun-bt-core") && enabled("bt-transport-override");
+#else
+    constexpr bool btResident = false;
+#endif
     const bool usbcSurvey = enabled("gaokun-usbc-survey");
     // B3: explicit, memory-only audio admission decision.  No clock, MMIO,
     // DMA, IRQ or firmware operation exists on this path (see header).
@@ -612,7 +638,7 @@ void run(void *,wait_result_t) {
     if(audioArg && audioSurvey==1U) {
         namespace AS=gaokun::audio_survey;
         if(usbcSurvey || portCheck) audioConflicts|=AS::kConflictUsbc;
-        if(btSurvey) audioConflicts|=AS::kConflictSurvey;
+        if(btSurvey || btResident) audioConflicts|=AS::kConflictSurvey;
         static const char *const usbKeys[]={"gaokun-usb","gaokun-usb-check","gaokun-usb-cb",
             "gaokun-usb-s2","gaokun-usb-audit","gaokun-usb-pool","gaokun-usb-proof",
             "gaokun-usb-survey","gaokun-usb-gfsr","gaokun-mp-events"};
@@ -949,6 +975,9 @@ void run(void *,wait_result_t) {
             if(se6)surveySpi(surveyRows,se6Mode);
             if(portCheck)externalPorts(portRows,portReset);
             if(btSurvey || usbcSurvey) surveyPeripherals(periphRows,btSurveyMode,usbcSurvey);
+#if defined(GK3_BT_TTY)
+            if(btResident) publishBtResident();
+#endif
             gaokun_parallel_start();
             gaokun_backlight_probe();
             gaokun_ec_battery_probe();
