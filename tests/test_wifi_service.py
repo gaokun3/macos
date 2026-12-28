@@ -23,6 +23,7 @@ class WifiService(unittest.TestCase):
         harness = r"""
 #include <assert.h>
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
 #define printf(...) ((void)0)
 static int result, radio, calls;
