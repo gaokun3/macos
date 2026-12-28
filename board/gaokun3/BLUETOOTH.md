@@ -90,6 +90,36 @@ and providing a service environment (for example a third-party
 `/Library/LaunchDaemons` job and the owner sbin/lib overlay) remain
 outside this firmware-only change.
 
+## Pairing persistence on 26C62
+
+For the Gaokun3 development job, launch `/usr/sbin/bluetoothd` through
+the existing read-only mount. Use that absolute path as the first
+argument and as `Program` if present. Check a copy of the job offline.
+
+```sh
+python3 tools/check_gaokun_bt_job.py /path/to/development-job.plist
+```
+
+This checks the configured path only. After boot, verify that the
+running process uses the same path and that the mount supplies the
+intended binary. The checker never installs or restarts a job.
+
+On one downstream BT58 build, launching the same executable from
+`/private/var/ngpu/sbin/bluetoothd` produced a successful pairing event,
+three failed Keychain additions (100001) and an empty paired list.
+Each failure coincided with sandbox denials reading the backing
+directory and executable. The system path, followed by a Bluetooth
+Off/On cycle and fresh pairing, showed no such denials or write failures.
+The list survived a full reboot. A manual reconnect enabled encryption
+without another pairing request. The software AppleKeyStore was active
+in both runs. Its necessity was not tested.
+
+To repeat the check, use one test accessory and record counts only.
+Confirm that the paired list grows, reboot the same build, and check
+the list before reconnecting. Reconnect from the saved list and check
+for a new pairing prompt. A successful connection alone does not prove
+that the link key was saved.
+
 ## Controller lifetime
 
 The control owner opens `/dev/gkbtctl` and arms one worker. Both this
@@ -117,7 +147,8 @@ firmware, simulated FIFO and TTY traffic, and a mock owner lifecycle.
 No hardware or Apple SDK is required for this command.
 
 On hardware, verify the 3 Mbaud reset marker, controller readiness,
-repeated Off/On transitions and final shutdown separately. Check pairing
-persistence across reboot, headset reconnect and audio independently.
-Those remain open. A polling worker keeps its clock vote during standby.
-Power consumption and suspend/resume have not been characterized.
+repeated Off/On transitions and final shutdown separately. During a
+downstream test, forcing a daemon restart shortly after Off led to
+repeated exits and a controller error. Reboot for a clean test.
+Automatic reconnection, headset audio and suspend/resume remain open.
+The polling worker retains its clock vote during standby.

@@ -59,6 +59,7 @@ def hosts(work):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--bluetooth"]:
         sp.run([sys.executable, "-B", ROOT / "tests/test_gaokun_bt_adt.py"], check=True)
+        sp.run([sys.executable, "-B", ROOT / "tests/test_gaokun_bt_job.py"], check=True)
         with tempfile.TemporaryDirectory() as tmp:
             bluetooth(Path(tmp))
         sys.exit(0)
