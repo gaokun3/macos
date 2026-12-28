@@ -487,9 +487,18 @@ def build(kind="stable", *, iris_vt=False):
         "title"
     ]
     require(" - " + VARIANTS[kind] + " " in release, "build variant mismatch")
-    marker = OUT / ("candidate" if kind == "stable" else "candidate-" + kind)
+    _promote_candidate(kind, dest.name)
+
+
+def _promote_candidate(kind, build_id):
+    """Publish a verified fileset without changing other profiles' exports."""
+    if kind == "stable":
+        name = "candidate-bt" if os.environ.get("GK3_BT_TTY") == "1" else "candidate"
+    else:
+        name = "candidate-" + kind
+    marker = OUT / name
     tmp = marker.with_suffix(".new")
-    tmp.write_text(dest.name + "\n")
+    tmp.write_text(build_id + "\n")
     tmp.replace(marker)
 
 
