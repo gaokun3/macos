@@ -229,6 +229,8 @@ static int bt_tty_power_on(bool from_open)
     lck_mtx_lock(&bt_tty_lock);
     if(error){bt_tty.power_pending=false;bt_tty.power_result=error;}
     struct timespec timeout={30,0};
+    /* A wait error leaves the worker running. Keep retries busy until
+     * qbt_transport_power_result retires the accepted request. */
     while(bt_tty.power_pending && !error)error=msleep(&bt_tty.power_pending,&bt_tty_lock,PZERO|PCATCH,"btpower",&timeout);
     result=bt_tty.power_result;lck_mtx_unlock(&bt_tty_lock);
     return error?error:result;

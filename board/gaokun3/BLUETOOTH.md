@@ -10,6 +10,13 @@ the resident driver. Keep a known-good boot slot when testing this code.
    Run `GK3_BT_TTY=1 make kernel` for D39. This links the H4/IBS worker
    and the BSD serial transport. Review [NOTICE](../../NOTICE) before
    distributing any combined build.
+
+   After validation, the Bluetooth build writes its SHA-256 to
+   `.build/native/candidate-bt`. Pass the hash from this file as
+   `--package` to `tools/esp_export.py` with your usual ESP inputs.
+   The default export still uses `.build/native/candidate` and requires
+   a stable build. If an older Bluetooth build overwrote this marker,
+   rebuild D39 with `GK3_BT_TTY` unset before using the default export.
 2. Use a private copy of the generated D39 payload. Supply your own
    `wcnhpbtfw21.tlv` and `wcnhpnv21g.bin` under one directory. From the
    repository root, run the following command with three local paths.
@@ -138,6 +145,24 @@ version. A busy TTY returns `EBUSY`. A later `boot` or `init` checks the
 parked controller again. This is logical standby. The chip and UART
 remain powered. Service termination requests final shutdown. Reboot
 before attempting another cold start.
+
+## Power-on timeout
+
+Each `btpower` sleep waits up to 30 seconds. A timeout or interruption
+returns the wait error. At that point a slow worker and a stuck one
+look identical. The TTY keeps an accepted request pending until the
+worker reports completion. Competing requests receive `EBUSY`.
+Reading `kern.qbt_power_on` requests startup, so avoid polling it.
+
+- A late `qbt_transport_power_result` publishes the outcome, clears the
+  pending flag and wakes waiters. This cannot revive a finished owner.
+  On startup error BlueTool closes the control descriptor, requests
+  cancellation and marks its cycle finished.
+- Without a completion, the request remains pending. Check the worker
+  and TTY power logs for a later result. If none arrives, capture the
+  failure and reboot. There is no watchdog to revoke the worker.
+  Keep the pending flag intact to avoid duplicate power-on. A serial
+  open also cannot start another worker.
 
 ## Verification
 
