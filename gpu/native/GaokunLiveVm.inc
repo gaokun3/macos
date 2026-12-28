@@ -64,3 +64,14 @@ bool compositorSource(uint64_t first,uint64_t limit,size_t bytes,Matches matches
     }
     return false;
 }
+// Kernel-private mappings outside the user aperture (e.g. LivePanel's
+// rotation IB/LUT and scratch outputs) maintain their own DMA coherency
+// around kernel submissions; user submits never access them.
+bool markKernelManaged(uint64_t h) {
+    if(!attached_ || poisoned_ || !h)return false;
+    auto *m=find(h);
+    if(!m || m->handle!=h || !m->memory || m->memory->imported() ||
+       m->iova<gkproof::isolatedEnd)return false;
+    m->kernelManaged=true;
+    return true;
+}

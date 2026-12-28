@@ -414,6 +414,16 @@ void verifyDpu8DualVigEndToEndAndFaults(const struct fd_dev_info &a690Info) {
     static_assert(!GaokunPanelMode::liveWithCover(1,true,6,5,true,false));
     static_assert(!GaokunPanelMode::liveWithCover(1,true,9,4,true,false));
     static_assert(!GaokunPanelMode::liveWithCover(1,true,9,5,false,false));
+    static_assert(GaokunPanelMode::liveReady(0,false,false));
+    static_assert(!GaokunPanelMode::liveReady(1,false,true));
+    static_assert(!GaokunPanelMode::liveReady(1,true,false));
+    static_assert(GaokunPanelMode::liveReady(1,true,true));
+    static_assert(GaokunPanelMode::liveFlex(true,0,false,5));
+    static_assert(GaokunPanelMode::liveFlex(true,1,true,5));
+    static_assert(!GaokunPanelMode::liveFlex(true,1,false,5));
+    static_assert(!GaokunPanelMode::liveFlex(false,1,true,5));
+    static_assert(!GaokunPanelMode::liveFlex(true,1,true,1));
+    static_assert(!GaokunPanelMode::liveFlex(true,1,true,6));
     // Match A2D's destination to the actual two-plane layout consumed by VIG.
     for (bool rotate : {false, true}) for (unsigned slot : {0U, 1U}) {
         uint32_t words[256]{};

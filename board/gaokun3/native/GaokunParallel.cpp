@@ -10,6 +10,7 @@
 #include <pexpert/pexpert.h>
 extern "C" void gaokun_parallel_start(void);
 extern "C" void gaokun_parallel_sample(char *,size_t);
+extern "C" bool gaokun_perproc_active(void);
 namespace {
 struct Job {
     GaokunSlice fn;
@@ -89,9 +90,11 @@ extern "C" bool gaokun_parallel_frame_imports(bool ready) {
     return ready;
 }
 extern "C" bool gaokun_parallel_import_range(unsigned long long off,unsigned long long bytes) {
-    return gaokunImportRange(__atomic_load_n(&flags,__ATOMIC_ACQUIRE),off,bytes);
+    return gaokunImportRange(__atomic_load_n(&flags,__ATOMIC_ACQUIRE),off,bytes,
+                             gaokun_perproc_active());
 }
 extern "C" bool gaokun_parallel_run(unsigned phase,unsigned count,GaokunSlice fn,void *ctx) {
+    if(phase==GkImport && gaokun_perproc_active())return false;
     if(phase>=GkPhases || !(__atomic_load_n(&flags,__ATOMIC_ACQUIRE)&(1u<<phase)) ||
        count<4 || count>1024 || !fn || !ctx || !preemption_enabled() ||
        !ml_get_interrupts_enabled() || ml_at_interrupt_context())return false;

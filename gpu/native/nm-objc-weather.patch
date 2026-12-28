@@ -1,0 +1,259 @@
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 98a55a4..cb3c430 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -4827,6 +4827,8 @@ static inline BOOL nm_v2_iosurface_idle_root_expired(NMV2IoSurfaceRoot *r, uint6
+     _diagQueuedSubmitCount.store(0ULL, std::memory_order_relaxed);
+     _baseLimitsFilled.store(false, std::memory_order_relaxed);
+     _tier2HeapsReady.store(false, std::memory_order_relaxed);
++    _tier2TexNextSlot = 1u;
++    _tier2SmpNextSlot = 1u;
+     if (_ioSurfaceMaintQueue) {
+         _ioSurfaceSweepTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _ioSurfaceMaintQueue);
+         if (_ioSurfaceSweepTimer) {
+@@ -10626,8 +10628,14 @@ nmv2_ios_root_unlocked:
+     if (_tier2TexHeap.token_id == 0) {
+         const uint64_t texBytes = (uint64_t)kTier2MaxTexSlots * 64ULL;
+         if (nm_v2_resource_alloc(_dev, NM_RES_DESCRIPTOR_POOL, texBytes, 4096, NM_FMT_NONE,
+-                                 (uint32_t)texBytes, 1, (uint32_t)texBytes, 0, &_tier2TexHeap) != NM_V2_OK ||
+-            !_tier2TexHeap.cpu_ptr) {
++                                 (uint32_t)texBytes, 1, (uint32_t)texBytes, 0, &_tier2TexHeap) != NM_V2_OK) {
++            _tier2TexHeap = NmV2ResourceInfo{};
++            return NO;
++        }
++        if (!_tier2TexHeap.cpu_ptr) {
++            nm_v2_resource_destroy(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
++                                   _tier2TexHeap.token_kind, _tier2TexHeap.token_flags);
++            _tier2TexHeap = NmV2ResourceInfo{};
+             return NO;
+         }
+         // Fill all slots (especially permanently reserved slot 0) with a valid Mesa Turnip
+@@ -10646,8 +10654,14 @@ nmv2_ios_root_unlocked:
+     if (_tier2SmpHeap.token_id == 0) {
+         const uint64_t smpBytes = (uint64_t)kTier2MaxSmpSlots * 64ULL;
+         if (nm_v2_resource_alloc(_dev, NM_RES_DESCRIPTOR_POOL, smpBytes, 4096, NM_FMT_NONE,
+-                                 (uint32_t)smpBytes, 1, (uint32_t)smpBytes, 0, &_tier2SmpHeap) != NM_V2_OK ||
+-            !_tier2SmpHeap.cpu_ptr) {
++                                 (uint32_t)smpBytes, 1, (uint32_t)smpBytes, 0, &_tier2SmpHeap) != NM_V2_OK) {
++            _tier2SmpHeap = NmV2ResourceInfo{};
++            return NO;
++        }
++        if (!_tier2SmpHeap.cpu_ptr) {
++            nm_v2_resource_destroy(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
++                                   _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags);
++            _tier2SmpHeap = NmV2ResourceInfo{};
+             return NO;
+         }
+         // Fill all sampler slots (especially reserved slot 0) with a valid default A740 sampler
+@@ -10741,6 +10755,7 @@ nmv2_ios_root_unlocked:
+         } else {
+             return 0u;
+         }
++        if (slot == 0u || slot >= kTier2MaxTexSlots) return 0u;
+         memcpy((uint8_t *)_tier2TexHeap.cpu_ptr + (uint64_t)slot * 64ULL, dwords, 64u);
+         nm_v2_resource_mark_cpu_written(_dev, _tier2TexHeap.token_id, _tier2TexHeap.token_generation,
+                                         _tier2TexHeap.token_kind, _tier2TexHeap.token_flags);
+@@ -10794,6 +10809,7 @@ nmv2_ios_root_unlocked:
+         } else {
+             return 0u;
+         }
++        if (slot == 0u || slot >= kTier2MaxSmpSlots) return 0u;
+         memcpy((uint8_t *)_tier2SmpHeap.cpu_ptr + (uint64_t)slot * 64ULL, dwords, 64u);
+         nm_v2_resource_mark_cpu_written(_dev, _tier2SmpHeap.token_id, _tier2SmpHeap.token_generation,
+                                         _tier2SmpHeap.token_kind, _tier2SmpHeap.token_flags);
+@@ -10828,7 +10844,16 @@ nmv2_ios_root_unlocked:
+     }
+ }
+ - (BOOL)_getTier2HeapTokensTex:(NmV2ResourceInfo *)outTex smp:(NmV2ResourceInfo *)outSmp {
+-    if (!_tier2HeapsReady.load(std::memory_order_acquire)) {
++    if (__builtin_expect(!_tier2HeapsReady.load(std::memory_order_acquire), 0)) {
++        NMV2_LOCK_RAW(_tier2HeapLock) {
++            if (!_tier2HeapsReady.load(std::memory_order_relaxed)) {
++                if (![self _ensureTier2HeapsLocked]) {
++                    return NO;
++                }
++            }
++        }
++    }
++    if (_tier2TexHeap.token_id == 0 || _tier2SmpHeap.token_id == 0) {
+         return NO;
+     }
+     if (outTex) *outTex = _tier2TexHeap;
+@@ -16953,12 +16978,9 @@ static inline void nm_v2_mark_raw_slot_exposed(NMV2Texture *tex, BOOL fromArgBuf
+             }
+         }
+     }
+-    if (slot != 0u) return MTLResourceID{(uint64_t)slot};
+-    uint64_t fallbackTok = 0ULL;
+-    NMV2_LOCK_RAW(_purgeLock) {
+-        fallbackTok = _backingPurged ? 0ULL : _res.token_id;
+-    }
+-    return MTLResourceID{fallbackTok ? fallbackTok : _globalTraceObjectID};
++    // Return 0 (reserved all-zero safe null descriptor at slot 0 of _tier2TexHeap) on any pack or
++    // slot-allocation failure — never a BO token or trace ID that could index past the 4 MiB heap.
++    return MTLResourceID{(uint64_t)slot};
+ }
+ - (uint64_t)allocationID {
+     NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.token_id; }
+@@ -25739,7 +25761,9 @@ static NMV2VisibleFunctionTable *nm_v2_new_visible_function_table(id<MTLDevice>
+             }
+         }
+     }
+-    return MTLResourceID{slot ? (uint64_t)slot : _globalTraceObjectID};
++    // Return 0 (reserved all-zero safe null descriptor at slot 0 of _tier2SmpHeap) on any
++    // slot-allocation failure — never _globalTraceObjectID which can index past the 256 KiB heap.
++    return MTLResourceID{(uint64_t)slot};
+ }
+ - (uint64_t)gpuHandle { return [self gpuResourceID]._impl; }
+ - (uint64_t)gpuAddress { return 0; }
+@@ -30098,7 +30122,11 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+             }
+         };
+         auto ensureCpuReadable = [&](NMV2Buffer *b) {
+-            if (!b || b->_isArgumentBuffer) return;
++            if (!b) return;
++            ensureResCpuReadable(b->_res);
++        };
++        auto ensureTransientCpuReadable = [&](NMV2TransientBO *b) {
++            if (!b) return;
+             ensureResCpuReadable(b->_res);
+         };
+         // Deduplicate kernel BO lease pinning (`nm_v2_batch_use_resource`) per (batch, token_id) so
+@@ -30261,7 +30289,8 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+             NmV2CommandBatch *patchBatch = p.batch ? p.batch : _batch;
+             uint32_t *dstDesc = reinterpret_cast<uint32_t *>(
+                 (uint8_t *)p.descPool->_res.cpu_ptr + p.dstDescByteOff);
+-            ensureCpuReadable(p.buf);
++            if (p.buf) ensureCpuReadable(p.buf);
++            else ensureTransientCpuReadable(p.tbuf);
+             const uint8_t *srcBase = p.buf
+                 ? (const uint8_t *)p.buf->_res.cpu_ptr
+                 : (p.tbuf ? (const uint8_t *)p.tbuf->_res.cpu_ptr : nullptr);
+@@ -30273,7 +30302,8 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+                 memcpy(&va, srcBase + p.bufOff + p.fieldOff, sizeof(va));
+             }
+             if (va != 0ULL && p.hasDyn) {
+-                ensureCpuReadable(p.dynBuf);
++                if (p.dynBuf) ensureCpuReadable(p.dynBuf);
++                else ensureTransientCpuReadable(p.dynTBuf);
+                 const uint8_t *dBase = p.dynBuf
+                     ? (const uint8_t *)p.dynBuf->_res.cpu_ptr
+                     : (p.dynTBuf ? (const uint8_t *)p.dynTBuf->_res.cpu_ptr : nullptr);
+@@ -30401,7 +30431,8 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+                     flushDirectPatches();
+                 }
+                 curPatchBatch = patchBatch;
+-                ensureCpuReadable(p.buf);
++                if (p.buf) ensureCpuReadable(p.buf);
++                else ensureTransientCpuReadable(p.tbuf);
+                 const uint8_t *srcBase = p.buf
+                     ? (const uint8_t *)p.buf->_res.cpu_ptr
+                     : (p.tbuf ? (const uint8_t *)p.tbuf->_res.cpu_ptr : nullptr);
+@@ -30413,7 +30444,8 @@ static BOOL nm_v2_cb_desc_arena_slice_fast(
+                     memcpy(&va, srcBase + p.bufOff + p.fieldOff, sizeof(va));
+                 }
+                 if (va != 0ULL && p.hasDyn) {
+-                    ensureCpuReadable(p.dynBuf);
++                    if (p.dynBuf) ensureCpuReadable(p.dynBuf);
++                    else ensureTransientCpuReadable(p.dynTBuf);
+                     const uint8_t *dBase = p.dynBuf
+                         ? (const uint8_t *)p.dynBuf->_res.cpu_ptr
+                         : (p.dynTBuf ? (const uint8_t *)p.dynTBuf->_res.cpu_ptr : nullptr);
+@@ -38194,22 +38226,44 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+         }
+     }
+ 
++    BOOL tier2JustBound = NO;
+     if (!_tier2HeapsBound) {
+         NMV2DeviceState *devSt = _cmdBuf->_deviceState ? _cmdBuf->_deviceState : nm_v2_state(_cmdBuf->_device);
+         NmV2ResourceInfo t2Tex{}, t2Smp{};
+-        if (devSt && [devSt _getTier2HeapTokensTex:&t2Tex smp:&t2Smp]) {
+-            (void)nm_v2_batch_set_compute_bindless(_cmdBuf->_batch, 2u, t2Tex.token_id,
+-                                                   t2Tex.token_generation, t2Tex.token_kind, t2Tex.token_flags);
+-            (void)nm_v2_batch_set_compute_bindless(_cmdBuf->_batch, 3u, t2Smp.token_id,
+-                                                   t2Smp.token_generation, t2Smp.token_kind, t2Smp.token_flags);
+-            _tier2HeapsBound = YES;
++        if (!devSt || ![devSt _getTier2HeapTokensTex:&t2Tex smp:&t2Smp]) {
++            NMV2_LOCK(_cmdBuf) {
++                if (!_cmdBuf->_error) {
++                    _cmdBuf->_error = nm_make_error(NM_V2_ERR_BACKEND, @"failed to initialize Tier-2 bindless descriptor heaps");
++                }
++            }
++            return;
++        }
++        const int32_t rc2 = nm_v2_batch_set_compute_bindless(
++            _cmdBuf->_batch, 2u, t2Tex.token_id,
++            t2Tex.token_generation, t2Tex.token_kind, t2Tex.token_flags);
++        const int32_t rc3 = (rc2 == NM_V2_OK)
++            ? nm_v2_batch_set_compute_bindless(
++                  _cmdBuf->_batch, 3u, t2Smp.token_id,
++                  t2Smp.token_generation, t2Smp.token_kind, t2Smp.token_flags)
++            : rc2;
++        if (rc2 != NM_V2_OK || rc3 != NM_V2_OK) {
++            NMV2_LOCK(_cmdBuf) {
++                if (!_cmdBuf->_error) {
++                    _cmdBuf->_error = nm_make_error(rc2 != NM_V2_OK ? rc2 : rc3,
++                                                    @"nm_v2_batch_set_compute_bindless(tier2) failed");
++                }
++            }
++            return;
+         }
++        _tier2HeapsBound = YES;
++        tier2JustBound = YES;
+     }
+ 
+-    NMV2DeviceState *constDevSt = needCsBindless
++    const BOOL emittedCsBindless = needCsBindless || tier2JustBound;
++    NMV2DeviceState *constDevSt = emittedCsBindless
+         ? (_cmdBuf->_deviceState ? _cmdBuf->_deviceState : nm_v2_state(_cmdBuf->_device)) : nil;
+     const BOOL isA750 = constDevSt && (constDevSt->_devInfo.chip_id == NM_ADRENO750_CHIP_ID);
+-    const BOOL needConstsUpload = nm_v2_disable_bindless_skip() || pipelineJustChanged || (isA750 && needCsBindless);
++    const BOOL needConstsUpload = nm_v2_disable_bindless_skip() || pipelineJustChanged || (isA750 && emittedCsBindless);
+ 
+     uint32_t dpWords[16] = {};
+     uint32_t dpVec4 = 0u;
+@@ -40634,14 +40688,25 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+     if (!_tier2HeapsBound) {
+         NMV2DeviceState *devSt = nm_v2_cb_device_state(_cmdBuf);
+         NmV2ResourceInfo t2Tex{}, t2Smp{};
+-        if (devSt && [devSt _getTier2HeapTokensTex:&t2Tex smp:&t2Smp]) {
+-            (void)nm_v2_batch_set_graphics_bindless(_cmdBuf->_batch, 2u, t2Tex.token_id,
+-                                                    t2Tex.token_generation, t2Tex.token_kind, t2Tex.token_flags);
+-            (void)nm_v2_batch_set_graphics_bindless(_cmdBuf->_batch, 3u, t2Smp.token_id,
+-                                                    t2Smp.token_generation, t2Smp.token_kind, t2Smp.token_flags);
+-            _tier2HeapsBound = YES;
+-            tier2JustBound = YES;
++        if (!devSt || ![devSt _getTier2HeapTokensTex:&t2Tex smp:&t2Smp]) {
++            [self _recordError:NM_V2_ERR_BACKEND message:@"failed to initialize Tier-2 bindless descriptor heaps"];
++            return NO;
++        }
++        const int32_t rc2 = nm_v2_batch_set_graphics_bindless(
++            _cmdBuf->_batch, 2u, t2Tex.token_id,
++            t2Tex.token_generation, t2Tex.token_kind, t2Tex.token_flags);
++        const int32_t rc3 = (rc2 == NM_V2_OK)
++            ? nm_v2_batch_set_graphics_bindless(
++                  _cmdBuf->_batch, 3u, t2Smp.token_id,
++                  t2Smp.token_generation, t2Smp.token_kind, t2Smp.token_flags)
++            : rc2;
++        if (rc2 != NM_V2_OK || rc3 != NM_V2_OK) {
++            [self _recordError:(rc2 != NM_V2_OK ? rc2 : rc3)
++                       message:@"nm_v2_batch_set_graphics_bindless(tier2) failed"];
++            return NO;
+         }
++        _tier2HeapsBound = YES;
++        tier2JustBound = YES;
+     }
+ 
+     NmV2ShaderUboBinding extraUbos[kNMV2MaxDirectUbos * 2u];
+@@ -42936,7 +43001,10 @@ static inline Class nm_v2_device_superclass(void) {
+ // (matching supportsYCBCRFormats == NO and nm_v2_map_mtl_pixel_format(500..505) == NM_FMT_NONE).
+ // Public packed 4:2:2 formats (GBGR422/BGRG422) and explicit R8/RG8 plane views remain supported.
+ - (BOOL)supportsExtendedYUVFormats { return NO; }
+-- (BOOL)supportsNonUniformThreadgroupSize { return YES; }
++- (BOOL)supportsNonUniformThreadgroupSize {
++    // Adreno 690 (A6XX) has no A7XX SP_CS_NDRANGE_7 (0xa9df) hardware register.
++    return nm_v2_state_chip_id(nm_v2_state(self)) == 0x06090000u ? NO : YES;
++}
+ - (BOOL)supportsBaseVertexInstanceDrawing { return YES; }
+ - (BOOL)supportsIndirectDrawAndDispatch { return YES; }
+ - (BOOL)supportsDepthClipMode { return YES; }

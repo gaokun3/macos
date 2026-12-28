@@ -9,8 +9,9 @@ enum : unsigned { GkFlush, GkRotate, GkImport, GkAcquire, GkPhases };
 constexpr unsigned gkLiveMask=(1u<<GkFlush)|(1u<<GkAcquire);
 constexpr unsigned gkImportMask=1u<<GkImport;
 constexpr unsigned long long gkFrameBytes=2560ull*1600*8;
-constexpr bool gaokunImportRange(unsigned mask,unsigned long long offset,unsigned long long bytes) {
-    return (mask&gkImportMask) && (!(mask&(1u<<GkAcquire)) ||
+constexpr bool gaokunImportRange(unsigned mask,unsigned long long offset,unsigned long long bytes,
+                                 bool perProcActive=false) {
+    return !perProcActive && (mask&gkImportMask) && (!(mask&(1u<<GkAcquire)) ||
            (mask==(gkLiveMask|gkImportMask) && !offset && bytes==gkFrameBytes));
 }
 extern "C" bool gaokun_parallel_import_range(unsigned long long,unsigned long long);

@@ -3,10 +3,13 @@
 """Exercise the XNU Wi-Fi boot gate and directory preparation on the host."""
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools/_lib"))
+from wifi.port import adapt_net
 
 
 class WifiService(unittest.TestCase):
@@ -73,6 +76,99 @@ int main(void) {
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                             "-x", "c", "-", "-o", exe], text=True, check=True,
                            input=harness.replace("@DIRS@", dirs).replace("@GATE@", gate))
+            subprocess.run([exe], check=True)
+
+    def test_wifi_power_idempotent(self):
+        stub = (
+            '  mbuf_pkthdr_setlen(m, length); mbuf_pkthdr_setrcvif(m, gIf);\n'
+            '  mbuf_pkthdr_setheader(m, mbuf_data(m)); mbuf_adj(m, 14);   // the stack wants the Ethernet header apart from the payload\n'
+            '    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; '
+            'gUserJoin = true; gPower = in[2] != 0; log(6, "wifi-net: power set %u", in[2]); '
+            'if (!gPower) disconnect_user(); nw_wifi_power(gPower); sheng_wifi_wake(); '
+            'post_event(kEvPowerChanged, nullptr, 0); return 0; }\n'
+        )
+        adapted = adapt_net(stub)
+        tap_pos = adapted.index('bpf_tap_in(gIf, DLT_EN10MB, m, nullptr, 0);')
+        adj_pos = adapted.index('mbuf_adj(m, 14);')
+        self.assertLess(tap_pos, adj_pos)
+        case_body = adapted[adapted.index('    case kPower: {'):adapted.index('\nextern "C" void gaokun_wifi_power_ready')]
+        harness = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+enum { kPower = 1, kEvPowerChanged = 1 };
+enum { NW_STA_OFF = 0, NW_STA_IDLE = 1, NW_STA_SCAN = 2, NW_STA_UP = 5 };
+struct nw_wifi_status { uint32_t state; };
+struct apple80211req { uint32_t val; bool fail; };
+static bool gUserJoin = false, gPower = true;
+static uint32_t gRawState = NW_STA_UP;
+static int gDisconnects = 0, gPowerCalls = 0, gLastPowerArg = -1, gWakes = 0, gEvents = 0;
+static int copy_in(apple80211req &rq, uint32_t *in, size_t n) {
+    if (rq.fail) return EFAULT;
+    memset(in, 0, n);
+    in[2] = rq.val;
+    return 0;
+}
+static void log(int, const char *, ...) {}
+static void nw_wifi_status_get(nw_wifi_status *out) { out->state = gRawState; }
+static void disconnect_user() { ++gDisconnects; }
+static void nw_wifi_power(bool on) { ++gPowerCalls; gLastPowerArg = on ? 1 : 0; gRawState = on ? NW_STA_IDLE : NW_STA_OFF; }
+static void sheng_wifi_wake() { ++gWakes; }
+static void post_event(int ev, const void *, size_t) { assert(ev == kEvPowerChanged); ++gEvents; }
+static int handle(apple80211req &rq) {
+    switch (kPower) {
+@CASE@
+    }
+    return EINVAL;
+}
+static void reset_counts() { gDisconnects = gPowerCalls = gWakes = gEvents = 0; gLastPowerArg = -1; }
+int main() {
+    // 1. Redundant power=1 while associated: must NOT clear connection or wake worker.
+    gUserJoin = false; gPower = true; gRawState = NW_STA_UP; reset_counts();
+    apple80211req r1{1, false};
+    assert(handle(r1) == 0 && gUserJoin && gPower && gRawState == NW_STA_UP);
+    assert(gPowerCalls == 0 && gDisconnects == 0 && gWakes == 0 && gEvents == 1);
+
+    // 2. Redundant power=1 during scan/idle: must NOT abort scan.
+    const uint32_t onStates[] = {NW_STA_SCAN, NW_STA_IDLE};
+    for (uint32_t st : onStates) {
+        gPower = true; gRawState = st; reset_counts();
+        apple80211req r{1, false};
+        assert(handle(r) == 0 && gPower && gRawState == st && gPowerCalls == 0 && gEvents == 1);
+    }
+
+    // 3. power=1 while underlying radio is OFF: must still power radio on.
+    gPower = true; gRawState = NW_STA_OFF; reset_counts();
+    apple80211req r3{1, false};
+    assert(handle(r3) == 0 && gPower && gRawState == NW_STA_IDLE);
+    assert(gPowerCalls == 1 && gLastPowerArg == 1 && gWakes == 1 && gEvents == 1);
+
+    // 4. power=0 while associated: must disconnect and power radio off.
+    gPower = true; gRawState = NW_STA_UP; reset_counts();
+    apple80211req r4{0, false};
+    assert(handle(r4) == 0 && !gPower && gRawState == NW_STA_OFF);
+    assert(gDisconnects == 1 && gPowerCalls == 1 && gLastPowerArg == 0 && gWakes == 1 && gEvents == 1);
+
+    // 5. power=1 after power=0: must power radio back on.
+    reset_counts();
+    apple80211req r5{1, false};
+    assert(handle(r5) == 0 && gPower && gRawState == NW_STA_IDLE);
+    assert(gDisconnects == 0 && gPowerCalls == 1 && gLastPowerArg == 1 && gWakes == 1 && gEvents == 1);
+
+    // 6. copy_in failure returns EFAULT with zero side effects.
+    gPower = true; gRawState = NW_STA_UP; reset_counts();
+    apple80211req r6{0, true};
+    assert(handle(r6) == EFAULT && gPower && gPowerCalls == 0 && gEvents == 0);
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "wifi_power"
+            subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-O1",
+                            "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            "-x", "c++", "-", "-o", exe], text=True, check=True,
+                           input=harness.replace("@CASE@", case_body))
             subprocess.run([exe], check=True)
 
 

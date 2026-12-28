@@ -23,6 +23,7 @@ static ArmSmmu4KRange savedCpFixed[4]{};
 static size_t savedCpCount = 0;
 static uint64_t asidBitmap[1024]{};
 static uint32_t liveVms = 0;
+static uint64_t lastSubmitUs = 0;
 static unsigned ttbrMode = 0; // 0=legacy slots, 1=CPU writeTtbr0, 2=HW CP_SMMU_TABLE_UPDATE
 
 static void reserveAsid(unsigned asid) {
@@ -60,6 +61,17 @@ static void freeAsid(unsigned a) {
 extern "C" unsigned gaokun_ttbr_mode(void);
 extern "C" unsigned gaokun_ttbr_mode(void) {
     return __atomic_load_n(&perproc::ttbrMode, __ATOMIC_ACQUIRE);
+}
+
+extern "C" void gaokun_perproc_note_submit(void);
+extern "C" void gaokun_perproc_note_submit(void) {
+    __atomic_store_n(&perproc::lastSubmitUs, NmPort::monotonicUs(), __ATOMIC_RELEASE);
+}
+
+extern "C" bool gaokun_perproc_active(void);
+extern "C" bool gaokun_perproc_active(void) {
+    const uint64_t last = __atomic_load_n(&perproc::lastSubmitUs, __ATOMIC_ACQUIRE);
+    return GaokunPanelMode::perProcSubmitActive(last, NmPort::monotonicUs());
 }
 
 extern "C" IOReturn gaokun_write_ttbr0(uint64_t ttbr0);
@@ -143,9 +155,9 @@ extern "C" IOReturn gaokun_create_process_vm(void **outHandle, NativeAdrenoVm **
     }
 
     p->asid = asid;
-    ++perproc::liveVms;
+    const uint32_t live = __atomic_add_fetch(&perproc::liveVms, 1u, __ATOMIC_RELEASE);
     gaokun_gpu_log("GKPT createVm asid=%u live=%u ttbr=%llx",
-                   asid, perproc::liveVms, (unsigned long long)p->vm.ttbr0());
+                   asid, live, (unsigned long long)p->vm.ttbr0());
     *outHandle = p;
     *outVm = &p->vm;
     return kIOReturnSuccess;
@@ -170,8 +182,9 @@ extern "C" IOReturn gaokun_destroy_process_vm(void *handle) {
     if (rc) return rc;
     const unsigned asid = p->asid;
     perproc::freeAsid(asid);
-    if (perproc::liveVms) --perproc::liveVms;
-    gaokun_gpu_log("GKPT destroyVm asid=%u live=%u", asid, perproc::liveVms);
+    uint32_t live = __atomic_load_n(&perproc::liveVms, __ATOMIC_ACQUIRE);
+    if (live) live = __atomic_sub_fetch(&perproc::liveVms, 1u, __ATOMIC_RELEASE);
+    gaokun_gpu_log("GKPT destroyVm asid=%u live=%u", asid, live);
     delete p;
     return kIOReturnSuccess;
 }

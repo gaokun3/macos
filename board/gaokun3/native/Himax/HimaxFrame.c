@@ -13,7 +13,11 @@ void gk_hx_begin(void *state) {
 }
 bool gk_hx_starting(const void *state) {
     const struct hx_algo *a=state;
-    return a && !a->touch_active && a->touch_start_frames!=0;
+    if(!a || a->touch_active)return false;
+    if(a->touch_start_frames!=0)return true;
+    for(unsigned i=0;i<HIMAX_MAX_TOUCH;++i)
+        if(a->tracks[i].active && !a->tracks[i].palm)return true;
+    return false;
 }
 unsigned gk_hx_set_interval(void *state,uint64_t ns) {
     struct hx_algo *a=state;
@@ -63,7 +67,17 @@ int gk_hx_decode(void *state,const uint16_t *frame,size_t length,struct GkContac
         a->touch_start_frames=0;
         return 0;
     }
-    if(!a->touch_active && ++a->touch_start_frames<a->track_start_debounce)return 0;
+    if(!a->touch_active) {
+        bool aged=false;
+        for(unsigned i=0;i<HIMAX_MAX_TOUCH;++i) {
+            const struct hx_track *t=&a->tracks[i];
+            if(t->active && !t->debounce && !t->palm && t->age>=a->track_start_debounce) {
+                aged=true;
+                break;
+            }
+        }
+        if(!aged && ++a->touch_start_frames<a->track_start_debounce)return 0;
+    }
     a->touch_active=true;
     n=0;
     for(unsigned i=0;i<HIMAX_MAX_TOUCH;++i) {

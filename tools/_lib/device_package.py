@@ -44,6 +44,7 @@ KERNEL_SWITCHES = (
     "gaokun-bl",
     "gaokun-ec",
     "gaokun-buttons",
+    "gaokun-rtc",
     "gaokun-cover",
 )
 # This option is read from kern.bootargs by the signed WindowServer plugin.
@@ -942,6 +943,7 @@ def abi(folder):
             "_gaokun_backlight_probe",
             "_gaokun_ec_battery_probe",
             "_gaokun_buttons_probe",
+            "_gaokun_rtc_stats",
             "_gaokun_usb_checkpoint",
             "__ZTV14GaokunBoardHid",
             "__ZTV15GaokunCoverHost",

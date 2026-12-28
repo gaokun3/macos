@@ -183,6 +183,7 @@ def modules(tree, out, cc):
                 compile_obj(SOURCE / "GaokunBacklightSysctl.c"),
                 compile_obj(out / "GaokunEcBattery.cpp", True),
                 compile_obj(out / "GaokunButtons.cpp"),
+                compile_obj(out / "GaokunRtc.cpp"),
                 compile_obj(SOURCE / "GaokunCoverPhy.cpp"),
                 compile_obj(SOURCE / "GaokunMpCheck.cpp"),
                 compile_obj(SOURCE / "GaokunParallel.cpp"),
@@ -300,6 +301,7 @@ def _configure_board():
             f.write(name + "\n")
         for name in (
             "user-va47.patch",
+            "edge-scheduler.patch",
             "desktop-metal.patch",
             public,
             "native-isa.patch",

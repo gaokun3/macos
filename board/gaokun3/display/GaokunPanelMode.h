@@ -25,5 +25,21 @@ constexpr bool liveWithCover(unsigned cover, bool optIn, unsigned pair, unsigned
                              bool ubwc, bool survey) {
     return cover==1 && optIn && postFence(pair) && wifi==5 && ubwc && !survey;
 }
+// Wait for the one-shot cover DRV2 rail vote and hc->start() before arming
+// live GPU DCVS, idle-frame omission, parallel imports, or swap dispatch.
+constexpr bool liveReady(unsigned cover, bool withCover, bool coverHostReady) {
+    return !cover || (withCover && coverHostReady);
+}
+constexpr bool liveFlex(bool adopt, unsigned cover, bool withCover, unsigned boMode) {
+    return adopt && (!cover || withCover) && boMode>=2 && boMode<=5;
+}
+// Background macOS daemons keep idle per-process VMs open all session, so
+// gate WSQ/PAR on recent non-compositor GPU submits rather than VM count.
+constexpr unsigned long long kPerProcActiveWindowUs = 250000ULL;
+constexpr bool perProcSubmitActive(unsigned long long lastSubmitUs, unsigned long long nowUs,
+                                   unsigned long long windowUs = kPerProcActiveWindowUs) {
+    return lastSubmitUs != 0ULL && windowUs != 0ULL && nowUs >= lastSubmitUs &&
+           (nowUs - lastSubmitUs) < windowUs;
+}
 constexpr unsigned scanout(unsigned p) { return needsLease(p) ? 4u : p; }
 }

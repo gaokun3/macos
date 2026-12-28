@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+#include "../board/gaokun3/display/GaokunPanelMode.h"
+#include "../board/gaokun3/display/GaokunParallel.h"
+#include "../board/gaokun3/display/GaokunSwapDispatch.h"
 #include "../gpu/native/GaokunPresentProof.h"
 #include <cassert>
 #include <cstdio>
@@ -126,5 +129,55 @@ int main() {
         return true;
     }));
     assert(producer==47 && !scan.active());
+    // Live cover gating: enable flex/WSQ/A2O on daily cover once host is ready,
+    // never on unopted cover, non-postFence pair modes, or before coverHostReady().
+    static_assert(GaokunPanelMode::liveWithCover(1,true,9,5,true,false));
+    static_assert(!GaokunPanelMode::liveWithCover(1,false,9,5,true,false));
+    static_assert(GaokunPanelMode::liveReady(0,false,false));
+    static_assert(!GaokunPanelMode::liveReady(1,false,true));
+    static_assert(!GaokunPanelMode::liveReady(1,true,false));
+    static_assert(GaokunPanelMode::liveReady(1,true,true));
+    static_assert(GaokunPanelMode::liveFlex(true,0,false,5));
+    static_assert(GaokunPanelMode::liveFlex(true,1,true,5));
+    static_assert(!GaokunPanelMode::liveFlex(true,1,false,5));
+    static_assert(!GaokunPanelMode::liveFlex(false,1,true,5));
+    static_assert(!GaokunPanelMode::liveFlex(true,1,true,1));
+    static_assert(!GaokunPanelMode::liveFlex(true,1,true,6));
+    assert(GaokunPanelMode::liveReady(1,true,true));
+    assert(!GaokunPanelMode::liveReady(1,true,false));
+    assert(GaokunPanelMode::liveFlex(true,1,true,5));
+    assert(!GaokunPanelMode::liveFlex(true,1,false,5));
+    // Active per-process GPU submits suppress parallel frame imports and
+    // async swap deferral without permanently tripping Dispatch::stopped,
+    // while idle background daemons with open VMs do not.
+    static_assert(!GaokunPanelMode::perProcSubmitActive(0, 1000000));
+    static_assert(!GaokunPanelMode::perProcSubmitActive(1000000, 999999));
+    static_assert(GaokunPanelMode::perProcSubmitActive(1000000, 1000000));
+    static_assert(GaokunPanelMode::perProcSubmitActive(1000000, 1249999));
+    static_assert(!GaokunPanelMode::perProcSubmitActive(1000000, 1250000));
+    static_assert(!GaokunPanelMode::perProcSubmitActive(1000000, 1000000, 0));
+    assert(GaokunPanelMode::perProcSubmitActive(500000, 749999));
+    assert(!GaokunPanelMode::perProcSubmitActive(500000, 750000));
+    static_assert(gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,false));
+    static_assert(!gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,true));
+    assert(gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,false));
+    assert(!gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,true));
+    {
+        gkswap::Dispatch d{};
+        uint64_t stats[gkswap::Count]{};
+        stats[gkswap::Enabled]=1;
+        unsigned armed=0,woke=0,kicked=0,cancelled=0;
+        // Per-process active -> eligible=false: stay synchronous, stay unstopped.
+        assert(!d.defer(stats,false,100,[&]{++armed;return true;},[&]{++woke;}));
+        assert(!d.pending && !d.stopped && armed==0 && woke==0);
+        // Per-process exits -> eligible=true: resumes async dispatch normally.
+        assert(d.defer(stats,true,200,[&]{++armed;return true;},[&]{++woke;}));
+        assert(d.pending && !d.stopped && armed==1 && woke==1);
+        assert(d.service(stats,true,[]() -> uint64_t {return 250;},
+                         [&]{++cancelled;},[&]{++kicked;}));
+        assert(!d.pending && !d.stopped && cancelled==1 && kicked==1);
+        assert(stats[gkswap::Posted]==1 && stats[gkswap::Kicked]==1 &&
+               stats[gkswap::Fallback]==0);
+    }
     std::puts("PASS UBWC scan fence");
 }

@@ -252,6 +252,42 @@ def scaled_gop():
     return path
 
 
+# ArmDTPlatform::getGMTTimeOfDay() parses XNU's version[] expecting POSIX C-locale date(1)
+# output (e.g. "Mon Dec 28 09:30:00 CST 2026"). A localized macOS build host (e.g. zh_CN)
+# produces a date string that versionSeconds() cannot parse, collapsing the boot clock floor
+# to 1970-01-01 and causing airportd to latch Auto-Join as DisabledBySystem on every boot.
+POSIX_VERSION_DATE_RE = re.compile(
+    rb"Kernel Version \d+\.\d+\.\d+: [A-Za-z]+ "
+    rb"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2} "
+    rb"\d{2}:\d{2}:\d{2} \S+ (?:20[2-9]\d|[2-9]\d{3});"
+)
+DEV_VERSION_RE = re.compile(rb"Darwin Kernel Version [^\x00]*DEVELOPMENT_ARM64[^\x00]*")
+
+
+def xnu_build_env(base=None):
+    env = dict(os.environ if base is None else base)
+    env["LC_ALL"] = "C"
+    env["LANG"] = "C"
+    return env
+
+
+def has_posix_version_date(blob):
+    return bool(POSIX_VERSION_DATE_RE.search(blob))
+
+
+def has_posix_dev_kernel_version(blob):
+    matches = DEV_VERSION_RE.findall(blob)
+    return bool(matches) and all(has_posix_version_date(m) for m in matches)
+
+
+def purge_non_posix_xnu_version(obj_dir):
+    """Drop cached version.c/version.o if an earlier build ran under a non-C locale."""
+    version_c = obj_dir / "version.c"
+    if version_c.is_file() and not has_posix_version_date(version_c.read_bytes()):
+        for name in ("version.c", "version.o", "version.o.json", "version.d"):
+            (obj_dir / name).unlink(missing_ok=True)
+
+
 def kernel(*, prepared=False):
     if not prepared:
         configure()
@@ -262,6 +298,7 @@ def kernel(*, prepared=False):
         if os.environ.get("GK3_SCALE_VM") == "1" or os.environ.get("GK3_DEVICE") == "1"
         else None
     )
+    purge_non_posix_xnu_version(T / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837")
     run(
         U / "unixnu",
         "kernel",
@@ -278,6 +315,7 @@ def kernel(*, prepared=False):
         *(["--local-module", f"kit:XnuPrelink={release.prelink()}"] if release.ACTIVE else []),
         *(["--local-module", f"driver:GopFramebuffer={gop}"] if gop else []),
         cwd=U,
+        env=xnu_build_env(),
     )
     if gop:
         require(
@@ -491,6 +529,10 @@ def inspect_kernel():
         "__ZN16NativeAdrenoRing11submitWordsEPKjmjbbPj",
     ]
     require(all(n in symbols for n in needed), "missing kernel entry points")
+    require(
+        has_posix_dev_kernel_version(KERNEL.read_bytes()),
+        "XNU version string has non-POSIX build date (breaks ArmDTPlatform clock floor)",
+    )
     return {
         "darwin": OS["os"]["darwin"],
         "xnu": OS["os"]["xnu_version"],

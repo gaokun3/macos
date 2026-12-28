@@ -30,9 +30,10 @@ def prepare(out):
         "GaokunBacklight.cpp",
         "GaokunEcBattery.cpp",
         "GaokunButtons.cpp",
+        "GaokunRtc.cpp",
     ):
         (out / name).write_text(source(name))
-    for patch in ("backlight", "battery", "buttons"):
+    for patch in ("backlight", "battery", "buttons", "rtc"):
         run(
             "git",
             "apply",
@@ -40,7 +41,7 @@ def prepare(out):
             ROOT / "patches/r35" / (patch + ".patch"),
             cwd=out,
         )
-    for name in ("GaokunBacklight.cpp", "GaokunEcBattery.cpp", "GaokunButtons.cpp"):
+    for name in ("GaokunBacklight.cpp", "GaokunEcBattery.cpp", "GaokunButtons.cpp", "GaokunRtc.cpp"):
         s = (out / name).read_text()
         require(
             "NativeSandboxGrant" not in s

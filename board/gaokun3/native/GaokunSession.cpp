@@ -99,6 +99,7 @@ bool gaokun_input_init(void);
 void gaokun_bl_stats(char *,size_t);
 void gaokun_ec_stats(char *,size_t);
 void gaokun_btn_stats(char *,size_t);
+void gaokun_rtc_stats(char *,size_t);
 void gaokun_hid_stats(char *,size_t);
 void gaokun_cover_input_stats(char *,size_t);
 void gaokun_trackpad_stats(char *,size_t);
@@ -606,8 +607,8 @@ void run(void *,wait_result_t) {
     const bool packTrial=rateTrial && GaokunPanelMode::pack(pairMode);
     const bool adopt=rateTrial && GaokunPanelMode::needsLease(pairMode);
     unsigned boMode=0,surveyTurn=0;
-    const bool flexSurvey=adopt && !withCover &&
-        GK_BOOT_ARG("gk-bo",&boMode,sizeof(boMode)) && boMode>=2 && boMode<=5;
+    const bool flexSurvey=GK_BOOT_ARG("gk-bo",&boMode,sizeof(boMode)) &&
+        GaokunPanelMode::liveFlex(adopt,cover,withCover,boMode);
     const bool queueTrial=flexSurvey && enabled("gkq") && enabled("gk-fb-irq");
     bool sawRotation=false;
     const bool dpuProbe=enabled("gaokun-dpu-probe") || mdssRoute || dpu120;
@@ -686,7 +687,7 @@ void run(void *,wait_result_t) {
         // Mixed mode adds COHR/COHA/COHP/COHS/COHT alongside two COH rows.
         // NMP, RGB565 latch/CPU handoff, DFQ, DRATE, DTS and DPU4.
         // DSIP, DFET and DTR on a user-requested rate transition.
-        static char rows[139][96]; // DSW, DE2, optional A2F/A2R/A2W, WCA, WSQ, A2O and MT
+        static char rows[140][96]; // DSW, DE2, optional A2F/A2R/A2W, WCA, WSQ, A2O, MT and RTC
         bzero(rows,sizeof(rows));
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
@@ -723,6 +724,7 @@ void run(void *,wait_result_t) {
         gaokun_bl_stats(rows[count++],96);
         gaokun_ec_stats(rows[count++],96);
         gaokun_btn_stats(rows[count++],96);
+        gaokun_rtc_stats(rows[count++],96);
         if(gaokun_osk_mode) {
             char *row=rows[count++];
             int n=snprintf(row,96,"OSK mode=%u rc=%d changed=%u agent=%u assist=%u",
@@ -787,19 +789,21 @@ void run(void *,wait_result_t) {
         // progress before starting. Never start it during boot or an NM fault.
         // The panel handshake is independent of the cover. Wait for the
         // one-shot DRV2 transaction to retire before allowing GMU votes.
+        const bool coverReady=GaokunPanelMode::liveReady(cover,withCover,
+            withCover && gkusb::coverHostReady());
         if(liveDcvs && desktop) {
             sawRotation=sawRotation || gaokun_rotation_active();
-            if(!cover || (withCover && gkusb::coverHostReady()))
+            if(coverReady)
                 count+=gaokun_gpu_telemetry(rows+count,sawRotation);
         }
         if(flexSurvey && boMode>=4)
-            count+=gaokun_idle_frames_sample(rows+count,desktop && sawRotation && !cover,
+            count+=gaokun_idle_frames_sample(rows+count,desktop && sawRotation && coverReady,
                                             boMode==5 && queueTrial);
         if(queueTrial) {
             // Do not change LoginWindow or bootstrap. A kick already queued
             // when Finder exits drains once under the original family gate.
             using namespace gkswap;
-            const bool allow=desktop && sawRotation && gaokun_rotation_active();
+            const bool allow=desktop && sawRotation && gaokun_rotation_active() && coverReady;
             __atomic_store_n(&gk_swap_stats[Enabled],uint64_t(allow),__ATOMIC_RELEASE);
             auto v=[](Counter c){return __atomic_load_n(&gk_swap_stats[c],__ATOMIC_RELAXED);};
             snprintf(rows[count++],96,"WSQ on=%u post=%u kick=%u merge=%u fall=%u",unsigned(allow),

@@ -2,11 +2,14 @@
 // A690 single-writer GMU policy. Adapt the runtime HFI vote in
 // UniXNU-sheng 969ce47b GpuPowerProbe.cpp, not its A740 levels or OOB.
 #include "GaokunDcvs.h"
+#include <kern/clock.h>
 #include <kern/thread.h>
 #include <kern/cpu_data.h>
 
 extern "C" uint32_t gk_display_submit;
 extern "C" void gaokun_dcvs_retire(char *,size_t);
+extern "C" void gaokun_dcvs_notify_input(void);
+extern "C" void gaokun_dcvs_notify_submit(void);
 
 extern "C" int gaokun_dcvs_read(char *,size_t);
 
@@ -15,6 +18,7 @@ enum Stage : unsigned { Sampling, Running, Retired, Failed };
 struct State {
     unsigned enabled, stop, stage, current, reason, changes, high, bad, error, fwError;
     unsigned cooling, hottest, polls, busy, demand, recoveries, temperature, invalidReason;
+    unsigned inputSeq, wakeArmed, wakePending, wakes;
 };
 static State st{};
 static unsigned get(const unsigned &n) {return __atomic_load_n(&n,__ATOMIC_ACQUIRE);}
@@ -23,6 +27,49 @@ static uint64_t nowUs() {
     uint64_t ns=0;
     absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
     return ns/1000;
+}
+static void wakeWorker() {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&st.wakeArmed, __ATOMIC_ACQUIRE)) {
+        if (!__atomic_exchange_n(&st.wakePending, 1u, __ATOMIC_ACQ_REL))
+            thread_wakeup(event_t(&st.wakePending));
+    }
+}
+static void sleepOrWake(unsigned ms, bool allowEarly, uint32_t expectedSubmit, uint32_t expectedInput) {
+    if (!allowEarly) {
+        if (get(st.stop)) return;
+        if (assert_wait_timeout(event_t(&st.wakePending), THREAD_UNINT, ms, kMillisecondScale) != THREAD_WAITING)
+            return;
+        if (get(st.stop)) {
+            clear_wait(current_thread(), THREAD_AWAKENED);
+            return;
+        }
+        thread_block(THREAD_CONTINUE_NULL);
+        return;
+    }
+    __atomic_store_n(&st.wakePending, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&st.wakeArmed, 1u, __ATOMIC_SEQ_CST);
+    if (get(st.stop) || get(gk_display_submit) != expectedSubmit || get(st.inputSeq) != expectedInput) {
+        put(st.wakeArmed, 0u);
+        if (!get(st.stop)) put(st.wakes, get(st.wakes) + 1);
+        return;
+    }
+    if (assert_wait_timeout(event_t(&st.wakePending), THREAD_UNINT, ms, kMillisecondScale) != THREAD_WAITING) {
+        put(st.wakeArmed, 0u);
+        return;
+    }
+    if (get(st.stop) || __atomic_exchange_n(&st.wakePending, 0u, __ATOMIC_ACQ_REL) ||
+        get(gk_display_submit) != expectedSubmit || get(st.inputSeq) != expectedInput) {
+        clear_wait(current_thread(), THREAD_AWAKENED);
+        put(st.wakeArmed, 0u);
+        if (!get(st.stop)) put(st.wakes, get(st.wakes) + 1);
+        return;
+    }
+    const auto rc = thread_block(THREAD_CONTINUE_NULL);
+    put(st.wakeArmed, 0u);
+    (void)__atomic_exchange_n(&st.wakePending, 0u, __ATOMIC_ACQ_REL);
+    if (rc == THREAD_AWAKENED && !get(st.stop))
+        put(st.wakes, get(st.wakes) + 1);
 }
 
 // Only the worker owns the live HFI queue, including the last floor vote.
@@ -76,8 +123,9 @@ static void run(void *cookie,wait_result_t) {
     auto &p=*static_cast<Platform *>(cookie);
     thread_set_thread_name(current_thread(),"gaokun-gpu-dcvs");
     Policy policy{};
-    Reading last{};
+    ReadingWindow window{};
     uint32_t submitted=get(gk_display_submit);
+    uint32_t inputSeen=get(st.inputSeq);
     unsigned misses=0, faults=0;
     Qualification recovery{};
     bool recheck=false;
@@ -98,16 +146,19 @@ static void run(void *cookie,wait_result_t) {
         const auto end=nowUs();
         sample.us=start+(end-start)/2;
         const auto seq=get(gk_display_submit);
-        const bool demand=seq!=submitted;
+        const auto inSeq=get(st.inputSeq);
+        const bool demand=(seq!=submitted) || (inSeq!=inputSeen);
         submitted=seq;
+        inputSeen=inSeq;
         unsigned busy=0;
         const bool ok=!rc && end>=start && end-start<=1000;
-        if(!last.us && ok) {
-            last=sample;
-            IOSleep(checkCp?50:20);
+        if(!window.cur.us && ok) {
+            window.record(sample,checkCp);
+            sleepOrWake(checkCp?50:20,false,submitted,inputSeen);
             continue;
         }
-        const bool valid=ok && sample.us-last.us<=500000 && loadPct(last,sample,busy,checkCp);
+        const Reading *ref=ok ? window.reference(sample.us,checkCp) : nullptr;
+        const bool valid=ok && ref!=nullptr && loadPct(*ref,sample,busy,checkCp);
         // A run of unreliable deltas during heavy context switching must
         // return to the floor. Requalify here, with the same owner and HFI
         // queue, before allowing another demand vote. Never retry an HFI
@@ -116,12 +167,13 @@ static void run(void *cookie,wait_result_t) {
         const bool fault=rc>=1 && rc<=3;
         faults=fault ? faults+1 : 0;
         if(recheck && recovery.observe(valid && sensors && peak<=cool,
-                                        sample.c.busy>last.c.busy)) {
+                                        ref!=nullptr && sample.c.busy>ref->c.busy)) {
             recheck=false;
             recovery={};
             put(st.recoveries,get(st.recoveries)+1);
         }
-        last=ok ? sample : Reading{};
+        if(ok)window.record(sample,checkCp);
+        else window.reset();
         const unsigned cur=get(st.current);
         auto decision=policy.step(cur,sample.us,demand && !recheck,busy,mask,peak,valid);
         if(get(st.stop))break;
@@ -140,7 +192,11 @@ static void run(void *cookie,wait_result_t) {
         if(decision.level!=cur && !send(p,decision.level))break;
         if(faults>=3) {put(st.error,104);break;}
         if(get(st.stop))break;
-        IOSleep(misses>=3 ? 200 : checkCp ? 50 : decision.level==floorLevel ? 25 : 16);
+        const unsigned sleepMs=pollIntervalMs(checkCp,decision.level,misses);
+        const bool early=misses==0 && !recheck && !policy.cooling &&
+                         decision.level==floorLevel &&
+                         window.canEarlyWake(uint64_t(sleepMs)*1000u,checkCp);
+        sleepOrWake(sleepMs,early,submitted,inputSeen);
     }
     // No new request after a failed HFI transaction. Report the last ACK
     // and uncertainty explicitly. A failed budget check sent no command.
@@ -187,15 +243,26 @@ static unsigned sample(Platform &p,char (*rows)[96],unsigned rc,unsigned mask,
 }
 } // namespace gaokun::dcvs
 
+extern "C" void gaokun_dcvs_notify_input(void) {
+    using namespace gaokun::dcvs;
+    __atomic_add_fetch(&st.inputSeq, 1u, __ATOMIC_SEQ_CST);
+    wakeWorker();
+}
+
+extern "C" void gaokun_dcvs_notify_submit(void) {
+    using namespace gaokun::dcvs;
+    wakeWorker();
+}
+
 extern "C" int gaokun_dcvs_read(char *text,size_t bytes) {
     using namespace gaokun::dcvs;
     if(!text || !bytes)return 0;
     const int n=snprintf(text,bytes,
         "state=%u ack=%u high=%u votes=%u reason=%u err=%u fw=%u polls=%u active=%u "
-        "busy=%u bad=%u lastBad=%u cooling=%u max_dC=%u",
+        "busy=%u bad=%u lastBad=%u cooling=%u max_dC=%u wakes=%u",
         get(st.stage),get(st.current),get(st.high),get(st.changes),get(st.reason),
         get(st.error),get(st.fwError),get(st.polls),get(st.demand),get(st.busy),
-        get(st.bad),get(st.invalidReason),get(st.cooling),get(st.hottest));
+        get(st.bad),get(st.invalidReason),get(st.cooling),get(st.hottest),get(st.wakes));
     return n>0 && size_t(n)<bytes?n+1:0;
 }
 
@@ -206,6 +273,8 @@ extern "C" void gaokun_dcvs_retire(char *text,size_t bytes) {
     put(st.stop,1);
     if(!get(st.enabled))return;
     if(preemption_enabled() && ml_get_interrupts_enabled()) {
+        if(!__atomic_exchange_n(&st.wakePending,1u,__ATOMIC_ACQ_REL))
+            thread_wakeup(event_t(&st.wakePending));
         const auto limit=nowUs()+350000;
         while(get(st.stage)==Running && nowUs()<limit)IOSleep(1);
     }

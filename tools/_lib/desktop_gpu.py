@@ -142,13 +142,14 @@ def core(ring):
             include,
             include
             + 'extern "C" unsigned gk_display_submit;\n'
-            + 'extern "C" void gaokun_frame_trace_submit(uint32_t);\n',
+            + 'extern "C" void gaokun_frame_trace_submit(uint32_t);\n'
+            + 'extern "C" void gaokun_dcvs_notify_submit(void);\n',
         )
         s = s.replace(
             issue,
             issue
             + "\n    if(!status)gaokun_frame_trace_submit(value);"
-            + "\n    if(!status)__atomic_store_n(&gk_display_submit,value,__ATOMIC_RELEASE);",
+            + "\n    if(!status){__atomic_store_n(&gk_display_submit,value,__ATOMIC_RELEASE);gaokun_dcvs_notify_submit();}",
         )
         # FrameTrace completion hook: only on the two validated ring observation
         # paths (observeFence and wait), never on a failed/poisoned read and not
@@ -441,7 +442,7 @@ static bool appTask() {
         sc = (ring / "NativeAdrenoSubmit.cpp").read_text()
         inc_io = '#include <IOKit/IOLib.h>\n'
         require(sc.count(inc_io) == 1, "Submit.cpp IOLib include changed")
-        sc = sc.replace(inc_io, inc_io + 'extern "C" unsigned gaokun_ttbr_mode(void);\nextern "C" IOReturn gaokun_write_ttbr0(uint64_t);\n', 1)
+        sc = sc.replace(inc_io, inc_io + 'extern "C" unsigned gaokun_ttbr_mode(void);\nextern "C" IOReturn gaokun_write_ttbr0(uint64_t);\nextern "C" void gaokun_perproc_note_submit(void);\n', 1)
         require("SubmitMaxJobs=8," in sc, "Submit.cpp SubmitMaxJobs=8 changed")
         sc = sc.replace("SubmitMaxJobs=8,", "SubmitMaxJobs=32,", 1)
         att_anc = "    vm_=vm;ring_=ring;attached_=true;stats_={};"
@@ -537,6 +538,7 @@ static bool appTask() {
         rf_anc = "    status=ring_->submitFramed(words,word_count,&value);"
         require(sub_body.count(rf_anc) == 1, "Submit.cpp submitFramed anchor changed")
         sub_body = sub_body.replace(rf_anc, (
+            "    if(avm!=vm_)gaokun_perproc_note_submit();\n"
             "    status=ensureTable(avm,clock,false);\n"
             "    if(!status)status=ring_->submitFramed(words,word_count,&value);"
         ), 1)

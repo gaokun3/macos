@@ -234,15 +234,16 @@
      for(unsigned i=0;i<6;++i)native_adreno_submit_phase[i]=native_adreno_submit_phase[i]+(phase[i+1]-phase[i]);
 --- a/NativeAdrenoVm.h
 +++ b/NativeAdrenoVm.h
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,8 @@
  #include "NativeAdrenoSmmuMemory.h"
  #include "ArmSmmu4KStreams.h"
  #include "NativeAdrenoHandleIndex.h"
 +#include "GaokunCache.h"
++#include "GaokunVmFastpath.h"
  struct NativeAdrenoVmRegion {
      NativeAdrenoTablePages *tables;
      ArmSmmu4KLiveArena *arena;
-@@ -47,6 +48,12 @@
+@@ -47,6 +49,12 @@ class NativeAdrenoVm final {
          unsigned permissions=0,writeback=0,shareability=0,jobs=0;
      };
      Mapping *mappings_=nullptr;
@@ -255,7 +256,7 @@
      NativeAdrenoHandleIndex<NativeAdrenoVmMaxObjects> index_;   /* live handle -> its mappings_ slot */
      size_t free_hint_=0;   /* no free mappings_ slot below it */
      size_t high_=0;   /* no live mappings_ slot at or above it: the walks over every mapping stop there */
-@@ -105,7 +112,9 @@
+@@ -104,7 +112,9 @@ public:
      /* Cleans and invalidates the CPU caches over every mapped BO (whole objects; imported ones through their physical pages), so
       * no CPU cache line can hold data the GPU should see or hide what it wrote. Lines are physically tagged, so this also reaches
       * lines a user mapping of the same pages left behind. int-070 runs it before every submission. */
@@ -266,7 +267,7 @@
      /* The submit path saw a CPU-cached word that DRAM did not hold yet in a client's BO: from now on write-combined BOs are maintained
       * like any other (sticky; the safe behaviour of int-070..097). */
      void distrustWriteCombined() {distrust_write_combined_=true;}
-@@ -113,7 +122,7 @@
+@@ -112,7 +122,7 @@ public:
      /* After a submission completed: cleans and invalidates the CPU caches over every GPU-writable imported BO, so the owner's mapping
       * (an IOSurface) reads what the GPU wrote, not a line prefetched while the GPU ran. Jobs name only their IBs, so every such BO
       * is covered. int-071: an imported render target read back 672 of 4096 texels stale. */
@@ -277,7 +278,7 @@
      IOReturn sampleWord(uint64_t iova,uint32_t *cached,uint32_t *dram) const;
 --- a/NativeAdrenoVm.cpp
 +++ b/NativeAdrenoVm.cpp
-@@ -144,6 +144,7 @@
+@@ -146,6 +146,7 @@ IOReturn NativeAdrenoVm::detach()
      if(poisoned_ || objects_ || spanCount())return kIOReturnBusy;
      if(!attached_)return kIOReturnNotReady;
      IODeleteData(ranges_,ArmSmmu4KRange,capacity_);IODeleteData(mappings_,Mapping,NativeAdrenoVmMaxObjects);index_.release();
@@ -285,7 +286,7 @@
      attached_=false;regions_[0]={};regions_[1]={};context_=nullptr;streams_=nullptr;capacity_=0;
      return kIOReturnSuccess;
  }
-@@ -299,6 +300,57 @@
+@@ -302,6 +303,59 @@ void NativeAdrenoVm::erase(size_t at,size_t n,unsigned upper)
      memmove(ranges_+at,ranges_+at+n,(count-at-n)*sizeof(*ranges_));
      if(upper)upper_count_-=n;else lower_count_-=n;
  }
@@ -309,6 +310,8 @@
 +        size_t imports = 0;
 +        for (auto spans : import_spans_) imports += spans;
 +        if (!imports) return 0;
++    } else if (!self && !spanCount()) {
++        return 0;
 +    }
 +    for (size_t j = 0; j < n; ++j) cacheOrder_[j] = uint32_t(j);
 +    NativeAdrenoPhysicalIndex index(memory->spans(), cacheOrder_, n);
@@ -343,29 +346,67 @@
  IOReturn NativeAdrenoVm::map(NativeAdrenoMemory *memory,unsigned upper,uint64_t iova,
      unsigned permissions,unsigned writeback,unsigned shareability,uint64_t *handle)
  {
-@@ -309,6 +361,7 @@
+@@ -310,8 +364,31 @@ IOReturn NativeAdrenoVm::map(NativeAdrenoMemory *memory,unsigned upper,uint64_t
+     PhaseClock clock;
+     const unsigned cls=aliasClass(permissions,writeback,shareability)&15;
      const bool exclusive=exclusivePages(memory,cls);
-     IOReturn checked=preflight(memory,upper,iova,permissions,writeback,shareability,exclusive);if(checked)return checked;
-     if(next_handle_==UINT64_MAX)return kIOReturnNoResources;
-+    const uint32_t blocker = cacheOrder_ ? cacheBlocker(memory) : 0;
+-    IOReturn checked=preflight(memory,upper,iova,permissions,writeback,shareability,exclusive);if(checked)return checked;
+-    if(next_handle_==UINT64_MAX)return kIOReturnNoResources;
++    bool mapExclusive=exclusive;
++    IOReturn checked=kIOReturnSuccess;
++    uint32_t blocker=0;
++    if(!exclusive && cacheOrder_ && memory && memory->imported()) {
++        // Validate geometry, IOVA range, span bounds and table-pool overlap
++        // before indexing memory->spans() in cacheBlocker(). When blocker==0,
++        // memory->spans() is physically disjoint from all live ranges (lower +
++        // upper, every class), satisfying MapContextBatchExclusive without two
++        // redundant full-VM alias scans.
++        checked=preflight(memory,upper,iova,permissions,writeback,shareability,true);
++        if(checked)return checked;
++        if(next_handle_==UINT64_MAX)return kIOReturnNoResources;
++        blocker=cacheBlocker(memory);
++        if(gkvm::promoteExclusive(exclusive,true,true,blocker)) {
++            mapExclusive=true;
++        } else {
++            checked=preflight(memory,upper,iova,permissions,writeback,shareability,false);
++            if(checked)return checked;
++        }
++    } else {
++        checked=preflight(memory,upper,iova,permissions,writeback,shareability,exclusive);
++        if(checked)return checked;
++        if(next_handle_==UINT64_MAX)return kIOReturnNoResources;
++        blocker=cacheOrder_ ? cacheBlocker(memory) : 0;
++    }
      clock.lap(0,5); /* Previously omitted preflight; map slot 5 was unused. */
      ArmSmmu4KStatus status=observeCheap();if(status)return fail(status);
      clock.lap(0,1);
-@@ -348,6 +401,10 @@
+@@ -336,7 +413,7 @@ IOReturn NativeAdrenoVm::map(NativeAdrenoMemory *memory,unsigned upper,uint64_t
+         changes[i]={iova+span.offset,span.physical,span.bytes,permissions,writeback,shareability};
+     }
+     ArmSmmu4KLiveRegion lower=region(0),high=region(1);ArmSmmu4KLiveResult update;
+-    status=exclusive?
++    status=mapExclusive?
+         ArmSmmu4KLiveMapContextBatchExclusive(&io_,streams_->bank,context_,lower.arena?&lower:nullptr,
+             high.arena?&high:nullptr,upper,&visibility_[upper],changes,spans,budget_,&update):
+         ArmSmmu4KLiveUpdateContextBatch(&io_,streams_->bank,context_,lower.arena?&lower:nullptr,
+@@ -347,11 +424,15 @@ IOReturn NativeAdrenoVm::map(NativeAdrenoMemory *memory,unsigned upper,uint64_t
+     if(memory->imported())import_spans_[cls]+=spans;
+     clock.lap(0,4);clock.done(0,memory->bytes());
+     {
+-        const unsigned kind=!memory->imported()?0:exclusive?1:2;
++        const unsigned kind=!memory->imported()?0:mapExclusive?1:2;
          native_adreno_vm_kind_us[kind][0]=native_adreno_vm_kind_us[kind][0]+1;
          native_adreno_vm_kind_us[kind][1]=native_adreno_vm_kind_us[kind][1]+clock.elapsed();
          native_adreno_vm_kind_us[kind][2]=native_adreno_vm_kind_us[kind][2]+spans;
-+    }
+     }
 +    if(cacheOrder_) {
 +        cacheOrder_[cacheOrderCount + (record - mappings_)] = blocker;
 +        if (blocker) ++cacheAliases_;
-     }
++    }
      record->handle=next_handle_++;*handle=record->handle;index_.insert(record->handle,(uint32_t)(record-mappings_));
      result_.complete=true;return kIOReturnSuccess;
-@@ -400,9 +457,13 @@
-         native_adreno_vm_kind_us[kind][1]=native_adreno_vm_kind_us[kind][1]+clock.elapsed();
-         native_adreno_vm_kind_us[kind][2]=native_adreno_vm_kind_us[kind][2]+spans;
-     }
+ }
+@@ -406,6 +487,10 @@ IOReturn NativeAdrenoVm::unmap(uint64_t handle)
      index_.erase(record->handle);
      const size_t slot=(size_t)(record-mappings_);if(slot<free_hint_)free_hint_=slot;
      *record={};--objects_;
@@ -376,7 +417,7 @@
      while(high_ && !mappings_[high_-1].memory)--high_;result_.complete=true;return kIOReturnSuccess;
  }
  IOReturn NativeAdrenoVm::describe(uint64_t handle,uint64_t *iova,size_t *bytes,
-@@ -428,13 +489,15 @@
+@@ -431,13 +516,15 @@ IOReturn NativeAdrenoVm::invalidateTlb()
          ArmSmmu4KInvalidateAllOwnedContext(&io_,streams_->bank,context_,budget_,&r);
      return status?fail(status):kIOReturnSuccess;
  }
@@ -393,7 +434,7 @@
      bool readonlyDue=false;
      if(native_adreno_readonly_imports_owned) {
  #ifdef KERNEL
-@@ -452,18 +515,43 @@
+@@ -455,19 +542,44 @@ IOReturn NativeAdrenoVm::publishMapped()
              const bool readonlyImport=m.memory->imported() && !(m.permissions&ArmSmmu4KWrite) && !native_adreno_io_coherent;
              if(!(readonlyDue && readonlyImport)) {native_adreno_coherent_skips[2]=native_adreno_coherent_skips[2]+1;continue;}
          }
@@ -414,11 +455,9 @@
      return kIOReturnSuccess;
  }
 -IOReturn NativeAdrenoVm::acquireImported()
--{
--    if(!attached_ || poisoned_)return kIOReturnNotReady;
 +IOReturn NativeAdrenoVm::acquireImported(const uint64_t *references,size_t count)
-+{
-+    if(!attached_ || poisoned_)return kIOReturnNotReady;
+ {
+     if(!attached_ || poisoned_)return kIOReturnNotReady;
 +    uint64_t total=0,skip=0;
 +    const unsigned mode=gkcache::stats.enabled();
      for(size_t i=0;i<high_;++i) {
@@ -433,10 +472,11 @@
 +            }
 +        }
          if(m.memory->acquireDeviceWrites(0,m.memory->bytes()))return fail(ArmSmmu4KIoError);
-+    }
+     }
 +    if(mode) {
 +        gkcache::stats.add(gkcache::AcquireBytes,total);
 +        gkcache::stats.add(gkcache::RetireOmitted,skip);
-     }
++    }
      return kIOReturnSuccess;
  }
+ IOReturn NativeAdrenoVm::sampleWord(uint64_t iova,uint32_t *cached,uint32_t *dram) const

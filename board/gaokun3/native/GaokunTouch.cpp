@@ -404,13 +404,17 @@ bool runSpi() {
                 IOSleep(wait);
                 low=gaokun::geniPending();
             } else if(idle) {
-                // Idle: pace at ~60 Hz to save CPU/battery, then phase-lock to
-                // the next fresh GPIO175 edge so idle reads never collide with
-                // an in-flight IC update.
-                IOSleep(8U);
-                gaokun::geniAckPending();
-                low=gaokun::waitForReport(wait,gaokun::geniPending,
-                                          [](unsigned ms){IOSleep(ms);},false);
+                const unsigned panelHz=gRuntimeRate.hz();
+                const unsigned skip=cadence.idleSkipMs(panelHz);
+                if(skip) {
+                    // 120 Hz idle: skip one scan to pace at ~60 Hz while keeping
+                    // >6 ms headroom before the next fresh GPIO175 edge.
+                    IOSleep(skip);
+                    gaokun::geniAckPending();
+                }
+                // Wait in 1 ms steps so the first tap edge never pays coarse 2 ms jitter.
+                low=gaokun::waitForReport(cadence.idleWaitMs(panelHz),gaokun::geniPending,
+                                          [](unsigned ms){IOSleep(ms);},true);
             } else {
                 // Active / warm / single-glitch recovery: wait in 1 ms steps for
                 // the hardware-latched GPIO175 edge across the full scan period.

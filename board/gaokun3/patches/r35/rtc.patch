@@ -1,0 +1,62 @@
+--- a/GaokunRtc.cpp
++++ b/GaokunRtc.cpp
+@@ -8,6 +8,7 @@
+ // XNU's early IOKitInitializeTime() receives the real wall-clock time at boot!
+ 
+ #include "GaokunSpmi.h"
++#include "GaokunBootArgs.h"
+ #include <IOKit/IOLib.h>
+ #include <pexpert/pexpert.h>
+ 
+@@ -30,6 +31,7 @@ static volatile uint32_t g_rtcEnabled = 0;
+ static volatile int g_rtcRc = -1;
+ static volatile int g_rtcApid = -1;
+ static volatile int g_sdamApid = -1;
++static volatile int g_sdamOwner = -1;
+ static volatile uint32_t g_rtcCounter = 0;
+ static volatile uint32_t g_rtcOffset = 0;
+ static volatile uint64_t g_rtcEpoch = 0;
+@@ -56,7 +58,7 @@ static int readCounter(int rtcApid, uint32_t *out) {
+ 
+ static int gaokunClockRead(uint64_t *seconds) {
+   unsigned en = 0;
+-  PE_parse_boot_argn("gaokun-rtc", &en, sizeof(en));
++  GK_BOOT_ARG("gaokun-rtc", &en, sizeof(en));
+   g_rtcEnabled = en;
+   if (!en || !seconds) return 1;
+ 
+@@ -65,9 +67,11 @@ static int gaokunClockRead(uint64_t *seconds) {
+     return 1;
+   }
+   int rtcApid = gaokun_spmi::findApid(kRtcPpid);
+-  int sdamApid = gaokun_spmi::findApid(kSdam6Ppid);
++  int sdamOwner = -1;
++  int sdamApid = gaokun_spmi::findApid(kSdam6Ppid, &sdamOwner);
+   g_rtcApid = rtcApid;
+   g_sdamApid = sdamApid;
++  g_sdamOwner = sdamOwner;
+   if (rtcApid < 0) {
+     g_rtcRc = 11;
+     return 1;
+@@ -110,7 +114,7 @@ static int gaokunClockRead(uint64_t *seconds) {
+ 
+ static void gaokunClockSet(uint64_t seconds) {
+   unsigned en = 0;
+-  PE_parse_boot_argn("gaokun-rtc", &en, sizeof(en));
++  GK_BOOT_ARG("gaokun-rtc", &en, sizeof(en));
+   if (!en || seconds < kEarliestValid || seconds > UINT32_MAX) return;
+   if (g_rtcApid >= 0) {
+     uint32_t counter = 0;
+@@ -130,8 +134,8 @@ struct GaokunRtcReg {
+ 
+ } // namespace
+ 
+-extern "C" void gaokun_rtc_diag_print(int sec) {
+-  if (!g_rtcEnabled) return;
+-  printf("[GAOKUN-DIAG +%ds] RTC: rc=%d rtcApid=%d sdamApid=%d cnt=%u off=%u epoch=%llu\n",
+-         sec, g_rtcRc, g_rtcApid, g_sdamApid, g_rtcCounter, g_rtcOffset, g_rtcEpoch);
++extern "C" void gaokun_rtc_stats(char *s, size_t n) {
++  snprintf(s, n, "RTC en=%u rc=%d rtc=%d sdam=%d/%d cnt=%u off=%u epoch=%llu",
++           g_rtcEnabled, g_rtcRc, g_rtcApid, g_sdamApid, g_sdamOwner,
++           g_rtcCounter, g_rtcOffset, g_rtcEpoch);
+ }

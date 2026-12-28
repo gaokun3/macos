@@ -68,6 +68,65 @@ def adapt(src):
     return code
 
 
+def adapt_net(src):
+    """Adapt Tab S8's Gts8WifiNet.cpp for gaokun3:
+    1. Tap inbound Ethernet frames into /dev/bpf via bpf_tap_in() before stripping
+       the 14-byte header so IPConfiguration's router ARP probe completes immediately
+       instead of stalling IPv4/DNS publish for 60 s.
+    2. Make APPLE80211_IOC_POWER (power=1) idempotent when the radio is already on.
+       Otherwise `nw_wifi_power(1)` unconditionally calls `clear_connection(NW_STA_IDLE)`,
+       dropping active associations or aborting in-flight auto-join scans on redundant
+       `setairportpower en0 on` / airportd power assertions.
+    """
+    rx_old = (
+        '  mbuf_pkthdr_setlen(m, length); mbuf_pkthdr_setrcvif(m, gIf);\n'
+        '  mbuf_pkthdr_setheader(m, mbuf_data(m)); mbuf_adj(m, 14);   // the stack wants the Ethernet header apart from the payload'
+    )
+    rx_new = (
+        '  mbuf_pkthdr_setlen(m, length); mbuf_pkthdr_setrcvif(m, gIf);\n'
+        '  // Deliver inbound Ethernet frames to /dev/bpf before stripping the 14-byte header:\n'
+        '  // ifnet_input() does not call bpf_tap_in(), and macOS IPConfiguration\'s arp_client_detect()\n'
+        '  // reads router ARP replies via /dev/bpf (without this tap, RouterARP stalls IPv4/DNS\n'
+        '  // publish for 60 s). Lock-free early return when no BPF listener is attached.\n'
+        '  bpf_tap_in(gIf, DLT_EN10MB, m, nullptr, 0);\n'
+        '  mbuf_pkthdr_setheader(m, mbuf_data(m)); mbuf_adj(m, 14);   // the stack wants the Ethernet header apart from the payload'
+    )
+    require(src.count(rx_old) == 1, "Tab S8 wifi-net rx bpf_tap_in drift")
+    old = (
+        '    case kPower: { uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT; '
+        'gUserJoin = true; gPower = in[2] != 0; log(6, "wifi-net: power set %u", in[2]); '
+        'if (!gPower) disconnect_user(); nw_wifi_power(gPower); sheng_wifi_wake(); '
+        'post_event(kEvPowerChanged, nullptr, 0); return 0; }'
+    )
+    new = (
+        '    case kPower: {\n'
+        '      uint32_t in[6]; if (copy_in(rq, in, sizeof in)) return EFAULT;\n'
+        '      gUserJoin = true;\n'
+        '      const bool want = in[2] != 0;\n'
+        '      nw_wifi_status raw{}; nw_wifi_status_get(&raw);\n'
+        '      if (want && gPower && raw.state != NW_STA_OFF) {\n'
+        '        log(6, "wifi-net: power set 1 (already on, state=%u)", unsigned(raw.state));\n'
+        '        post_event(kEvPowerChanged, nullptr, 0);\n'
+        '        return 0;\n'
+        '      }\n'
+        '      gPower = want;\n'
+        '      log(6, "wifi-net: power set %u", in[2]);\n'
+        '      if (!gPower) disconnect_user();\n'
+        '      nw_wifi_power(gPower); sheng_wifi_wake();\n'
+        '      post_event(kEvPowerChanged, nullptr, 0); return 0;\n'
+        '    }'
+    )
+    require(src.count(old) == 1, "Tab S8 wifi-net kPower drift")
+    # Use the same Apple80211 notification as Tab S8's power ioctl.
+    # The poller already sees a powered, idle radio. Do not cycle it.
+    return (
+        src.replace(rx_old, rx_new).replace(old, new)
+        + '\nextern "C" void gaokun_wifi_power_ready(void);\n'
+        + 'extern "C" void gaokun_wifi_power_ready(void) {\n'
+        + '  if (gIf) post_event(kEvPowerChanged, nullptr, 0);\n}\n'
+    )
+
+
 def objects(tree, out, cc, includes):
     archive = OUT / "libAth11kCore.a"
     report = json.loads((OUT / "ath11k.json").read_text())
@@ -99,12 +158,7 @@ def objects(tree, out, cc, includes):
         stack = pkg / "Gts8WifiStack.cpp"
         stack.write_text(adapt(stack.read_text()))
         net = pkg / "Gts8WifiNet.cpp"
-        # Use the same Apple80211 notification as Tab S8's power ioctl.
-        # The poller already sees a powered, idle radio. Do not cycle it.
-        with net.open("a") as f:
-            f.write('\nextern "C" void gaokun_wifi_power_ready(void);\n'
-                    'extern "C" void gaokun_wifi_power_ready(void) {\n'
-                    '  if (gIf) post_event(kEvPowerChanged, nullptr, 0);\n}\n')
+        net.write_text(adapt_net(net.read_text()))
         for src in [stack, net]:
             obj = out / (src.stem + ".o")
             cc(tree, src, obj, [*includes, f"-I{tmp}/linux/include", f"-ffile-prefix-map={tmp}=.",

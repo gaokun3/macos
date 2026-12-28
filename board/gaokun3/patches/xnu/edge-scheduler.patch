@@ -1,0 +1,116 @@
+Gaokun3 (SC8280XP): enable XNU AMP Edge scheduler for E (A78C) and P (X1C) clusters.
+
+The board ADT already marks cpu0..3 (Cortex-A78C) as cluster-type 'E' (cluster 0)
+and cpu4..7 (Cortex-X1C) as cluster-type 'P' (cluster 1), board_config.h sets
+MAX_CPU_CLUSTERS=2, and ArmCpu calls ml_cpu_init_completed() under armcpu-edge=1.
+Without __ARM_AMP__ in BCM2837.h, XNU falls back to the flat SMP clutch scheduler
+and schedules single-threaded UI/foreground work onto the boot E cluster while the
+four Cortex-X1C P cores sit idle.
+
+Board Edge policy (derived from UniXNU-sheng/opd2404 XNU 12377 Edge patches):
+- Default FIXPRI/FG/IN/DF buckets to the P cluster and UT/BG buckets to the boot E
+  cluster, with a null/bounds guard before the first P core registers.
+- Keep P -> E as weighted_spill so >4 active foreground threads can still use the
+  four 2.11 GHz Cortex-A78C E cores for full 8-core throughput.
+- Configure E -> P to allow idle P cores to steal excess E-cluster work, opening
+  migration only on PERMISSIVE_MIGRATION_BUCKET (FIXPRI) so the steal search gate
+  (scr_incoming_migration_allowed) is open while satisfying sched_edge_config_verify.
+
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -6,7 +6,6 @@
+ #define _PEXPERT_ARM_BCM2837_H
+ 
+ #define NO_MONITOR 1
+-#define NO_ECORE 1
+ 
+ #define BCM2837
+ #define ARM_ARCH_TIMER
+@@ -17,6 +16,8 @@
+ #define __ARM_COHERENT_CACHE__    1
+ #define __ARM_DEBUG__             7
+ #define XNU_BOARD_GAOKUN3         1
++/* SC8280XP: ADT marks cpu0..3 (A78C) as E cluster and cpu4..7 (X1C) as P cluster. */
++#define __ARM_AMP__               1
+ #define __ARM_16K_PG__            1
+ /* D30: 47-bit TTBR0 for the macOS ObjC ISA layout, 39-bit TTBR1. */
+ #define ARM_PARAMETERIZED_PMAP   1
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1382,6 +1382,28 @@ sched_clutch_bucket_init(
+ 	queue_init(&clutch_bucket->scb_thread_timeshare_queue);
+ }
+ 
++#if CONFIG_SCHED_EDGE
++/*
++ * Gaokun3 has no CLPC performance controller calling into XNU. Route fixed-priority,
++ * foreground, user-initiated and default buckets to the Cortex-X1C P cluster and keep
++ * utility/background buckets on the boot Cortex-A78C E cluster.
++ */
++static pset_id_t
++sched_edge_board_preferred_pset(sched_bucket_t bucket)
++{
++	if (bucket < TH_BUCKET_SHARE_UT) {
++		const ml_topology_info_t *topology = ml_get_topology_info();
++		for (unsigned int i = 0; i < topology->num_clusters; i++) {
++			if (topology->clusters[i].cluster_type == CLUSTER_TYPE_P) {
++				return (pset_id_t)topology->clusters[i].cluster_id;
++			}
++		}
++	}
++	return sched_boot_pset->pset_id;
++}
++#endif /* CONFIG_SCHED_EDGE */
++
++
+ /*
+  * sched_clutch_bucket_group_init()
+  *
+@@ -1402,7 +1424,11 @@ sched_clutch_bucket_group_init(
+ 
+ 	os_atomic_store(&clutch_bucket_group->scbg_timeshare_tick, 0, relaxed);
+ 	os_atomic_store(&clutch_bucket_group->scbg_pri_shift, INT8_MAX, relaxed);
++#if CONFIG_SCHED_EDGE
++	os_atomic_store(&clutch_bucket_group->scbg_preferred_pset, sched_edge_board_preferred_pset(bucket), relaxed);
++#else /* CONFIG_SCHED_EDGE */
+ 	os_atomic_store(&clutch_bucket_group->scbg_preferred_pset, sched_boot_pset->pset_id, relaxed);
++#endif /* CONFIG_SCHED_EDGE */
+ 	/*
+ 	 * All thread groups should be initialized to be interactive; this allows the newly launched
+ 	 * thread groups to fairly compete with already running thread groups.
+@@ -1474,7 +1500,12 @@ sched_clutch_destroy(
+ static pset_id_t
+ sched_edge_clutch_bucket_group_preferred_pset(sched_clutch_bucket_group_t clutch_bucket_group)
+ {
+-	return os_atomic_load(&clutch_bucket_group->scbg_preferred_pset, relaxed);
++	pset_id_t pset_id = os_atomic_load(&clutch_bucket_group->scbg_preferred_pset, relaxed);
++	/* Thread groups can be created before the first P core registers its pset. */
++	if (pset_id >= sched_num_psets || os_atomic_load(&pset_array[pset_id], acquire) == PROCESSOR_SET_NULL) {
++		return sched_boot_pset->pset_id;
++	}
++	return pset_id;
+ }
+ 
+ static pset_id_t
+@@ -6497,7 +6528,8 @@ sched_edge_cpu_init_completed(void)
+ 	/* P -> E */
+ 	edge_config_defaults[PSET_AMP_P][PSET_AMP_E] = weighted_spill;
+ 	/* E -> P */
+-	edge_config_defaults[PSET_AMP_E][PSET_AMP_P] = no_spill;
++	edge_config_defaults[PSET_AMP_E][PSET_AMP_P] = weighted_spill;
++	edge_config_defaults[PSET_AMP_E][PSET_AMP_P].sce_migration_allowed = 0;
+ #if HAS_MCORE
+ 	/* M -> M */
+ 	edge_config_defaults[PSET_AMP_M][PSET_AMP_M] = free_spill;
+@@ -6580,6 +6612,11 @@ sched_edge_cpu_init_completed(void)
+ 				 * values when deciding to enforce performance islands for certain buckets.
+ 				 */
+ #endif /* CONFIG_SCHED_PERF_ISLANDS */
++				/* Open the E -> P fixed-priority migration gate so idle P cores can steal queued E work. */
++				if (src_pset->pset_type == PSET_AMP_E && dst_pset->pset_type == PSET_AMP_P &&
++				    bucket == PERMISSIVE_MIGRATION_BUCKET) {
++					edge_config.sce_migration_allowed = 1;
++				}
+ 				sched_edge_config_set(src_pset_id, dst_pset_id, bucket, edge_config);
+ 				if (edge_config.sce_migration_allowed) {
+ 					src_pset->max_parallel_cores[bucket] += dst_pset->cpu_set_count;

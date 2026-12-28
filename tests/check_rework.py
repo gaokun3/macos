@@ -39,14 +39,44 @@ def hosts(work):
         "#pragma once\nnamespace GkImages { constexpr uint64_t storeSectors = (36ULL << 30) / 512;\n"
         "constexpr uint8_t storeGuid[16]={1}, storeId[16]={2}; }\n"
     )
+    (work / "hx-algo.h").write_text(
+        "#pragma once\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n"
+        "#define HX_PIXELS 2400\n#define HIMAX_MAX_TOUCH 10\n"
+        "typedef uint8_t u8; typedef uint16_t u16; typedef int16_t s16; typedef int32_t s32;\n"
+        "struct input_mt_pos { s16 x, y; };\n"
+        "struct hx_track { bool active, palm; u8 debounce, age; s32 x, y; };\n"
+        "struct hx_algo { s32 filter_rate_hz; bool fw_finger, touch_active;\n"
+        "  u8 touch_start_frames, track_start_debounce; struct hx_track tracks[HIMAX_MAX_TOUCH]; };\n"
+        "static inline s32 clamp_val(s32 v, s32 lo, s32 hi) { return v < lo ? lo : v > hi ? hi : v; }\n"
+        "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+        "void hx_algo_init_defaults(struct hx_algo *);\n"
+        "void hx_preprocess_frame(struct hx_algo *, const u16 *);\n"
+        "void hx_detect_macro_zones(struct hx_algo *);\n"
+        "void hx_reject_palms(struct hx_algo *);\n"
+        "void hx_hand_update(struct hx_algo *);\n"
+        "void hx_detect_peaks(struct hx_algo *);\n"
+        "void hx_hand_filter(struct hx_algo *);\n"
+        "void hx_expand_and_resolve(struct hx_algo *, struct input_mt_pos *, int *);\n"
+        "void hx_track_contacts(struct hx_algo *, struct input_mt_pos *, int);\n"
+        "int hx_count_stable_tracks(struct hx_algo *);\n"
+        "void hx_track_report_pos(const struct hx_algo *, const struct hx_track *, s32 *, s32 *);\n"
+        "#ifdef __cplusplus\n}\n#endif\n"
+    )
     flags = host_flags()
     sp.run(["clang", "-std=c11", *flags, "-I", ROOT / "efi/usb",
             ROOT / "tests/gaokun_usb_efi_host.c", "-o", work / "usb_efi"], check=True)
     sp.run([work / "usb_efi"], check=True)
+    sp.run(["clang", "-std=c11", "-c", *flags, "-I", work,
+            ROOT / "board/gaokun3/native/Himax/HimaxFrame.c", "-o", work / "HimaxFrame.o"], check=True)
+    sp.run(["clang++", "-std=c++17", *flags, "-I", work,
+            ROOT / "tests/gaokun_touch_latency_host.cpp", work / "HimaxFrame.o",
+            "-o", work / "gaokun_touch_latency_host"], check=True)
+    sp.run([work / "gaokun_touch_latency_host"], check=True)
+    print("PASS gaokun_touch_latency_host", flush=True)
     bluetooth(work)
     for name in ("gaokun_isa_emu_host", "gaokun_trackpad_host", "gaokun_usb_store_host", "gaokun_usb_media_host",
                  "dcvs_host", "gaokun_dcvs_host", "gaokun_scan_fence_host", "gaokun_wifi_msi_host",
-                 "gaokun_wc_frame_host", "gaokun_nvme_probe_host", "slbounce_host"):
+                 "gaokun_wc_frame_host", "gaokun_vm_fastpath_host", "gaokun_presenter_publish_host", "gaokun_nvme_probe_host", "slbounce_host"):
         c = name == "slbounce_host"
         source = ROOT / "tests" / (name + (".c" if c else ".cpp"))
         compiler = ["clang", "-std=c11"] if c else ["clang++", "-std=c++17"]

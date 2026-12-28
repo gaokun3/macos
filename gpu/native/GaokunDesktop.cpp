@@ -434,6 +434,14 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
                     }
                     if (!livePanel->job.prepare(desktop->vm,base,livePanel->pairRequested,!livePanel->flipRequested))
                         livePanel->halt(11);
+                    else {
+                        // Presenter::prepare() already flushed LUT + sentinels via vm.map();
+                        // issueWith() flushes ro IB and acquire() invalidates rw/back outputs.
+                        (void)desktop->vm.markKernelManaged(livePanel->job.readHandle);
+                        (void)desktop->vm.markKernelManaged(livePanel->job.writeHandle);
+                        if(livePanel->job.backHandle)
+                            (void)desktop->vm.markKernelManaged(livePanel->job.backHandle);
+                    }
                     if(cohRequested && native_adreno_io_coherent) {
                         if(livePanel->job.armed && desktop->vm.coherentOutput(livePanel->job.writeHandle)) {
                             livePanel->job.coherent=true;

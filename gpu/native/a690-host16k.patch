@@ -82,9 +82,11 @@
              if((pmap_cache_attributes(pn)&VM_WIMG_MASK)!=VM_WIMG_WCOMB) {pmap_set_cache_attributes(pn,VM_WIMG_WCOMB);++*reset;}
 --- a/NativeAdrenoMemory.cpp
 +++ b/NativeAdrenoMemory.cpp
-@@ -16,6 +16,9 @@
+@@ -15,7 +15,11 @@ extern "C" {volatile uint32_t native_adreno_pool_mib=0,native_adreno_pool_status
+ extern "C" {volatile uint32_t native_adreno_pool_stats[8];}
  /* The pool's write-combine (writeCombinePool): bit 31 once tried, the low bits its status. */
  extern "C" {volatile uint32_t native_adreno_pool_wc;}   /* [0] pool MiB, [1] BOs from the pool, [2] fell back, [3] MiB in use, [4] peak MiB, [5] scattered BOs, [6] their spans, [7] import spans */
++#include "GaokunVmFastpath.h"
  namespace {
 +// GPU VAs and span lengths remain 4 KiB granular. Every exposed CPU view
 +// owns its entire 16 KiB page including padding, even for a 4 KiB IB.
@@ -92,7 +94,7 @@
  struct PoolExtent {size_t offset,bytes;};
  struct Pool {
      IOBufferMemoryDescriptor *descriptor=nullptr;
-@@ -78,7 +81,7 @@
+@@ -78,7 +82,7 @@ IOReturn NativeAdrenoMemory::reservePool(unsigned bits,size_t bytes)
      const uint64_t limit=UINT64_C(1)<<bits;
      IOBufferMemoryDescriptor *descriptor=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
          static_cast<IOOptionBits>(kIODirectionInOut)|static_cast<IOOptionBits>(kIOMemoryMapperNone)|kIOMemoryPhysicallyContiguous,
@@ -101,7 +103,7 @@
      if(!descriptor)return kIOReturnNoMemory;
      status=descriptor->prepare();
      if(status!=kIOReturnSuccess) {descriptor->release();return status;}
-@@ -86,7 +89,7 @@
+@@ -86,7 +90,7 @@ IOReturn NativeAdrenoMemory::reservePool(unsigned bits,size_t bytes)
      const addr64_t first=descriptor->getPhysicalSegment(0,&length,kIOMemoryMapperNone);
      const addr64_t last=descriptor->getPhysicalSegment(bytes-4096,&tail,kIOMemoryMapperNone);
      unsigned char *virt=static_cast<unsigned char *>(descriptor->getBytesNoCopy());
@@ -110,7 +112,7 @@
          descriptor->getLength()!=bytes) {
          (void)descriptor->complete();descriptor->release();return kIOReturnUnsupported;
      }
-@@ -106,18 +109,18 @@
+@@ -106,18 +110,18 @@ IOReturn NativeAdrenoMemory::allocate(size_t bytes,unsigned bits,bool contiguous
      uint64_t limit=UINT64_C(1)<<bits;
      if(pooled && pool.descriptor && bytes<=pool.bytes) {
          size_t offset=0;
@@ -134,7 +136,7 @@
                  if(status!=kIOReturnSuccess) {(void)release();return status;}
                  native_adreno_pool_stats[1]=native_adreno_pool_stats[1]+1;
                  return kIOReturnSuccess;
-@@ -127,14 +130,14 @@
+@@ -127,30 +131,31 @@ IOReturn NativeAdrenoMemory::allocate(size_t bytes,unsigned bits,bool contiguous
      }
      IOOptionBits options=static_cast<IOOptionBits>(kIODirectionInOut)|static_cast<IOOptionBits>(kIOMemoryMapperNone);
      if(contiguous)options|=kIOMemoryPhysicallyContiguous;
@@ -152,9 +154,22 @@
      span_capacity_=bytes/4096;
      spans_=IONewData(NativeAdrenoPhysicalSpan,span_capacity_);
      if(!spans_) {status=kIOReturnNoMemory;goto failed;}
-@@ -149,8 +152,8 @@
-             spans_[span_count_-1].bytes+=4096;
-         else spans_[span_count_++]={offset,physical,4096};
+-    for(size_t offset=0;offset<bytes;offset+=4096) {
++    for(size_t offset=0;offset<bytes;) {
+         IOByteCount length=0;
+         addr64_t physical=descriptor_->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
+-        if(!physical || (physical&4095) || length<4096 || physical>=limit || 4096>limit-physical)
++        size_t step=0;
++        if(!gkvm::stepSegment(offset,bytes,physical,length,limit,step))
+             {status=kIOReturnUnsupported;goto failed;}
+         if(contiguous && offset && physical!=spans_[0].physical+offset)
+             {status=kIOReturnUnsupported;goto failed;}
+-        if(span_count_ && physical==spans_[span_count_-1].physical+spans_[span_count_-1].bytes)
+-            spans_[span_count_-1].bytes+=4096;
+-        else spans_[span_count_++]={offset,physical,4096};
++        if(!gkvm::appendSpan(spans_,span_count_,span_capacity_,offset,physical,step))
++            {status=kIOReturnUnsupported;goto failed;}
++        offset+=step;
      }
 -    bzero(mapping_,bytes);
 -    status=NativeAdrenoMaintainOwnedPages(mapping_,bytes,NativeAdrenoClean);
@@ -163,7 +178,30 @@
      if(status!=kIOReturnSuccess)goto failed;
      native_adreno_pool_stats[5]=native_adreno_pool_stats[5]+1;native_adreno_pool_stats[6]=native_adreno_pool_stats[6]+(uint32_t)span_count_;
      return kIOReturnSuccess;
-@@ -231,7 +234,7 @@
+@@ -210,15 +215,17 @@ IOReturn NativeAdrenoMemory::importTask(void *task,uint64_t address,size_t bytes
+     span_capacity_=bytes/4096;
+     spans_=IONewData(NativeAdrenoPhysicalSpan,span_capacity_);
+     if(!spans_) {status=kIOReturnNoMemory;goto failed;}
+-    for(size_t offset=0;offset<bytes;offset+=4096) {
++    for(size_t offset=0;offset<bytes;) {
+         IOByteCount length=0;
+         addr64_t physical=imported_->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
+-        if(!physical || (physical&4095) || length<4096 || physical>=limit || 4096>limit-physical)
++        size_t step=0;
++        if(!gkvm::stepSegment(offset,bytes,physical,length,limit,step))
++            {native_adreno_import_stage=18;native_adreno_import_fail_pa=physical;native_adreno_import_fail_offset=offset;
++             status=kIOReturnUnsupported;goto failed;}
++        if(!gkvm::appendSpan(spans_,span_count_,span_capacity_,offset,physical,step))
+             {native_adreno_import_stage=18;native_adreno_import_fail_pa=physical;native_adreno_import_fail_offset=offset;
+              status=kIOReturnUnsupported;goto failed;}
+-        if(span_count_ && physical==spans_[span_count_-1].physical+spans_[span_count_-1].bytes)
+-            spans_[span_count_-1].bytes+=4096;
+-        else spans_[span_count_++]={offset,physical,4096};
++        offset+=step;
+     }
+     native_adreno_import_stage=19;
+     native_adreno_pool_stats[7]=native_adreno_pool_stats[7]+(uint32_t)span_count_;
+@@ -231,7 +238,7 @@ IOReturn NativeAdrenoMemory::makeWriteCombined()
      if(!(descriptor_ || pooled_) || imported_ || !prepared_ || quarantined_ || device_references_ || write_combined_ || !mapping_ || !span_count_)
          return kIOReturnNotReady;
      if(pooled_ && pool.write_combined) {write_combined_=true;return kIOReturnSuccess;}
@@ -172,7 +210,7 @@
      if(status)return status;
      status=NativeAdrenoSetPagesCacheMode(spans_,span_count_,true);
      if(status)return status;
-@@ -268,7 +271,7 @@
+@@ -268,7 +275,7 @@ IOReturn NativeAdrenoMemory::release()
          descriptor_->release();descriptor_=nullptr;
          native_adreno_trace_stage=34;
      }

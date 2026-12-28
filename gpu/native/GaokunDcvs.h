@@ -35,6 +35,61 @@ struct Decision { unsigned level; Reason reason; };
 
 struct Reading { telemetry::Counters c; uint64_t us; };
 
+// Two-anchor telemetry window so an early input/submit wakeup from the idle
+// floor can still validate full [minDt, maxDt] CP/XO/GMU counter deltas
+// against the older anchor without relaxing any loadPct() invariant.
+struct ReadingWindow {
+    Reading cur{};
+    Reading prev{};
+
+    void reset() {
+        cur = {};
+        prev = {};
+    }
+
+    const Reading *reference(uint64_t nowUs, bool checkCp, uint64_t maxDt = 500000) const {
+        const uint64_t minDt = checkCp ? 30000u : 10000u;
+        if (cur.us && nowUs > cur.us) {
+            const uint64_t dt = nowUs - cur.us;
+            if (dt >= minDt && dt <= maxDt) return &cur;
+        }
+        if (prev.us && nowUs > prev.us) {
+            const uint64_t dt = nowUs - prev.us;
+            if (dt >= minDt && dt <= maxDt) return &prev;
+        }
+        return nullptr;
+    }
+
+    bool canEarlyWake(uint64_t sleepUs, bool checkCp, uint64_t maxDt = 450000) const {
+        const uint64_t minDt = checkCp ? 30000u : 10000u;
+        if (!cur.us || !prev.us || cur.us <= prev.us) return false;
+        const uint64_t span = cur.us - prev.us;
+        return span >= minDt && span + sleepUs <= maxDt;
+    }
+
+    void record(const Reading &sample, bool checkCp) {
+        const uint64_t minDt = checkCp ? 30000u : 10000u;
+        if (!cur.us || sample.us < cur.us) {
+            cur = sample;
+            prev = {};
+            return;
+        }
+        if (sample.us - cur.us >= minDt) {
+            prev = cur;
+            cur = sample;
+            return;
+        }
+        if (prev.us && sample.us > prev.us && sample.us - prev.us >= minDt)
+            cur = sample;
+    }
+};
+
+constexpr unsigned pollIntervalMs(bool checkCp, unsigned level, unsigned misses) {
+    if (misses >= 3) return 200u;
+    if (checkCp) return level == floorLevel ? 50u : 36u;
+    return level == floorLevel ? 25u : 16u;
+}
+
 // The Gen6 table prologue resets CP counter SRAM before the user IB.
 // GMU busy and XO run independently. Count a proven reset once, even if
 // its render timestamp does not arrive until the next sample.

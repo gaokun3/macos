@@ -22,6 +22,7 @@ void gaokun_perf_sample(char (*)[96]);
 #if GK3_MAIN
 unsigned gaokun_gpuss_temperature(int *);
 int gaokun_cpu8_online(void);
+void gaokun_dcvs_notify_input(void);
 #endif
 extern volatile uint32_t native_legacy_swap_accepted_count;
 extern volatile uint32_t gk_ws_jit_seen;
@@ -219,6 +220,9 @@ extern "C" void gaokun_input_activity(void) {
     uint64_t now=mach_absolute_time(),none=0;
     store(lastInput,now);
     __atomic_compare_exchange_n(&pendingInput,&none,now,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+#if GK3_MAIN
+    gaokun_dcvs_notify_input();
+#endif
 }
 extern "C" void gaokun_frame_timing(uint64_t start,uint64_t before,uint64_t done) {
     if (done<before || before<start) return;

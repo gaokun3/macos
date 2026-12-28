@@ -137,5 +137,52 @@ int main() {
     assert(tick(95,false,cool)==1 && tick(95)==5 && tick(95)==6);
     assert(burst.step(level,now+idleUs-1,false,99,255,410,true).level==6);
     assert(burst.step(level,now+idleUs,false,99,255,410,true).level==1);
+
+    // Two-anchor ReadingWindow: early input/submit wakeups from the idle floor
+    // must always resolve a valid [30 ms, 500 ms] CP counter baseline.
+    ReadingWindow win{};
+    assert(!win.canEarlyWake(50000, true));
+    const Reading w0{{960000, 1000000, 100000, 10, 10}, 100000};
+    win.record(w0, true);
+    assert(!win.canEarlyWake(50000, true));
+    assert(win.reference(110000, true) == nullptr);
+    const Reading w1{{1920000, 2000000, 200000, 10, 12}, 150000};
+    assert(win.reference(w1.us, true) == &win.cur);
+    assert(loadPct(*win.reference(w1.us, true), w1, pct, true) && pct == 10);
+    win.record(w1, true);
+    assert(win.canEarlyWake(50000, true));
+    // Early wakeup 2 ms after w1: cur is too close (2 ms < 30 ms), prev (w0) gives 52 ms.
+    const Reading wEarly{{1958400, 2050000, 200000, 10, 12}, 152000};
+    const Reading *refEarly = win.reference(wEarly.us, true);
+    assert(refEarly == &win.prev && wEarly.us - refEarly->us == 52000);
+    assert(loadPct(*refEarly, wEarly, pct, true) && pct == 10);
+    win.record(wEarly, true);
+    assert(win.prev.us == w0.us && win.cur.us == wEarly.us);
+    // Repeated burst early wakeup 3 ms later still resolves cleanly against prev (55 ms).
+    const Reading wBurst{{2016000, 2100000, 220000, 10, 13}, 155000};
+    assert(win.reference(wBurst.us, true) == &win.prev);
+    assert(loadPct(*win.reference(wBurst.us, true), wBurst, pct, true));
+    win.record(wBurst, true);
+    // Active 36 ms poll after early wake uses the fresh cur anchor (36 ms >= 30 ms).
+    const Reading wActive{{2707200, 16000000, 670000, 10, 16}, 191000};
+    assert(win.reference(wActive.us, true) == &win.cur);
+    assert(loadPct(*win.reference(wActive.us, true), wActive, pct, true) && pct >= 60);
+    win.record(wActive, true);
+    assert(win.prev.us == wBurst.us && win.cur.us == wActive.us);
+    // Guard aging: once prev + sleep would exceed maxDt (450 ms), disarm early wake.
+    ReadingWindow aged{};
+    aged.record({{960000, 1000000, 100000, 10, 10}, 100000}, true);
+    aged.record({{8640000, 9000000, 200000, 10, 12}, 500000}, true);
+    assert(aged.cur.us - aged.prev.us == 400000);
+    assert(aged.canEarlyWake(50000, true));
+    assert(!aged.canEarlyWake(51000, true));
+    aged.reset();
+    assert(!aged.canEarlyWake(50000, true) && aged.reference(600000, true) == nullptr);
+    assert(pollIntervalMs(true, floorLevel, 0) == 50);
+    assert(pollIntervalMs(true, 4, 0) == 36);
+    assert(pollIntervalMs(true, 6, 3) == 200);
+    assert(pollIntervalMs(false, floorLevel, 0) == 25);
+    assert(pollIntervalMs(false, 4, 0) == 16);
+
     std::puts("PASS A690 DCVS counters, switch retirement and thermal limits");
 }

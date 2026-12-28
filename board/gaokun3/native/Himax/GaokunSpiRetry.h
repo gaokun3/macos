@@ -205,6 +205,9 @@ struct SpiResyncPolicy {
 // with a guard timeout covering a full 60/120 Hz scan period so reads do
 // not overtake an in-flight IC update or produce duplicate zero-velocity frames.
 struct SpiReportPace {
+    // Hold 120 Hz fine polling across interactive tap pauses (~1.5 s at 120 Hz /
+    // ~3.0 s at 60 Hz) before dropping to idle power-saving cadence.
+    static constexpr unsigned kWarmScans = 180U;
     unsigned warm = 0;
 
     unsigned waitMs(bool contact, unsigned failures) {
@@ -216,7 +219,7 @@ struct SpiReportPace {
             return failures >= 4U ? 80U : 10U << (failures - 1U);
         }
         if (contact) {
-            warm = 25;
+            warm = kWarmScans;
             return 18;
         }
         if (warm) {
@@ -228,6 +231,18 @@ struct SpiReportPace {
 
     bool isIdle(bool contact, unsigned failures) const {
         return !contact && !failures && warm == 0U;
+    }
+
+    // At 120 Hz (8.33 ms period), sleeping 6 ms after a 4.3 ms SPI read lands at
+    // ~10.3 ms: safely past edge #1 (8.33 ms) with ~6.3 ms headroom before edge #2
+    // (16.67 ms), pacing idle at ~60 Hz. At 60 Hz (or before rate is known), skip
+    // 0 ms and never clear a pending edge so jitter cannot drop idle scans to 30 Hz.
+    unsigned idleSkipMs(unsigned panelHz) const {
+        return panelHz == 120U ? 6U : 0U;
+    }
+
+    unsigned idleWaitMs(unsigned panelHz) const {
+        return panelHz == 120U ? 12U : 18U;
     }
 };
 

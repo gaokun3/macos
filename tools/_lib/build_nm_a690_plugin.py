@@ -106,7 +106,7 @@ def stage_full_a690_tree(work_root: Path, *, ws_compute_blur: bool = False) -> t
     gen6_dir.mkdir(parents=True)
     cabi, frontend, _, worker = air_a690.stage(gen6_dir)
     air_cpp = src / "cpp/air-to-nir/src"
-    for f in (cabi, frontend, ROOT / "gpu/nativemetal_a690_fill.inc"):
+    for f in (cabi, frontend, gen6_dir / "ir3_pipeline.cpp", ROOT / "gpu/nativemetal_a690_fill.inc"):
         shutil.copyfile(f, air_cpp / f.name)
     ir3_pipe = air_cpp / "ir3_pipeline.cpp"
     ir3_txt = ir3_pipe.read_text(encoding="utf-8")
@@ -114,6 +114,14 @@ def stage_full_a690_tree(work_root: Path, *, ws_compute_blur: bool = False) -> t
         if k.startswith("NM_AIR_"):
             ir3_txt = must_replace(ir3_txt, f'std::getenv("{k}")', json.dumps(v), f"ir3_pipeline {k}")
     ir3_pipe.write_text(ir3_txt, encoding="utf-8")
+
+    # Apply Weather/VFX Tier-2 bindless eager-init, safe MTLResourceID{0}, argbuf sync,
+    # and A690 supportsNonUniformThreadgroupSize=NO patch to ObjC runtime.
+    weather_patch = ROOT / "gpu/native/nm-objc-weather.patch"
+    subprocess.run(["patch", "-p1", "-N", "-i", str(weather_patch)], cwd=src, check=True)
+    mm_check = (src / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm").read_text(encoding="utf-8")
+    if "failed to initialize Tier-2 bindless descriptor heaps" not in mm_check:
+        raise RuntimeError("nm-objc-weather.patch did not take effect on NativeAdrenoMetalV2.mm")
 
     # 3. Patch Rust schema: accept ADRENO690_CHIP_ID (0x0609_0000) & 4 MiB GMEM constant.
     res_rs = src / "schema/rust/src/resource.rs"

@@ -19,3 +19,4 @@ bool compositorSource(uint64_t first,uint64_t limit,size_t bytes,Matches matches
     }
     return false;
 }
+bool markKernelManaged(uint64_t) {return false;}

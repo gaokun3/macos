@@ -74,7 +74,20 @@ SYSTEM_LIBS = ("Frameworks/CoreImage", "PrivateFrameworks/RenderBox",
 def stage(work, *, direct_constants=False):
     # Only change temporary sources. Do not advertise support to the A7xx
     # packet backend, or let a host-only build read the desktop's cache.
-    text = (AIR / "src/air_to_nir_cabi.cpp").read_text()
+    air_patch = ROOT / "gpu/native/nm-air-weather.patch"
+    patched_air = work / "nm_patched"
+    air_rel = ("cpp/air-to-nir/src/air_to_nir.cpp",
+               "cpp/air-to-nir/src/air_to_nir_cabi.cpp",
+               "cpp/air-to-nir/src/ir3_pipeline.cpp")
+    for rel in air_rel:
+        dst = patched_air / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes((NM / rel).read_bytes())
+    subprocess.run(["patch", "-p1", "-N", "-i", str(air_patch)], cwd=patched_air, check=True)
+    ir3_patched = (patched_air / "cpp/air-to-nir/src/ir3_pipeline.cpp").read_text()
+    if "s_allow_preamble_hoist" not in ir3_patched:
+        raise ValueError("nm-air-weather.patch did not take effect on ir3_pipeline.cpp")
+    text = (patched_air / "cpp/air-to-nir/src/air_to_nir_cabi.cpp").read_text()
     for old, new in (
         ("chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750",
          f"chip_id != {CHIP}u"),
@@ -83,7 +96,7 @@ def stage(work, *, direct_constants=False):
          '        const size_t pos = base.find("-a750r3");'),
     ):
         if text.count(old) != 1:
-            raise ValueError("NativeMetal 24d1597 source mismatch: " + old)
+            raise ValueError("NativeMetal 6e484f5 source mismatch: " + old)
         text = text.replace(old, new)
     if direct_constants:
         # NativeMetal 24d1597 targets a descriptor-backed A7xx path. Our
@@ -97,6 +110,9 @@ def stage(work, *, direct_constants=False):
         text = text.replace("gk3-ir3-a690-", "gk3-ir3-a690-cp-")
     src = work / "air_to_nir_cabi.cpp"
     src.write_text(text)
+    (work / "ir3_pipeline.cpp").write_bytes(
+        (patched_air / "cpp/air-to-nir/src/ir3_pipeline.cpp").read_bytes()
+    )
     # Compile metal2vulkan 0c9db497's measured constant-modulo rule directly.
     # No SPIR-V generation, Vulkan loader or device access is needed.
     group = SIMD.read_text()
@@ -111,7 +127,7 @@ def stage(work, *, direct_constants=False):
     obj = width.with_suffix(".o")
     subprocess.run(["rustc", "--edition=2024", "--crate-type=lib", "--emit=obj", "-O",
                     "-C", "panic=abort", width, "-o", obj], check=True)
-    text = (AIR / "src/air_to_nir.cpp").read_text()
+    text = (patched_air / "cpp/air-to-nir/src/air_to_nir.cpp").read_text()
     anchor = '        if (starts_with(op, "air.simd_shuffle.") && a0() && a1()) {'
     if text.count(anchor) != 1:
         raise ValueError("NativeMetal subgroup lowering source mismatch")
@@ -165,8 +181,8 @@ def build(work, *, direct_constants=False):
         return obj
 
     sources = [AIR / "src" / (s + ".cpp") for s in
-               ("mtlb_parser", "bitcode_reader", "air_metadata", "ir3_pipeline", "air_cache")]
-    sources.append(frontend)
+               ("mtlb_parser", "bitcode_reader", "air_metadata", "air_cache")]
+    sources.extend([work / "ir3_pipeline.cpp", frontend])
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         objects = list(pool.map(compile_one, [*sources, cabi, worker]))
     # Use the same archive boundary as NativeMetal's check_arm64e_vm.py.
