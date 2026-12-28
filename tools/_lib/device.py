@@ -253,6 +253,17 @@ def modules(tree, out, cc):
 
 
 def configure():
+    # The resident transport is a module option, not a board profile.
+    # Keep the mixed-profile check strict and restore the caller's setting.
+    bt_tty = os.environ.pop("GK3_BT_TTY", None)
+    try:
+        _configure_board()
+    finally:
+        if bt_tty is not None:
+            os.environ["GK3_BT_TTY"] = bt_tty
+
+
+def _configure_board():
     require(
         not any(k.startswith("GK3_") and v == "1" for k, v in os.environ.items()),
         "mixed build profile",
