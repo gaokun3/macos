@@ -1,0 +1,41 @@
+--- a/osfmk/kern/sched_rt.c
++++ b/osfmk/kern/sched_rt.c
+@@ -43,6 +43,7 @@
+ #include <os/atomic_private.h>
+ 
+ #include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
+ 
+-#define KTRC KDBG_RELEASE
++#define KTRC KDBG_RELEASE
+ 
+@@ -198,6 +199,29 @@ rt_init_completed(void)
+ 	}
+ #endif /* HAS_MCORE */
+ 
++	uint32_t rt_spill = 1;
++	PE_parse_boot_argn("sched-rt-spill", &rt_spill, sizeof(rt_spill));
++	if (rt_spill != 0) {
++		for (pset_id_t src_pset_id = 0; src_pset_id < sched_num_psets; src_pset_id++) {
++			processor_set_t src_pset = pset_array[src_pset_id];
++			if (src_pset->pset_type != PSET_AMP_P) {
++				continue;
++			}
++			for (pset_id_t dst_pset_id = 0; dst_pset_id < sched_num_psets; dst_pset_id++) {
++				processor_set_t dst_pset = pset_array[dst_pset_id];
++				if (dst_pset->pset_type != PSET_AMP_E) {
++					continue;
++				}
++				/* Allow one-way P -> E RT spill/steal when all P-cores are saturated by RT threads. */
++				sched_rt_config_set((pset_id_t)src_pset_id, (pset_id_t)dst_pset_id, (sched_clutch_edge) {
++					.sce_migration_allowed = true,
++					.sce_steal_allowed = true,
++					.sce_migration_weight = 64,
++				});
++			}
++		}
++	}
++
+ 	for (pset_id_t pset_id = 0; pset_id < sched_num_psets; pset_id++) {
+ 		sched_rt_config_pset_push(pset_array[pset_id]);
+ 	}

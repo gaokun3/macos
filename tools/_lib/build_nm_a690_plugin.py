@@ -119,9 +119,21 @@ def stage_full_a690_tree(work_root: Path, *, ws_compute_blur: bool = False) -> t
     # and A690 supportsNonUniformThreadgroupSize=NO patch to ObjC runtime.
     weather_patch = ROOT / "gpu/native/nm-objc-weather.patch"
     subprocess.run(["patch", "-p1", "-N", "-i", str(weather_patch)], cwd=src, check=True)
+    gl_depth_patch = ROOT / "gpu/native/nm-objc-gl-depth-range.patch"
+    subprocess.run(["git", "apply", "--no-index", str(gl_depth_patch)], cwd=src, check=True)
+    bicubic_patch = ROOT / "gpu/native/nm-objc-bicubic-linear.patch"
+    subprocess.run(["git", "apply", "--no-index", str(bicubic_patch)], cwd=src, check=True)
+    res_comp_patch = ROOT / "gpu/native/nm-objc-resource-completion.patch"
+    subprocess.run(["git", "apply", "--no-index", str(res_comp_patch)], cwd=src, check=True)
     mm_check = (src / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm").read_text(encoding="utf-8")
     if "failed to initialize Tier-2 bindless descriptor heaps" not in mm_check:
         raise RuntimeError("nm-objc-weather.patch did not take effect on NativeAdrenoMetalV2.mm")
+    if "NM_V2_VIEWPORT_DEPTH_CLIP_NEG1_TO_1" in mm_check or "NM_V2_DEPTH_BIAS_DEPTH_CLIP_NEG1_TO_1" in mm_check:
+        raise RuntimeError("nm-objc-gl-depth-range.patch did not take effect on NativeAdrenoMetalV2.mm")
+    if "cubic filtering approximated by linear" not in mm_check:
+        raise RuntimeError("nm-objc-bicubic-linear.patch did not take effect on NativeAdrenoMetalV2.mm")
+    if "nm_v2_gpu_use_pending(self)" not in mm_check:
+        raise RuntimeError("nm-objc-resource-completion.patch did not take effect on NativeAdrenoMetalV2.mm")
 
     # 3. Patch Rust schema: accept ADRENO690_CHIP_ID (0x0609_0000) & 4 MiB GMEM constant.
     res_rs = src / "schema/rust/src/resource.rs"
@@ -441,7 +453,7 @@ def stage_full_a690_tree(work_root: Path, *, ws_compute_blur: bool = False) -> t
         "                    unsafe { nm_pm4_a690_set_event_scratch_va(ev_va); }\n"
         "                }\n"
         "                static LRZ_DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();\n"
-        "                let lrz_disabled = is_a690 || *LRZ_DISABLED.get_or_init(|| {\n"
+        "                let lrz_disabled = *LRZ_DISABLED.get_or_init(|| {\n"
         "                    matches!(std::env::var(\"NATIVE_METAL_DISABLE_LRZ\").as_deref(), Ok(v) if !v.is_empty() && v != \"0\")\n"
         "                });\n"
         "                if !lrz_disabled {\n",
@@ -1369,6 +1381,17 @@ def report_ws_compute_blur(src: Path) -> None:
     marker = '        fprintf(fp, "  GK_M9:'
     report = ('        fprintf(fp, "  GK_BLUR: enabled=%u img=%u ok=%u other=%u\\n", '
               'gGkCvBlur[0].load(), gGkCvBlur[1].load(), gGkCvBlur[2].load(), gGkCvBlur[3].load());\n')
+    # Adreno 690 (A6XX Gen4) lacks supports_uav_ubwc (Mesa tu_image.cc:349-359).
+    # Under --ws-compute-blur, QuartzCore binds WindowServer private-usage 0x10005u
+    # FP16 backdrop textures as writable compute outputs (stib), which faults A690
+    # UBWC Flag cache (mid=5 wr=1 far=0). Exclude 0x10005u from UBWC while keeping
+    # all other M9 private 2D color UBWC targets enabled.
+    text = must_replace(
+        text,
+        "gk_m9_ubwc_target(desc, fmt, chipId, gkM9Ubwc, nm_v2_is_window_server_proc())",
+        "(desc.usage != 0x10005u && gk_m9_ubwc_target(desc, fmt, chipId, gkM9Ubwc, nm_v2_is_window_server_proc()))",
+        "A690 --ws-compute-blur exclude 0x10005u from UBWC (no supports_uav_ubwc)",
+    )
     path.write_text(must_replace(text, marker, report + marker, "WindowServer compute blur report"))
 
 

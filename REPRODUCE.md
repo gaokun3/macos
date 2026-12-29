@@ -280,6 +280,7 @@ make verify IP="$UBUNTU_IP"
 | `gk-vfw=1 gk-vt=1` | 独立固件域与硬件视频解码自动注册。 |
 | `gk-spk=1` | 由 `--speaker-efi` 生成，只在完成 ADSP 预加载的入口启用扬声器。 |
 | `gk-mic=1` | 由 `--microphone` 在内置扬声器入口生成。开机只注册输入设备，按 CoreAudio 请求采集。 |
+| `gk-ssmask=0` | 关闭 USB-C 高速模式。内置盘日用配置 `gk3=1` 默认尝试左侧 C0 SuperSpeed，右侧 C1 仍走固件 USB 2.0 路径。详见[接口与回退](docs/USB-TRIAL-BOOT.md#内置启动时的高速模式)。 |
 | `gk8=0 cpus=7` | 回退到 7 核兼容模式（默认已启用全部 8 核 `gk8=2 cpus=8`） |
 
 ### 在 macOS 内直接在线更新（FSKit，仅作者布局）

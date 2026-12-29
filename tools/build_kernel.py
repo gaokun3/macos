@@ -5,6 +5,8 @@
 Usage:
     python3 tools/build_kernel.py              # build ath11k core + XNU kernel + boot package
     python3 tools/build_kernel.py --skip-wifi  # rebuild kernel and package without rebuilding ath11k
+    python3 tools/build_kernel.py --assertions # diagnostic DEVELOPMENT kernel with MACH_ASSERT/IOASSERT/PROC_REF_DEBUG enabled
+    python3 tools/build_kernel.py --system-keychain  # see board/gaokun3/SYSTEM_KEYCHAIN.md
     python3 tools/build_kernel.py --package-only  # validate and package the current candidate only
 """
 
@@ -36,7 +38,19 @@ def main() -> None:
     ap.add_argument("--variant", default=None, help="optional kernel variant passed to _lib/device.py")
     ap.add_argument("--iris-vt",action="store_true",
                     help="compile the decoder host (gk-vfw=1 gk-vt=1 for automatic startup, see board/gaokun3/VIDEO.md)")
+    ap.add_argument("--system-keychain", action="store_true",
+                    help="build a separate 26C62 AKS development candidate without deploying it")
+    ap.add_argument("--assertions", action="store_true",
+                    help="keep XNU MACH_ASSERT, proc_ref_debug, and IOASSERT enabled (diagnostic DEVELOPMENT build)")
     args = ap.parse_args()
+    bt_tty = os.environ.get("GK3_BT_TTY") == "1"
+    if bt_tty and (args.package_only or args.variant not in (None, "stable")):
+        ap.error("GK3_BT_TTY=1 requires a full stable board build")
+    if args.assertions and args.package_only:
+        ap.error("--assertions requires building the kernel")
+    if args.system_keychain and (args.package_only or args.variant not in (None, "stable")
+                                 or os.environ.get("GK3_OS", "26C62") != "26C62"):
+        ap.error("--system-keychain requires a full stable 26C62 build")
     if args.iris_vt and (args.package_only or args.variant not in (None,"stable")):
         ap.error("--iris-vt requires a full stable board build")
 
@@ -48,7 +62,15 @@ def main() -> None:
         dev_args = ["--variant", args.variant] if args.variant else []
         if args.iris_vt:
             dev_args.append("--iris-vt")
+        if args.assertions:
+            dev_args.append("--assertions")
+        if args.system_keychain:
+            dev_args.append("--system-keychain")
         _run_lib("device.py", *dev_args)
+        if bt_tty or args.system_keychain or args.assertions:
+            # device.build already validates and packages by digest. Running
+            # package-only here would pick up the unrelated daily candidate.
+            return
     _run_lib("device_package.py")
 
 

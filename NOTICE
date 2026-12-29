@@ -17,6 +17,7 @@ Original board support, patches, build scripts, and documentation in this reposi
 Build-time dependencies declared in `pins/sources.lock.toml` are fetched separately from their public GitHub repositories and remain governed by their own licenses:
 
 - `UniXNU/UniXNU` — Darwin/XNU ARM64 core, DarwinBoot, and ADT generator
+- `UniXNU/AppleKeyStoreState` — optional 26C62 system Keychain development component at 22556aee (BSD-2-Clause-Patent)
 - `UniXNU/NativeMetal` — NativeMetal v2 userspace plugin and AIR/PM4 toolchain
 - `UniXNU/Adreno740` & `xVanTuring/Adreno650` — Adreno kernel ring and client support
 - `UniXNU/AdrenoMetal` & `UniXNU/metal2vulkan` — Metal/AIR lowering references

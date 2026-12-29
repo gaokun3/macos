@@ -40,7 +40,7 @@
      if(!open_)return kIOReturnNotReady;
 @@ -382,7 +383,7 @@
              !gkcache::singleClient(vm_)?gkcache::Shared:
-             !vm_->cacheIsolated()?gkcache::Alias:resolved_.resolve(*access,resolve);
+             !vm_->cacheScopedReady()?gkcache::Alias:resolved_.resolve(*access,resolve);
          if(cause==gkcache::Complete)plan=&resolved_;
 -        else gkcache::stats.reject(cause);
 +        else gkcache::stats.reject(cause,access->flags);

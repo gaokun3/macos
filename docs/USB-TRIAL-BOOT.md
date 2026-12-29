@@ -17,6 +17,14 @@
 
 外置启动沿用 USB 专用 EFI。内置扬声器的 `--speaker-efi` 选项和 `AdspTrial.efi` 不用于此路径。
 
+## 内置启动时的高速模式
+
+从内置盘启动时，新内核的日用配置 `gk3=1` 会在左侧 C0 自动尝试 [SuperSpeed](https://github.com/gaokun3/macos/pull/38)，右侧 C1 保持固件 USB 2.0 路径。默认值内置在内核中，`kern.bootargs` 里可以没有 `gk-ssmask`。
+
+- 确认链路时，直连支持 USB 3 的设备和线缆，查看 `system_profiler SPUSBDataType` 的协商速率。用 `ioreg -l -w0 | grep GaokunUsbcStatus` 检查控制器状态。实际速率取决于设备和线缆。
+- 如果出现断连，把 `gk-ssmask=0` 加到当前日用启动项的 `args` 后重启。删除覆盖项即可恢复默认。没有 `gk3=1` 的旧菜单仍需显式指定 `gk-ssmask=1` 才会开启 C0。
+- `gaokun-usb-store=1` 或 `=2` 时，两侧均保留固件路径。外置启动菜单不要加非零高速掩码。
+
 ## 如何选盘
 
 | 启动参数 | 选择系统盘的规则 |

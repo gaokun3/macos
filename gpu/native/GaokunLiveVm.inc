@@ -14,7 +14,7 @@ bool panelWc(uint64_t h,uint64_t va,uint64_t bytes,PanelCheck check) {
     const auto *m=find(h);
     if(!m || m->handle!=h || m->iova!=va || m->permissions!=3 || m->coherent ||
        m->writeback || m->shareability!=2 || !m->spans || m->spans!=m->mapped_spans ||
-       m->jobs>1 || !m->memory)return false;
+       m->jobs>1 || !m->memory || !mappingIsolated(size_t(m-mappings_)))return false;
     const auto *mem=m->memory;
     return mem->imported() && !mem->readOnly() && !mem->quarantined() && mem->bytes()==bytes &&
            mem->spanCount()==m->spans && mem->deviceReferences()==1u+m->jobs && check(mem);
@@ -27,7 +27,8 @@ bool panelMapping(uint64_t h,uint64_t va,uint64_t bytes,uint64_t *stamp,bool pub
     if(!attached_ || poisoned_ || !stamp || !h || !va)return false;
     auto *m=find(h);
     if(!m || !m->memory || m->handle!=h || m->iova!=va || (m->permissions&3u)!=3u ||
-       !m->memory->imported() || m->memory->quarantined() || m->memory->bytes()!=bytes)return false;
+       !m->memory->imported() || m->memory->quarantined() || m->memory->bytes()!=bytes ||
+       !mappingIsolated(size_t(m-mappings_)))return false;
     // The previous, completed rotation determines which proof to repeat.
     // An attribute transition cannot inherit a WC ticket, or vice versa.
     const bool synced=publish ? software!=nullptr : m->panelSoftware;

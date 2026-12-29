@@ -48,6 +48,21 @@ struct Table {
         for(unsigned i=0;i<count;++i)if(level[i] && level[i]==rate)return int(i);
         return -1;
     }
+    // Lowest valid multi-core slot >= targetKHz (skips single-core boost slots where level[i]==0).
+    // Falls back to the highest valid multi-core slot if all valid slots are below targetKHz.
+    int slotCeil(unsigned targetKHz) const {
+        int best=-1;
+        for(unsigned i=0;i<count;++i) {
+            if(!level[i])continue;
+            best=int(i);
+            if(level[i]>=targetKHz)return int(i);
+        }
+        return best;
+    }
+    int maxValidSlot() const {
+        for(int i=int(count)-1;i>=0;--i)if(level[i])return i;
+        return -1;
+    }
 };
 
 struct Discovery {

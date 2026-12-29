@@ -6,7 +6,8 @@ Offline builder and independent Mesa-XML/a690_protect validator for NativeMetal 
 Stages read-only upstream `.local/refs/NativeMetal-latest/cpp/pm4-a740/` into
 `.build/pm4_a690/staged/`, applies deterministic verified A690 (A6XX_GEN4, 0x06090000,
 SYSMEM-first) transformations backed by `gpu/pm4_a690/a690_compat.hpp`, builds
-`.build/pm4_a690/libpm4_a690.a`, runs ASan/UBSan C ABI host tests (`tests/pm4_a690_host.cpp`),
+`.build/pm4_a690/libpm4_a690.a`, runs LRZ/compute tests (`tests/test_a690_pm4.cpp`),
+optionally runs ASan/UBSan C ABI host tests (`tests/pm4_a690_host.cpp`),
 and validates EVERY emitted DWORD against pinned Mesa `a6xx.xml`, `adreno_pm4.xml`, and
 Linux SC8280XP `a6xx_catalog.c::a690_protect_regs`.
 
@@ -207,6 +208,7 @@ def stage_and_patch(stage_dir: Path) -> None:
         "        if (limits_.vsc_bo_va != 0ULL) return limits_.vsc_bo_va;\n"
         "        return nm::pm4::a690::kDefaultOfflineEventScratchVa;\n"
         "    }\n"
+        "    NmEmitStatus emit_a690_cs_bindless_update();\n"
         "    NmEmitStatus emit_a690_ccu_for_cache_cntl(uint32_t a7xx_cache_cntl_val);\n"
         "    void set_a690_rb_render_flag_mrts(uint8_t mask) { a690_rb_render_flag_mrts_ = mask; }\n"
         "    [[nodiscard]] uint8_t a690_rb_render_flag_mrts() const { return a690_rb_render_flag_mrts_; }\n",
@@ -448,6 +450,14 @@ def stage_and_patch(stage_dir: Path) -> None:
         return NM_EMIT_OK;"""
 
     ib_hpp = must_replace(ib_hpp, old_pkt7_emit, new_pkt7_emit, "ib_writer.hpp emit_pkt7 translation")
+    ib_hpp = must_replace(
+        ib_hpp,
+        "    uint8_t prev_dir = 0u;               // 0=UNKNOWN, 1=LESS(LE), 2=GREATER(GE)\n",
+        "    uint8_t prev_dir = 0u;               // 0=UNKNOWN, 1=LESS(LE), 2=GREATER(GE)\n"
+        "    uint32_t clear_depth_bits = 0x3F800000u; // A6XX LRZ fast-clear depth value\n"
+        "    bool clear_depth_valid = false;      // True when clear depth is 0.0f or 1.0f\n",
+        "ib_writer.hpp A690 LRZ clear depth tracking",
+    )
     ib_hpp_path.write_text(ib_hpp, encoding="utf-8")
 
     # 3. Patch `src/ib_writer.cpp`
@@ -511,7 +521,16 @@ def stage_and_patch(stage_dir: Path) -> None:
     return NM_EMIT_OK;
 }"""
 
-    new_crb = """NmEmitStatus IbWriter::emit_a690_ccu_for_cache_cntl(uint32_t a7xx_cache_cntl_val) {
+    new_crb = """// Gen6 updates the SP/HLSQ base pair before invalidating the CS descriptor cache.
+// Use the same sequence for explicit bindings, inline dispatches and IB restores.
+NmEmitStatus IbWriter::emit_a690_cs_bindless_update() {
+    const NmEmitStatus st = emit_reg32(SP_UPDATE_CNTL(A6XX, .cs_bindless = 0x1Fu));
+    if (st != NM_EMIT_OK) return st;
+    const uint32_t invalidate = 1u;
+    return emit_pkt4(0xA9C0u, &invalidate, 1u);
+}
+
+NmEmitStatus IbWriter::emit_a690_ccu_for_cache_cntl(uint32_t a7xx_cache_cntl_val) {
     const bool want_gmem = nm::pm4::a690::ccu_cache_cntl_is_gmem(a7xx_cache_cntl_val);
     const uint8_t target_mode = want_gmem ? 2u : 1u;
     if (a690_ccu_mode_ == target_mode) {
@@ -793,14 +812,36 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
     ib_cpp = must_replace(
         ib_cpp,
         "st = emit_reg32(SP_UPDATE_CNTL(A6XX, .cs_bindless = 0xFFu));",
-        "st = emit_reg32(SP_UPDATE_CNTL(A6XX, .cs_bindless = 0x1Fu));",
-        "ib_writer.cpp cs_bindless 5-bit mask",
+        "st = emit_a690_cs_bindless_update();",
+        "ib_writer.cpp restore CS bindings after a segment split",
     )
     ib_cpp = must_replace(
         ib_cpp,
         "st = emit_reg32(SP_UPDATE_CNTL(A6XX, .gfx_bindless = 0xFFu));",
         "st = emit_reg32(SP_UPDATE_CNTL(A6XX, .gfx_bindless = 0x1Fu));",
         "ib_writer.cpp gfx_bindless 5-bit mask",
+    )
+    # A6XX Gen4 LPAC (Mesa tu_shader.cc:1992-2033) requires HLSQ_CS_CTRL_REG1 (0xB9D0)
+    # for SHARED_SIZE/CONSTANTRAMMODE and SP_CS_CONST_CONFIG_0 (0xB997) for WGID/WGSIZE/WGOFFSET/LOCALID.
+    ib_cpp = must_replace(
+        ib_cpp,
+        "bunch[20] = {",
+        "bunch[22] = {",
+        "A690 compute register count",
+    )
+    ib_cpp = must_replace(
+        ib_cpp,
+        "        {cs_cntl_1.reg, static_cast<uint32_t>(cs_cntl_1.value)},",
+        "        {cs_cntl_1.reg, static_cast<uint32_t>(cs_cntl_1.value)},\n"
+        "        {0xb9d0u, static_cast<uint32_t>(cs_cntl_1.value) & 0x7fu},\n"
+        "        {0xb997u, static_cast<uint32_t>(cs_wie_0.value)},",
+        "A690 HLSQ_CS_CTRL_REG1 (0xB9D0) and SP_CS_CONST_CONFIG_0 (0xB997)",
+    )
+    ib_cpp = must_replace(
+        ib_cpp,
+        "emit_context_reg_bunch(bunch, 20)",
+        "emit_context_reg_bunch(bunch, 22)",
+        "A690 compute register emission count",
     )
     ib_cpp_path.write_text(ib_cpp, encoding="utf-8")
 
@@ -840,8 +881,8 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
     sys3d = must_replace(
         sys3d,
         "    return writer.emit_reg32(SP_UPDATE_CNTL(A6XX, .cs_bindless = 0xFFu));",
-        "    return writer.emit_reg32(SP_UPDATE_CNTL(A6XX, .cs_bindless = 0x1Fu));",
-        "sysmem_3d.cpp cs_bindless 5-bit mask",
+        "    return writer.emit_a690_cs_bindless_update();",
+        "sysmem_3d.cpp explicit CS bindless update",
     )
     # Track active UBWC4 color attachments in IbWriter so A6XX RB_RENDER_CNTL (0x8801)
     # sets FLAG_MRTS [23:16] & CCUSINGLECACHELINESIZE(2) [5:3] across pass begin + PSO binds.
@@ -894,6 +935,219 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
         "FLUSH_PER_OVERLAP_AND_OVERWRITE;",
         "sysmem_3d.cpp Gen6 raster-order pass state",
         count=2,
+    )
+
+    # A690 (A6XX_GEN4) Hardware LRZ (Low-Resolution Z) adaptation matching Mesa tu_lrz.cc:
+    # A6XX LRZ fast-clear bitmap hardware limit is 512 bytes (Mesa 85fda3b freedreno_lrz.h),
+    # whereas A7XX doubles this to 1024 bytes.
+    sys3d = must_replace(
+        sys3d,
+        "    if (lrz_fc_bytes == 0u || lrz_fc_bytes > 1024u) {\n",
+        "    if (lrz_fc_bytes == 0u || lrz_fc_bytes > 512u) {\n",
+        "sysmem_3d.cpp A690 LRZ 512B fast-clear cap",
+    )
+    # - A6XX folds fc_enable (bit 3) and disable_on_wrong_dir (bit 9) into A6XX_GRAS_LRZ_CNTL (0x8100);
+    #   GRAS_LRZ_CNTL2 (0x8102), GRAS_LRZ_CB_CNTL (0x8007), GRAS_LRZ_DEPTH_CLEAR (0x8111), and
+    #   GRAS_LRZ_DEPTH_BUFFER_INFO (0x8113) are A7XX-only.
+    # - A6XX LRZ fast-clear supports standard depth clear values 0.0f and 1.0f.
+    sys3d = must_replace(
+        sys3d,
+        "        st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .enable = false));\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .dword = 0u));\n"
+        "        if (st != NM_EMIT_OK) return st;\n",
+        "        st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .enable = false));\n"
+        "        if (st != NM_EMIT_OK) return st;\n",
+        "sysmem_3d.cpp A690 LRZ dynamic reset + end disable (no GRAS_LRZ_CNTL2)", count=2,
+    )
+    sys3d = must_replace(
+        sys3d,
+        "NmEmitStatus emit_sysmem_lrz_clear_event_only(IbWriter &writer) {\n"
+        "    NmEmitStatus st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .enable = true));\n"
+        "    if (st != NM_EMIT_OK) return st;\n"
+        "    st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .disable_on_wrong_dir = true, .fc_enable = true));\n"
+        "    if (st != NM_EMIT_OK) return st;\n",
+        "NmEmitStatus emit_sysmem_lrz_clear_event_only(IbWriter &writer) {\n"
+        "    NmEmitStatus st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .enable = true, .fc_enable = true, .disable_on_wrong_dir = true));\n"
+        "    if (st != NM_EMIT_OK) return st;\n",
+        "sysmem_3d.cpp A690 emit_sysmem_lrz_clear_event_only",
+    )
+    sys3d = must_replace(
+        sys3d,
+        "    if (!is_reuse && ds.load_action != NM_LOAD_ACTION_CLEAR) {\n"
+        "        return NM_EMIT_OK;\n"
+        "    }\n",
+        "    if (!is_reuse && ds.load_action != NM_LOAD_ACTION_CLEAR) {\n"
+        "        return NM_EMIT_OK;\n"
+        "    }\n"
+        "    if (!is_reuse) {\n"
+        "        const float clr_d = std::bit_cast<float>(ds.clear_value[0]);\n"
+        "        if (clr_d != 0.0f && clr_d != 1.0f) return NM_EMIT_OK;\n"
+        "    }\n",
+        "sysmem_3d.cpp A690 LRZ fast-clear 0.0f/1.0f guard",
+    )
+    sys3d = must_replace(
+        sys3d,
+        "    const auto lrz_fc_base = pack_A6XX_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE({.qword = lrz_fc_va});\n"
+        "    const auto lrz_dinfo = GRAS_LRZ_DEPTH_BUFFER_INFO(A7XX, .depth_format = dfmt);\n"
+        "    const auto lrz_cb = GRAS_LRZ_CB_CNTL(\n"
+        "        A7XX, .double_buffer_pitch = static_cast<uint32_t>(lrz_layer_size));\n"
+        "\n"
+        "    const std::pair<uint32_t, uint32_t> lrz_buf_crb[] = {\n"
+        "        {lrz_base.reg, static_cast<uint32_t>(lrz_base.value & 0xFFFFFFFFu)},\n"
+        "        {lrz_base.reg + 1u, static_cast<uint32_t>((lrz_base.value >> 32u) & 0xFFFFFFFFu)},\n"
+        "        {lrz_pitch_reg.reg, static_cast<uint32_t>(lrz_pitch_reg.value)},\n"
+        "        {lrz_fc_base.reg, static_cast<uint32_t>(lrz_fc_base.value & 0xFFFFFFFFu)},\n"
+        "        {lrz_fc_base.reg + 1u, static_cast<uint32_t>((lrz_fc_base.value >> 32u) & 0xFFFFFFFFu)},\n"
+        "        {lrz_dinfo.reg, static_cast<uint32_t>(lrz_dinfo.value)},\n"
+        "        {lrz_cb.reg, static_cast<uint32_t>(lrz_cb.value)},\n"
+        "    };\n",
+        "    (void)dfmt;\n"
+        "    const auto lrz_fc_base = pack_A6XX_GRAS_LRZ_FAST_CLEAR_BUFFER_BASE({.qword = lrz_fc_va});\n"
+        "\n"
+        "    const std::pair<uint32_t, uint32_t> lrz_buf_crb[] = {\n"
+        "        {lrz_base.reg, static_cast<uint32_t>(lrz_base.value & 0xFFFFFFFFu)},\n"
+        "        {lrz_base.reg + 1u, static_cast<uint32_t>((lrz_base.value >> 32u) & 0xFFFFFFFFu)},\n"
+        "        {lrz_pitch_reg.reg, static_cast<uint32_t>(lrz_pitch_reg.value)},\n"
+        "        {lrz_fc_base.reg, static_cast<uint32_t>(lrz_fc_base.value & 0xFFFFFFFFu)},\n"
+        "        {lrz_fc_base.reg + 1u, static_cast<uint32_t>((lrz_fc_base.value >> 32u) & 0xFFFFFFFFu)},\n"
+        "    };\n",
+        "sysmem_3d.cpp A690 LRZ buffer CRB (omit A7XX dinfo/cb_cntl)",
+    )
+    sys3d = must_replace(
+        sys3d,
+        "    if (!is_reuse) {\n"
+        "        if (!defer_lrz_clear_event) {\n"
+        "            st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .enable = true));\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "            st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .disable_on_wrong_dir = true, .fc_enable = true));\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "        }\n"
+        "        st = writer.emit_reg32(GRAS_LRZ_DEPTH_CLEAR(\n"
+        "            A7XX, .gras_lrz_depth_clear = std::bit_cast<float>(ds.clear_value[0])));\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "\n"
+        "        if (!defer_lrz_clear_event) {\n"
+        "            const auto ev_clr = CP_EVENT_WRITE7_0(\n"
+        "                .event = LRZ_CLEAR, .write_src = EV_WRITE_USER_32B, .write_dst = EV_DST_RAM);\n"
+        "            const uint32_t w_clr = static_cast<uint32_t>(ev_clr.value);\n"
+        "            st = writer.emit_pkt7(CP_EVENT_WRITE7, &w_clr, 1);\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "        }\n"
+        "    } else {\n"
+        "        // Cross-pass reuse (Mesa tu_lrz_tiling_begin reuse + tu_lrz_before_sysmem_br errata fix):\n"
+        "        // LRZ buffer + fast-clear metadata were flushed by the producer pass; re-program\n"
+        "        // GRAS_LRZ_DEPTH_CLEAR for A6XX HW errata when lrz_write is disabled on LOAD draws.\n"
+        "        st = writer.emit_reg32(GRAS_LRZ_DEPTH_CLEAR(\n"
+        "            A7XX, .gras_lrz_depth_clear = std::bit_cast<float>(saved_clear_depth_bits)));\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "    }\n",
+        "    const uint32_t eff_clear_bits = is_reuse ? saved_clear_depth_bits : ds.clear_value[0];\n"
+        "    lrz_out.clear_depth_bits = eff_clear_bits;\n"
+        "    lrz_out.clear_depth_valid = (eff_clear_bits == 0x00000000u || eff_clear_bits == 0x3F800000u);\n"
+        "    if (!is_reuse) {\n"
+        "        if (!defer_lrz_clear_event) {\n"
+        "            st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .enable = true, .fc_enable = true, .disable_on_wrong_dir = true));\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "            const auto ev_clr = CP_EVENT_WRITE7_0(\n"
+        "                .event = LRZ_CLEAR, .write_src = EV_WRITE_USER_32B, .write_dst = EV_DST_RAM);\n"
+        "            const uint32_t w_clr = static_cast<uint32_t>(ev_clr.value);\n"
+        "            st = writer.emit_pkt7(CP_EVENT_WRITE7, &w_clr, 1);\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "        }\n"
+        "    }\n",
+        "sysmem_3d.cpp A690 LRZ begin clear (no CNTL2/DEPTH_CLEAR)",
+    )
+    sys3d = must_replace(
+        sys3d,
+        "            const auto g_cntl = GRAS_LRZ_CNTL(\n"
+        "                A6XX,\n"
+        "                .enable = true,\n"
+        "                .lrz_write = lrz_write,\n"
+        "                .greater = greater,\n"
+        "                .z_write_enable = z_write,\n"
+        "                .dir = hw_dir,\n"
+        "                .dir_write = sDisableLrzV126 ? true : z_write,\n"
+        "                .z_func = hw_zfunc,\n"
+        "            );\n"
+        "            const auto g_cntl2 = GRAS_LRZ_CNTL2(\n"
+        "                A7XX,\n"
+        "                .disable_on_wrong_dir = true,\n"
+        "                .fc_enable = true,\n"
+        "            );\n"
+        "            const auto r_cntl = A6XX_RB_LRZ_CNTL(.enable = true);\n"
+        "            cntl_val = static_cast<uint32_t>(g_cntl.value);\n"
+        "            cntl2_val = static_cast<uint32_t>(g_cntl2.value);\n"
+        "            rb_val = static_cast<uint32_t>(r_cntl.value);\n",
+        "            // A6XX lacks GRAS_LRZ_DEPTH_CLEAR: HW interprets fast-clear 0x00 as\n"
+        "            // (greater ? 0.0f : 1.0f). Guard fc_enable (and disable LRZ on non-reuse\n"
+        "            // fast-cleared passes) when clear depth mismatches draw direction.\n"
+        "            const bool fc_dir_match = lrz.clear_depth_valid &&\n"
+        "                ((greater && lrz.clear_depth_bits == 0x00000000u) ||\n"
+        "                 (!greater && lrz.clear_depth_bits == 0x3F800000u));\n"
+        "            if (fc_dir_match || lrz.is_reuse) {\n"
+        "                const auto g_cntl = GRAS_LRZ_CNTL(\n"
+        "                    A6XX,\n"
+        "                    .enable = true,\n"
+        "                    .lrz_write = lrz_write,\n"
+        "                    .greater = greater,\n"
+        "                    .z_write_enable = z_write,\n"
+        "                    .dir = hw_dir,\n"
+        "                    .dir_write = sDisableLrzV126 ? true : z_write,\n"
+        "                    .z_func = hw_zfunc,\n"
+        "                    .fc_enable = fc_dir_match,\n"
+        "                    .disable_on_wrong_dir = true,\n"
+        "                );\n"
+        "                const auto r_cntl = A6XX_RB_LRZ_CNTL(.enable = true);\n"
+        "                cntl_val = static_cast<uint32_t>(g_cntl.value);\n"
+        "                cntl2_val = 0u;\n"
+        "                rb_val = static_cast<uint32_t>(r_cntl.value);\n"
+        "            } else if (z_write) {\n"
+        "                lrz.valid = false;\n"
+        "            }\n",
+        "sysmem_3d.cpp A690 per-draw GRAS_LRZ_CNTL fold fc_enable + disable_on_wrong_dir",
+    )
+    sys3d = must_replace(
+        sys3d,
+        "    NmEmitStatus st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .dword = cntl_val));\n"
+        "    if (st != NM_EMIT_OK) return st;\n"
+        "    st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .dword = cntl2_val));\n"
+        "    if (st != NM_EMIT_OK) return st;\n"
+        "    return writer.emit_reg32(A6XX_RB_LRZ_CNTL(.dword = rb_val));\n",
+        "    NmEmitStatus st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .dword = cntl_val));\n"
+        "    if (st != NM_EMIT_OK) return st;\n"
+        "    return writer.emit_reg32(A6XX_RB_LRZ_CNTL(.dword = rb_val));\n",
+        "sysmem_3d.cpp A690 per-draw emit (no GRAS_LRZ_CNTL2)",
+    )
+    sys3d = must_replace(
+        sys3d,
+        "        st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .enable = true));\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .disable_on_wrong_dir = true, .fc_enable = true));\n"
+        "        if (st != NM_EMIT_OK) return st;\n",
+        "        st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .enable = true, .fc_enable = true, .disable_on_wrong_dir = true));\n"
+        "        if (st != NM_EMIT_OK) return st;\n",
+        "sysmem_3d.cpp A690 LRZ end flush_for_reuse",
+    )
+    sys3d = must_replace(
+        sys3d,
+        "    lrz.valid = false;\n"
+        "    st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .enable = false));\n"
+        "    if (st != NM_EMIT_OK) return st;\n"
+        "    st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .dword = 0u));\n"
+        "    if (st != NM_EMIT_OK) return st;\n",
+        "    lrz.valid = false;\n"
+        "    st = writer.emit_reg32(GRAS_LRZ_CNTL(A6XX, .enable = false));\n"
+        "    if (st != NM_EMIT_OK) return st;\n",
+        "sysmem_3d.cpp A690 LRZ end non-reuse disable (no GRAS_LRZ_CNTL2)",
+    )
+
+    sys3d = must_replace(
+        sys3d,
+        "NmEmitStatus emit_sysmem_render_pass_end(IbWriter &writer) {\n",
+        "NmEmitStatus emit_sysmem_render_pass_end(IbWriter &writer) {\n"
+        "    if (!writer.sysmem_fast_chain()) { writer.set_a690_rb_render_flag_mrts(0u); }\n",
+        "sysmem_3d.cpp clear FLAG_MRTS on end",
     )
     sys3d_path.write_text(sys3d, encoding="utf-8")
 
@@ -986,7 +1240,7 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
         "    );",
         "    uint8_t a690_flag_mrts = 0u;\n"
         "    for (uint32_t i = 0; i < rp.color_count && i < 8u; ++i) {\n"
-        "        if (rp.colors[i].pixel_format != NM_FMT_NONE && rp.colors[i].layout == NM_LAYOUT_UBWC_4) {\n"
+        "        if (rp.colors[i].pixel_format != NM_FMT_NONE && rp.colors[i].layout == NM_LAYOUT_UBWC_4 && rp.colors[i].va != 0ULL) {\n"
         "            a690_flag_mrts |= static_cast<uint8_t>(1u << i);\n"
         "        }\n"
         "    }\n"
@@ -1031,7 +1285,7 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
     )
     gmem_path.write_text(gmem, encoding="utf-8")
 
-    # 5. Patch `src/emitter.cpp`: SYSMEM-first for A690, disable A740 cs_instrlen_wa, default chip_id A690.
+    # 5. Patch `src/emitter.cpp`: SYSMEM-first for A690, retain cs_instrlen_wa, default chip_id A690.
     em_path = stage_dir / "src/emitter.cpp"
     em = em_path.read_text(encoding="utf-8")
 
@@ -1424,30 +1678,69 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
         "emitter.cpp A690 sparse linear load/store policy",
     )
     # Propagate A690 UBWC4 FLAG_MRTS into GMEM body_scratch so per-draw PSO binds preserve it.
+    for anchor, dst, pre in (
+        ("body_scratch.clear_dirty_domains();", "body_scratch", "preamble_scratch"),
+        ("p2_pstate.color_count = cand_rp.color_count;", "cand_seam_p2_w", "cand_pre_w"),
+    ):
+        em = must_replace(
+            em,
+            anchor,
+            anchor + "\n"
+            f"                            {dst}.set_a690_rb_render_flag_mrts({pre}.a690_rb_render_flag_mrts());",
+            f"emitter.cpp inherit validated GMEM FLAG_MRTS for {dst}",
+        )
+    # A690 (A6XX Gen4) has instr_cache_size=127 (Mesa freedreno_devices.py:210-223, 634-648;
+    # tu_cmd_buffer.cc:8572-8599 applies to all generations). Keep upstream cs_instrlen_wa
+    # (instrlen > 127u) enabled for large compute kernels (e.g. QuartzCore compute_simd_blur_27=264).
+    # Propagate A6XX clear-depth metadata, reuse flag, and 512B FC cap into GMEM draw states
+    # (gmem_pstate, bin_pstate, sds_pstate) so per-draw fc_dir_match works in GMEM.
     em = must_replace(
         em,
-        "                            body_scratch.clear_dirty_domains();\n",
-        "                            body_scratch.clear_dirty_domains();\n"
-        "                            {\n"
-        "                                uint8_t a690_gm_mrts = 0u;\n"
-        "                                for (uint32_t k = 0; k < rp.color_count && k < 8u; ++k) {\n"
-        "                                    if (rp.colors[k].pixel_format != NM_FMT_NONE &&\n"
-        "                                        rp.colors[k].layout == NM_LAYOUT_UBWC_4) {\n"
-        "                                        a690_gm_mrts |= static_cast<uint8_t>(1u << k);\n"
-        "                                    }\n"
-        "                                }\n"
-        "                                body_scratch.set_a690_rb_render_flag_mrts(a690_gm_mrts);\n"
-        "                            }\n",
-        "emitter.cpp propagate FLAG_MRTS into GMEM body_scratch",
+        "uint8_t gmem_lrz_init_prev_dir = 0u;\n",
+        "uint8_t gmem_lrz_init_prev_dir = 0u;\n"
+        "                        uint32_t gmem_lrz_init_clear_depth_bits = 0u;\n"
+        "                        bool gmem_lrz_init_clear_depth_valid = false;\n"
+        "                        const uint32_t gmem_lrz_blk_w = (rp.render_width + 7u) / 8u;\n"
+        "                        const uint32_t gmem_lrz_blk_h = (rp.render_height + 7u) / 8u;\n"
+        "                        const uint32_t gmem_lrz_fc_bytes = (((gmem_lrz_blk_w + 15u) / 16u) * ((gmem_lrz_blk_h + 3u) / 4u) + 7u) / 8u;\n",
+        "emitter.cpp declare gmem_lrz clear-depth metadata + 512B FC cap",
     )
-    # Disable A740 instr_cache_size=127 errata workaround on A690 (2 sites: direct & indirect CS).
     em = must_replace(
         em,
-        "const bool cs_instrlen_wa = (writer.compute_state().instrlen > 127u);",
-        "const bool cs_instrlen_wa = false; /* A740-only errata disabled on A690 */",
-        "emitter.cpp disable A740 cs_instrlen_wa",
-        count=2,
+        "                            if (ds.load_action == NM_LOAD_ACTION_CLEAR) {\n"
+        "                                gmem_lrz_eligible = true;\n",
+        "                            if (ds.load_action == NM_LOAD_ACTION_CLEAR && gmem_lrz_fc_bytes <= 512u) {\n"
+        "                                gmem_lrz_eligible = true;\n"
+        "                                gmem_lrz_init_clear_depth_bits = ds.clear_value[0];\n"
+        "                                gmem_lrz_init_clear_depth_valid = (ds.clear_value[0] == 0x00000000u || ds.clear_value[0] == 0x3F800000u);\n",
+        "emitter.cpp GMEM clear-pass LRZ metadata",
     )
+    em = must_replace(
+        em,
+        "                                        gmem_lrz_init_prev_dir = s.prev_dir;\n"
+        "                                        break;\n",
+        "                                        if (gmem_lrz_fc_bytes <= 512u) {\n"
+        "                                            gmem_lrz_init_prev_dir = s.prev_dir;\n"
+        "                                            gmem_lrz_init_clear_depth_bits = s.clear_depth_bits;\n"
+        "                                            gmem_lrz_init_clear_depth_valid = (s.clear_depth_bits == 0x00000000u || s.clear_depth_bits == 0x3F800000u);\n"
+        "                                        } else {\n"
+        "                                            gmem_lrz_eligible = false;\n"
+        "                                            gmem_lrz_is_reuse = false;\n"
+        "                                            gmem_lrz_reuse_slot = -1;\n"
+        "                                        }\n"
+        "                                        break;\n",
+        "emitter.cpp GMEM reuse-pass LRZ metadata",
+    )
+    for st_name in ("gmem_pstate", "bin_pstate", "sds_pstate"):
+        em = must_replace(
+            em,
+            f"{st_name}.lrz.prev_dir = gmem_lrz_init_prev_dir;",
+            f"{st_name}.lrz.prev_dir = gmem_lrz_init_prev_dir;\n"
+            f"                                    {st_name}.lrz.is_reuse = gmem_lrz_is_reuse;\n"
+            f"                                    {st_name}.lrz.clear_depth_bits = gmem_lrz_init_clear_depth_bits;\n"
+            f"                                    {st_name}.lrz.clear_depth_valid = gmem_lrz_init_clear_depth_valid;",
+            f"emitter.cpp propagate LRZ metadata into {st_name}",
+        )
     # Default chip_id to A690 and preserve explicit NM_PM4_EMIT_FLAG_PREFER_GMEM_1X opt-in.
     em = must_replace(
         em,
@@ -1465,13 +1758,213 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
     )
     em = must_replace(
         em,
-        "SP_UPDATE_CNTL(A6XX, .cs_bindless = 0xFFu)",
-        "SP_UPDATE_CNTL(A6XX, .cs_bindless = 0x1Fu)",
-        "emitter.cpp cs_bindless 5-bit mask",
-        count=2,
+        "const auto upd = SP_UPDATE_CNTL(A6XX, .cs_bindless = 0xFFu);\n"
+        "                    st = writer.emit_reg32(upd);",
+        "st = writer.emit_a690_cs_bindless_update();",
+        "emitter.cpp direct CS bindless update",
+    )
+    em = must_replace(
+        em,
+        "st = writer.emit_reg32(SP_UPDATE_CNTL(A6XX, .cs_bindless = 0xFFu));",
+        "st = writer.emit_a690_cs_bindless_update();",
+        "emitter.cpp indirect CS bindless update",
+    )
+    # Two mirrored 64-bit base writes (3 + 3), SP_UPDATE (2), invalidate (2).
+    em = must_replace(
+        em,
+        "writer.ensure_budget(8, n_bos + 1, n_relocs, NM_IB_SEG_CONTAINS_COMPUTE);",
+        "writer.ensure_budget(10, n_bos + 1, n_relocs, NM_IB_SEG_CONTAINS_COMPUTE);",
+        "emitter.cpp NM_CMD_SET_COMPUTE_BINDLESS budget",
     )
     # A690 (A6XX) lacks A7XX_TPL1_A2D_BLT_CNTL (0xB2D2) TEX_IMG_BUFFER / start_offset_texels;
-    # default sDisableB2tUnalignedA2d=true so non-64B B2T uses 4B CP_MEMCPY instead of truncated 64B pitch.
+    # keep A7XX TEX_IMG_BUFFER disabled, and route unaligned 4B-aligned linear B2T/T2B copies
+    # (> 512 B, non-overlapping) through pure A6XX_TEX_2D k-interleaved A2D blits instead of
+    # slow CP_MEMCPY / 8B CP_MEM_TO_MEM loops (opt-out: NATIVE_METAL_DISABLE_A690_LINEAR_A2D=1).
+    em = must_replace(
+        em,
+        "} // namespace\n"
+        "\n"
+        "static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t batch_len,\n",
+        "} // namespace\n"
+        "\n"
+        "static inline bool a690_linear_rows_a2d_disabled() {\n"
+        "    const char *v = getenv(\"NATIVE_METAL_DISABLE_A690_LINEAR_A2D\");\n"
+        "    return v && v[0] && v[0] != '0';\n"
+        "}\n"
+        "\n"
+        "// Copies `rows` rows of `row_bytes` bytes between two non-overlapping linear, 4B-aligned\n"
+        "// layouts on A690 using pure A6XX_TEX_2D blits (32-bit raw texels, no A7XX TEX_IMG_BUFFER).\n"
+        "// Adapted from sqlsec/Snapdragon-Hackintosh PR #136 (MIT): 64B-round each base with x offset,\n"
+        "// and interleave k <= 16 row groups so k * pitch is 64B-aligned and >= (sx_max + width) * 4.\n"
+        "template <typename AttachRefs>\n"
+        "static NmEmitStatus emit_a690_linear_rows_a2d(IbWriter &writer, uint64_t src, uint32_t src_pitch,\n"
+        "                                              uint64_t dst, uint32_t dst_pitch, uint64_t row_bytes,\n"
+        "                                              uint32_t rows, uint32_t bo_refs, uint32_t relocs,\n"
+        "                                              AttachRefs attach_refs) {\n"
+        "    constexpr uint32_t kMaxPitch = 0x1FFFC0u; // TPL1_A2D_SRC_TEXTURE_PITCH: 21-bit 64B-aligned\n"
+        "    constexpr uint64_t kStripBytes = 32768u;  // 8192 texels (multiple of 64; sx+width <= 8207)\n"
+        "    enum a3xx_color_swap swap{};\n"
+        "    enum a6xx_2d_ifmt ifmt{};\n"
+        "    bool srgb = false;\n"
+        "    const enum a6xx_format fmt = map_copy_pixel_format(NM_FMT_R32_UINT, swap, ifmt, srgb);\n"
+        "    const auto phase = [](uint32_t pitch) -> uint32_t {\n"
+        "        return (pitch & 63u) ? (64u / (pitch & (0u - pitch))) : 1u;\n"
+        "    };\n"
+        "    uint32_t groups = std::max(phase(src_pitch), phase(dst_pitch));\n"
+        "    const uint64_t max_strip = std::min<uint64_t>(kStripBytes, row_bytes);\n"
+        "    while (groups < rows &&\n"
+        "           (static_cast<uint64_t>(groups) * src_pitch < max_strip + 60ULL ||\n"
+        "            static_cast<uint64_t>(groups) * dst_pitch < max_strip + 60ULL)) {\n"
+        "        if (static_cast<uint64_t>(groups) * 2ULL * std::max(src_pitch, dst_pitch) > kMaxPitch) {\n"
+        "            groups = rows;\n"
+        "            break;\n"
+        "        }\n"
+        "        groups *= 2u;\n"
+        "    }\n"
+        "    const bool single = static_cast<uint64_t>(groups) * std::max(src_pitch, dst_pitch) > kMaxPitch;\n"
+        "    if (single || groups > rows) groups = rows;\n"
+        "    const bool one_row = (groups == rows);\n"
+        "    const uint32_t src_step = one_row ? static_cast<uint32_t>(kStripBytes + 64u) : (src_pitch * groups);\n"
+        "    const uint32_t dst_step = one_row ? static_cast<uint32_t>(kStripBytes + 64u) : (dst_pitch * groups);\n"
+        "\n"
+        "    const auto state = [&]() -> NmEmitStatus {\n"
+        "        NmEmitStatus st = attach_refs();\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        st = writer.emit_disable_all_draw_states();\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        const uint32_t marker = pack_set_marker(RM6_BLIT2DSCALE);\n"
+        "        st = writer.emit_pkt7(CP_SET_MARKER, &marker, 1);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        st = writer.emit_reg32(A6XX_RB_A2D_PIXEL_CNTL(.pixel_op = PIXEL_OP_DISABLED));\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        st = writer.emit_reg32(A6XX_RB_A2D_BLT_CNTL(\n"
+        "            .rotate = ROTATE_0, .color_format = fmt, .scissor = true, .mask = 0xFu,\n"
+        "            .ifmt = ifmt, .raster_mode = TYPE_TILED));\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        st = writer.emit_reg32(GRAS_A2D_BLT_CNTL(\n"
+        "            A6XX, .rotate = ROTATE_0, .color_format = fmt, .scissor = true, .mask = 0xFu,\n"
+        "            .ifmt = ifmt, .raster_mode = TYPE_TILED));\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        st = writer.emit_reg32(SP_A2D_OUTPUT_INFO(\n"
+        "            A6XX, .half_precision = false, .ifmt_type = map_a2d_output_ifmt_type(NM_FMT_R32_UINT),\n"
+        "            .color_format = fmt, .srgb = false, .mask = 0xFu));\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        const uint32_t no_flags[3] = {0u, 0u, 0u};\n"
+        "        st = writer.emit_pkt4(__TPL1_A2D_SRC_TEXTURE_FLAG_BASE<A6XX>({}).reg, no_flags, 3);\n"
+        "        if (st != NM_EMIT_OK) return st;\n"
+        "        return writer.emit_pkt4(REG_A6XX_RB_A2D_DEST_FLAG_BUFFER_BASE, no_flags, 3);\n"
+        "    };\n"
+        "\n"
+        "    bool ready = false;\n"
+        "    for (uint32_t g = 0; g < groups; ++g) {\n"
+        "        const uint32_t height = (rows - g + groups - 1u) / groups;\n"
+        "        for (uint64_t at = 0; at < row_bytes; at += kStripBytes) {\n"
+        "            const uint32_t width = static_cast<uint32_t>(std::min(kStripBytes, row_bytes - at) / 4u);\n"
+        "            const uint64_t from = src + static_cast<uint64_t>(g) * src_pitch + at;\n"
+        "            const uint64_t to = dst + static_cast<uint64_t>(g) * dst_pitch + at;\n"
+        "            const uint64_t from_base = from & ~63ULL, to_base = to & ~63ULL;\n"
+        "            const uint32_t sx = static_cast<uint32_t>(from - from_base) / 4u;\n"
+        "            const uint32_t dx = static_cast<uint32_t>(to - to_base) / 4u;\n"
+        "            const uint32_t seg = writer.segment_count();\n"
+        "            NmEmitStatus st = writer.ensure_budget(72, bo_refs, relocs, NM_IB_SEG_CONTAINS_BLIT);\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "            if (!ready || writer.segment_count() != seg) {\n"
+        "                st = state();\n"
+        "                if (st != NM_EMIT_OK) return st;\n"
+        "                ready = true;\n"
+        "            }\n"
+        "            const auto src_info = TPL1_A2D_SRC_TEXTURE_INFO(\n"
+        "                A6XX, .color_format = fmt, .tile_mode = TILE6_LINEAR, .color_swap = swap, .flags = false,\n"
+        "                .srgb = false, .samples = MSAA_ONE, .unk20 = true, .unk22 = true);\n"
+        "            const uint32_t src_regs[5] = {\n"
+        "                static_cast<uint32_t>(src_info.value),\n"
+        "                static_cast<uint32_t>(TPL1_A2D_SRC_TEXTURE_SIZE(A6XX, .width = sx + width, .height = height).value),\n"
+        "                static_cast<uint32_t>(from_base & 0xFFFFFFFFu),\n"
+        "                static_cast<uint32_t>((from_base >> 32u) & 0xFFFFFFFFu),\n"
+        "                static_cast<uint32_t>(TPL1_A2D_SRC_TEXTURE_PITCH(A6XX, .pitch = src_step).value),\n"
+        "            };\n"
+        "            st = writer.emit_pkt4(src_info.reg, src_regs, 5);\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "            const auto dst_info = A6XX_RB_A2D_DEST_BUFFER_INFO(\n"
+        "                .color_format = fmt, .tile_mode = TILE6_LINEAR, .color_swap = swap, .flags = false,\n"
+        "                .srgb = false, .samples = MSAA_ONE);\n"
+        "            const uint32_t dst_regs[4] = {\n"
+        "                static_cast<uint32_t>(dst_info.value),\n"
+        "                static_cast<uint32_t>(to_base & 0xFFFFFFFFu),\n"
+        "                static_cast<uint32_t>((to_base >> 32u) & 0xFFFFFFFFu),\n"
+        "                static_cast<uint32_t>(A6XX_RB_A2D_DEST_BUFFER_PITCH(.rb_a2d_dest_buffer_pitch = dst_step).value),\n"
+        "            };\n"
+        "            st = writer.emit_pkt4(dst_info.reg, dst_regs, 4);\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "            const auto tl = GRAS_A2D_DEST_TL(A6XX, .x = dx, .y = 0);\n"
+        "            const auto br = GRAS_A2D_DEST_BR(A6XX, .x = dx + width - 1u, .y = height - 1u);\n"
+        "            const uint32_t rect[2] = {static_cast<uint32_t>(tl.value), static_cast<uint32_t>(br.value)};\n"
+        "            st = writer.emit_pkt4(tl.reg, rect, 2);\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "            const auto x0 = GRAS_A2D_SRC_XMIN(A6XX, .gras_a2d_src_xmin = static_cast<int32_t>(sx));\n"
+        "            const auto x1 = GRAS_A2D_SRC_XMAX(A6XX, .gras_a2d_src_xmax = static_cast<int32_t>(sx + width - 1u));\n"
+        "            const auto y0 = GRAS_A2D_SRC_YMIN(A6XX, .gras_a2d_src_ymin = 0);\n"
+        "            const auto y1 = GRAS_A2D_SRC_YMAX(A6XX, .gras_a2d_src_ymax = static_cast<int32_t>(height - 1u));\n"
+        "            const uint32_t window[4] = {static_cast<uint32_t>(x0.value), static_cast<uint32_t>(x1.value),\n"
+        "                                        static_cast<uint32_t>(y0.value), static_cast<uint32_t>(y1.value)};\n"
+        "            st = writer.emit_pkt4(x0.reg, window, 4);\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "            const auto sc_tl = GRAS_A2D_SCISSOR_TL(A6XX, .x = dx, .y = 0);\n"
+        "            const auto sc_br = GRAS_A2D_SCISSOR_BR(A6XX, .x = dx + width - 1u, .y = height - 1u);\n"
+        "            const uint32_t scissor[2] = {static_cast<uint32_t>(sc_tl.value), static_cast<uint32_t>(sc_br.value)};\n"
+        "            st = writer.emit_pkt4(sc_tl.reg, scissor, 2);\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "            const uint32_t blit = static_cast<uint32_t>(CP_BLIT_0(.op = BLIT_OP_SCALE).value);\n"
+        "            st = writer.emit_pkt7(CP_BLIT, &blit, 1);\n"
+        "            if (st != NM_EMIT_OK) return st;\n"
+        "        }\n"
+        "    }\n"
+        "    return NM_EMIT_OK;\n"
+        "}\n"
+        "\n"
+        "static NmEmitStatus emit_command_batch_opts(const uint8_t *batch_bytes, size_t batch_len,\n",
+        "emitter.cpp inject emit_a690_linear_rows_a2d",
+    )
+    em = must_replace(
+        em,
+        "            if (!((tbase >= cp.buf_va + bspan) || (cp.buf_va >= tbase + tspan))) return false;\n"
+        "            const bool contig = (eff_ch == 1u) || (cp.buf_bytes_per_row == rb && cp.tex_bytes_per_row == rb);\n",
+        "            if (!((tbase >= cp.buf_va + bspan) || (cp.buf_va >= tbase + tspan))) return false;\n"
+        "            if (!a690_linear_rows_a2d_disabled() && (rb * static_cast<uint64_t>(eff_ch) > 512ULL) && eff_ch <= 0x3FFFu) {\n"
+        "                return false;\n"
+        "            }\n"
+        "            const bool contig = (eff_ch == 1u) || (cp.buf_bytes_per_row == rb && cp.tex_bytes_per_row == rb);\n",
+        "emitter.cpp exclude A690 linear A2D rows from is_cp_memcpy_blit_rec",
+    )
+    em = must_replace(
+        em,
+        "                    const bool use_b2t_cp_memcpy =\n"
+        "                        !disable_b2t_cp_memcpy && b2t_non_overlapping &&\n"
+        "                        ((b2t_contiguous && contiguous_dwords >= 8ULL) ||\n"
+        "                         (!b2t_contiguous && row_dwords >= 8ULL));\n"
+        "\n"
+        "                    if (use_b2t_cp_memcpy) {\n",
+        "                    if (!a690_linear_rows_a2d_disabled() && b2t_non_overlapping &&\n"
+        "                        (row_bytes * static_cast<uint64_t>(cp.copy_height) > 512ULL) &&\n"
+        "                        cp.copy_height <= 0x3FFFu) {\n"
+        "                        st = emit_a690_linear_rows_a2d(\n"
+        "                            writer,\n"
+        "                            b2t ? cp.buf_va : tex_base_va,\n"
+        "                            b2t ? cp.buf_bytes_per_row : cp.tex_bytes_per_row,\n"
+        "                            b2t ? tex_base_va : cp.buf_va,\n"
+        "                            b2t ? cp.tex_bytes_per_row : cp.buf_bytes_per_row,\n"
+        "                            row_bytes, cp.copy_height, n_bos + 2, n_relocs, attach_cmd_refs);\n"
+        "                        if (st != NM_EMIT_OK) return st;\n"
+        "                        break;\n"
+        "                    }\n"
+        "                    const bool use_b2t_cp_memcpy =\n"
+        "                        !disable_b2t_cp_memcpy && b2t_non_overlapping &&\n"
+        "                        ((b2t_contiguous && contiguous_dwords >= 8ULL) ||\n"
+        "                         (!b2t_contiguous && row_dwords >= 8ULL));\n"
+        "\n"
+        "                    if (use_b2t_cp_memcpy) {\n",
+        "emitter.cpp dispatch unaligned linear B2T/T2B through emit_a690_linear_rows_a2d",
+    )
     em = must_replace(
         em,
         '    static const bool sDisableB2tUnalignedA2d = []() {\n'
@@ -1567,9 +2060,34 @@ def run_host_tests(stage_dir: Path, out_dir: Path) -> Path:
         check=True,
     )
     print("[c11] Pure C11 inclusion check of pm4_a740_cabi.h: PASS")
+    pm4_test_src = ROOT / "tests/test_a690_pm4.cpp"
+    if pm4_test_src.is_file():
+        pm4_test_bin = out_dir / "test_a690_pm4"
+        subprocess.run(
+            [
+                "clang++",
+                "-std=c++20",
+                "-O1",
+                "-g",
+                "-Wall",
+                "-Wextra",
+                f"-I{stage_dir / 'include'}",
+                f"-I{COMPAT_DIR}",
+                f"-I{UPSTREAM_SCHEMA}",
+                f"-I{stage_dir / 'third_party/mesa-registers'}",
+                f"-I{stage_dir / 'third_party/mesa-registers/generated'}",
+                str(pm4_test_src),
+                str(out_dir / "libpm4_a690.a"),
+                "-o",
+                str(pm4_test_bin),
+            ],
+            check=True,
+        )
+        subprocess.run([str(pm4_test_bin)], check=True)
+        print("[pm4-test] tests/test_a690_pm4.cpp: PASS")
     if not TEST_SRC.is_file():
         print("[host-test] skipped (optional tests/pm4_a690_host.cpp not present)")
-        return
+        return None
 
     # 2. Build ASan/UBSan test binary directly from staged sources + tests/pm4_a690_host.cpp.
     asan_dir = out_dir / "obj_asan"
@@ -1911,7 +2429,9 @@ def validate_ibs(ib_dir: Path) -> None:
     required_regs = {
         0x8E07: "RB_CCU_CNTL (A6XX SYSMEM)",
         0xB990: "SP_CS_NDRANGE_0 (A6XX offset)",
+        0xB997: "SP_CS_CONST_CONFIG_0 (A690)",
         0xB998: "SP_CS_WGE_CNTL (A6XX offset)",
+        0xB9D0: "HLSQ_CS_CTRL_REG1 (A690)",
         0xBB08: "SP_UPDATE_CNTL (A6XX offset)",
         0xA9E8: "SP_CS_BINDLESS_BASE[0]",
         0xB9C0: "HLSQ_CS_BINDLESS_BASE[0] mirror",
@@ -1970,7 +2490,8 @@ def main() -> None:
         build_library(stage_dir, out_dir, arm64e=True)
     if not args.skip_tests:
         ib_dir = run_host_tests(stage_dir, out_dir)
-        validate_ibs(ib_dir)
+        if ib_dir is not None:
+            validate_ibs(ib_dir)
 
 
 if __name__ == "__main__":

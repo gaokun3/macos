@@ -1,0 +1,50 @@
+name: Build ready-to-flash tablet image (EFI + APFS)
+
+# Minimal dispatch stub on the default branch (`rework`) so GitHub Actions
+# enables manual `workflow_dispatch` runs targeting the `dev` branch.
+# Select Branch: `dev` in the "Run workflow" dropdown (or pass `--ref dev`).
+
+on:
+  workflow_dispatch:
+    inputs:
+      size_gib:
+        description: "Override IMAGE_SIZE_GIB from build.env (22..1354; leave blank to inherit)"
+        type: string
+        default: ""
+      username:
+        description: "Override IMAGE_USERNAME from build.env (leave blank to inherit)"
+        type: string
+        default: ""
+      real_name:
+        description: "Override IMAGE_REAL_NAME from build.env (leave blank to inherit)"
+        type: string
+        default: ""
+      no_user:
+        description: "Override IMAGE_NO_USER from build.env ('inherit' uses build.env)"
+        type: choice
+        default: inherit
+        options:
+          - inherit
+          - "false"
+          - "true"
+      output_mode:
+        description: "Override IMAGE_OUTPUT_MODE from build.env ('inherit' uses build.env)"
+        type: choice
+        default: inherit
+        options:
+          - inherit
+          - efi-only
+          - private-artifact
+          - rclone-remote
+
+permissions:
+  contents: read
+
+jobs:
+  select-dev-branch:
+    name: Select branch 'dev' to build the 26C91 tablet image
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - run: |
+          echo "::error::This workflow builds the 26C91 tablet image from the 'dev' branch. Re-run with Branch set to 'dev' (or: gh workflow run build-tablet-image.yml --ref dev)."
+          exit 1

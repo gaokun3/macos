@@ -6,6 +6,7 @@
 #include "GaokunUsb.h"
 #include "GaokunCoverDescriptor.inc"
 #include "GaokunTrackpad.h"
+#include "GaokunThreadPrio.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOCatalogue.h>
 #include <IOKit/IOLib.h>
@@ -697,7 +698,8 @@ class GaokunCoverIf final:public IOService {
         if(!__atomic_exchange_n(&self->ledRunning,1u,__ATOMIC_ACQ_REL)) {
             thread_t t=nullptr;
             self->retain();
-            if(kernel_thread_start(ledWorker,self,&t)==KERN_SUCCESS) thread_deallocate(t);
+            // CapsLock LED housekeeping: BASEPRI_UTILITY (20 -> TH_BUCKET_SHARE_UT -> E-core).
+            if(kernel_thread_start_priority(ledWorker,self,kGaokunPriUtility,&t)==KERN_SUCCESS) thread_deallocate(t);
             else {
                 __atomic_store_n(&self->ledRunning,0u,__ATOMIC_RELEASE);
                 self->release();
@@ -766,7 +768,8 @@ public:
                     if(rxBuf[1]) (void)submitSlot(1);
                     thread_t waker=nullptr;
                     retain();
-                    if(kernel_thread_start(delayedWake,this,&waker)==KERN_SUCCESS) thread_deallocate(waker);
+                    // Delayed wake housekeeping: BASEPRI_UTILITY (20 -> TH_BUCKET_SHARE_UT -> E-core).
+                    if(kernel_thread_start_priority(delayedWake,this,kGaokunPriUtility,&waker)==KERN_SUCCESS) thread_deallocate(waker);
                     else release();
                     return true;
                 }

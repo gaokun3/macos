@@ -5,6 +5,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IODMACommand.h>
+#include <IOKit/pwr_mgt/IOPM.h>
 #include <machine/machine_routines.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -21,6 +22,8 @@
 #include <pexpert/pexpert.h>
 #include "OriginalUsbXhciABI.h"
 #include "GaokunUsb.h"
+#include "GaokunBootArgs.h"
+#include "GaokunThreadPrio.h"
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -128,6 +131,23 @@ void resumeUsb2PortsIfU3(bool canSleep) {
         }
     }
     __atomic_store_n(&resumingPort,0u,__ATOMIC_RELEASE);
+}
+// Join the PM tree once. Descendant transitions belong to IOPM.
+// In particular, never call setPowerState from the IRQ watcher.
+static void attachCoverNubPower(IOService *nub) {
+    static IOPMPowerState states[2] = {
+        {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+        {1, kIOPMDeviceUsable, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    };
+    IOService *platform = IOService::getPlatform();
+    if (!nub || !platform) return;
+    nub->PMinit();
+    platform->joinPMtree(nub);
+    if (nub->registerPowerDriver(nub, states, 2) == kIOReturnSuccess) {
+        nub->makeUsable();
+        nub->changePowerStateTo(1);
+        nub->changePowerStateToPriv(1);
+    }
 }
 void pageStats(char *s,size_t size) {
     const auto hp=__atomic_load_n(&hostPage,__ATOMIC_ACQUIRE);
@@ -331,6 +351,7 @@ class GaokunCoverNub final:public IOService {
         __atomic_store_n(&published,i+1,__ATOMIC_RELEASE);
     }
     uint8_t running=0;
+    bool ssReady=false;
     static bool valid(int src){return src>=0 && unsigned(src)<vectors;}
     static unsigned get(const unsigned &v){return __atomic_load_n(&v,__ATOMIC_ACQUIRE);}
     static void bump(unsigned &v){__atomic_fetch_add(&v,1u,__ATOMIC_RELAXED);}
@@ -394,16 +415,47 @@ class GaokunCoverNub final:public IOService {
         auto *self=static_cast<GaokunCoverNub *>(p);
         thread_set_thread_name(current_thread(),"gaokun-mp-events");
         unsigned scans=0, idlePolls=0, burstKicks=0, u3Ms=0;
+        uint64_t nextOrientation=0, nextErrors=0, freq=0;
+        unsigned lastLinks=UINT32_MAX, attempted=0;
+        if(self->ssReady) __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
         const bool isMp=(self->port==&gkusb::mp);
         while(self->live()) {
+            if(self->ssReady && ml_get_interrupts_enabled()) {
+                uint64_t now;
+                __asm__ volatile("mrs %0, cntvct_el0" : "=r"(now));
+                if(now>=nextOrientation) {
+                    nextOrientation=now+freq/4;
+                    unsigned mask=0;
+                    if(self->view.clocked(*self->port,mask) && self->live()) {
+                        auto &core=self->view.core;
+                        const auto a=core.read(gkusb::portsc(1)), b=core.read(gkusb::portsc(2));
+                        if(a!=UINT32_MAX && b!=UINT32_MAX) {
+                            // Raw xHCI PORTSC speed IDs, only valid for enabled links.
+                            const unsigned hs=(a&3u)==3u?(a>>10)&15u:0u;
+                            const unsigned ss=(b&3u)==3u?(b>>10)&15u:0u;
+                            const unsigned links=(a&3u)|((b&3u)<<2)|(hs<<4)|(ss<<8)|(((b>>5)&15u)<<12);
+                            // PORTLI[15:0] counts link errors even between PLS transitions.
+                            if(links!=lastLinks || (ss && now>=nextErrors)) {
+                                nextErrors=now+5*freq;
+                                lastLinks=links;
+                                IOLog("GK3USBC-LINK %s p1=%x speed1=%u p2=%x speed2=%u pls2=%u li2=%x\n",
+                                      self->port->name,a&3u,hs,b&3u,ss,(b>>5)&15u,core.read(0x438));
+                            }
+                            gkusb::serviceExternalUsbC(self->port==&gkusb::c1?1u:0u,core,attempted);
+                        }
+                    }
+                }
+            }
             if(!(self->active()&6u)) {
                 // IOWorkLoop::threadMain wait protocol. Enabling the first
                 // secondary and quiescing both wake the parked watcher.
                 const auto prev=IOSimpleLockLockDisableInterrupt(self->lock);
                 const bool park=self->live() && !secondaryMask(self->registered,self->enabled);
-                if(park)assert_wait(&self->route,THREAD_UNINT);
+                const bool waiting=park && (self->ssReady ?
+                    assert_wait_timeout(&self->route,THREAD_UNINT,250,kMillisecondScale) :
+                    assert_wait(&self->route,THREAD_UNINT))==THREAD_WAITING;
                 IOSimpleLockUnlockEnableInterrupt(self->lock,prev);
-                if(park)thread_block(THREAD_CONTINUE_NULL);
+                if(waiting)thread_block(THREAD_CONTINUE_NULL);
                 continue;
             }
             // No polling MMIO or action with interrupts disabled. Never
@@ -471,8 +523,10 @@ class GaokunCoverNub final:public IOService {
         return busy?kIOReturnBusy:rc;
     }
 public:
-    void setPort(const gkusb::Port *p) { if(p) port=p; }
+    void setPort(const gkusb::Port *p,bool ready=false) { if(p) port=p; ssReady=ready; }
+    const char *portName() const {return port->name;}
     void setHostVa(uintptr_t va) { __atomic_store_n(&hostVa,va,__ATOMIC_RELEASE); }
+    bool superSpeedReady() const { return ssReady; }
     unsigned *u3GuardPtr() { return &u3Guard; }
     int qualify(bool host) {
         const int rc=gkusb::qualifyMP(host,mpContext,mpStage2);
@@ -500,6 +554,7 @@ public:
         return true;
     }
     void quiesce() {
+        if(!lock)return;
         auto prev=IOSimpleLockLockDisableInterrupt(lock);
         __atomic_store_n(&running,0u,__ATOMIC_RELEASE);
         enabled=0;
@@ -653,6 +708,8 @@ class GaokunCoverHost final : public AppleUSBXHCI {
 public:
     bool isMp=true;
     uintptr_t myHostPage=0;
+    unsigned controlSamples=0;
+    unsigned ssWakeRequests=0;
     GaokunCoverNub *nubRef=nullptr;
     // Called exactly once between init() and attach(). The internal
     // AppleUSBHostDMABufferMemoryDescriptor allocations bypass slot 335.
@@ -720,9 +777,16 @@ public:
     uint32_t regRead32(uint64_t base,uint32_t offset) override {
         const auto value=AppleUSBXHCI::regRead32(base,offset);
         __asm__ volatile("dsb ld" ::: "memory");
-        if(!isMp && offset==0 && (value&0xffu)==0x20u && !__atomic_load_n(&myHostPage,__ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&myHostPage,uintptr_t(base),__ATOMIC_RELEASE);
-            if(nubRef) nubRef->setHostVa(uintptr_t(base));
+        if(!isMp && !__atomic_load_n(&myHostPage,__ATOMIC_ACQUIRE)) {
+            // Apple may read CAPLENGTH as a byte. Also accept validated
+            // capability offsets with a split base, like the MP host.
+            const auto at=uintptr_t(base+offset), off=at&PAGE_MASK;
+            if((off==0 && (value&0xffu)==0x20u) || (off==16 && value==gkusb::c0.hcc) ||
+               (off==20 && value==gkusb::db) || (off==24 && value==0x1000)) {
+                uintptr_t empty=0;
+                if(__atomic_compare_exchange_n(&myHostPage,&empty,at-off,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED) && nubRef)
+                    nubRef->setHostVa(at-off);
+            }
         }
         if(isMp) {
             observeCapability(base+offset,value);
@@ -736,15 +800,65 @@ public:
     void regWrite32(uint64_t base,uint32_t offset,uint32_t value) override {
         const auto hp=isMp?__atomic_load_n(&hostPage,__ATOMIC_ACQUIRE):__atomic_load_n(&myHostPage,__ATOMIC_ACQUIRE);
         const auto off=(hp && uintptr_t(base+offset)>=hp && uintptr_t(base+offset)<hp+0x8000u)?unsigned(uintptr_t(base+offset)-hp):UINT32_MAX;
-        if(off>gkusb::db && off<=gkusb::db+4*64 && !(off&3) && value!=0) {
+        const bool slot=off>gkusb::db && off<=gkusb::db+4*64 && !(off&3u) && value!=0;
+        const bool ss=!isMp && hp && nubRef && nubRef->superSpeedReady();
+        // Pass all host PORTPMSC writes through, including suspend and reset.
+        if(slot) {
             if(isMp) resumeUsb2PortsIfU3(false);
             else resumePortSetIfU3(hp,1u,nubRef?nubRef->u3GuardPtr():nullptr,false,false);
+        }
+        // DB0 carries Address Device as well as other commands. Remove
+        // inherited timeouts before addressing, without waking an idle
+        // device for an unrelated command. Never touch PORTSC on DB0.
+        const bool ep0=slot && (value&0xffu)==1u;
+        unsigned sample=0;
+        uint32_t snap=0,pmsc=0,li=0;
+        if(ss && (off==gkusb::db || slot)) {
+            auto *mm=reinterpret_cast<volatile uint32_t *>(hp);
+            auto *p2=mm+gkusb::portsc(2)/4;
+            if((mm[gkusb::cmd/4]&3u)==1 && !(mm[gkusb::sts/4]&(1u|gkusb::fatal))) {
+                snap=p2[0];
+                if(gkusb::ssEnabled(snap)) {
+                    if(off==gkusb::db || ep0) {
+                        pmsc=p2[1];
+                        const auto clean=gkusb::ssTimeoutsOff(pmsc);
+                        if(clean!=pmsc && gkusb::ssControlActive(snap) && p2[0]==snap &&
+                           (mm[gkusb::cmd/4]&3u)==1 && !(mm[gkusb::sts/4]&(1u|gkusb::fatal))) {
+                            p2[1]=clean;
+                            __asm__ volatile("dsb sy":::"memory");
+                        }
+                        if(ep0 && counter(controlSamples)<12u) {
+                            li=p2[2];
+                            sample=__atomic_add_fetch(&controlSamples,1u,__ATOMIC_RELAXED);
+                        }
+                    }
+                    if(slot && gkusb::resumeSuperSpeedIfU3(snap,[p2](uint32_t bits) {
+                        *p2=bits;
+                        __asm__ volatile("dsb sy":::"memory");
+                    })) {
+                        inc(ssWakeRequests);
+                        // The MMIO write only requests U0. Bound the wait here
+                        // (no sleeps in register callbacks); xHCI owns recovery.
+                        for(unsigned i=0;i<50u;++i) {
+                            const uint32_t st=p2[0];
+                            if(!gkusb::ssEnabled(st) || !(st&0x1e0u))break;
+                            IODelay(2);
+                        }
+                    }
+                }
+            }
         }
         // Publish WC writes before notifying the controller. This orders
         // stores only. It does not clean cacheable DMA buffers.
         __asm__ volatile("dmb oshst" ::: "memory");
         AppleUSBXHCI::regWrite32(base,offset,value);
         __asm__ volatile("dsb sy" ::: "memory");
+        if(sample && sample<=12u) {
+            auto *p=reinterpret_cast<volatile uint32_t *>(hp+gkusb::portsc(2));
+            const auto after=p[0], afterLi=p[2];
+            IOLog("GK3USBC-EP0 %s n=%u ps=%x/%x pm=%x li=%x/%x wake=%u\n",
+                  nubRef->portName(),sample,snap,after,pmsc,li,afterLi,counter(ssWakeRequests));
+        }
         if(isMp) {
             if(off==gkusb::cmd && (value&1))inc(runWrites);
             if(off==gkusb::portsc(3) && (value&16))inc(portResets);
@@ -822,8 +936,11 @@ static void publishExternalUsbC() {
 
     const gkusb::Port *ports[2]={&gkusb::c0,&gkusb::c1};
     const char *names[2]={"usb0-c0","usb1-c1"};
+    const bool superSpeed=option("gaokun-usbc-ss",1);
+    const unsigned ssMask=gaokun::bootarg::externalSsMask();
+    IOLog("GK3USBC-AB ss=%u mask=%u\n",unsigned(superSpeed),ssMask);
     unsigned extActive=0;
-    char summary[192]={};
+    char summary[320]={};
     size_t pos=0;
 
     for(unsigned idx=0;idx<2;++idx) {
@@ -849,7 +966,7 @@ static void publishExternalUsbC() {
             continue;
         }
         gkusb::Window rw;
-        if(!rw.open(pt.base,0xd000,false)) {
+        if(!rw.open(pt.base,0xd100,false)) {
             pos+=size_t(snprintf(summary+pos,sizeof(summary)-pos,"%s=map ",pt.name));
             releaseClaim();
             continue;
@@ -873,7 +990,21 @@ static void publishExternalUsbC() {
             __asm__ volatile("dsb sy":::"memory");
             for(unsigned t=0;t<50u && !(rw.read(gkusb::sts)&1u);++t) IOSleep(1);
         }
-        if(rw.read(gkusb::sts)&1u) {
+        bool ssReady=false;
+        int phyRc=1;
+        char phyDiag[96]={};
+        if(gkusb::useExternalSs(superSpeed,ssMask,idx) && extPortIdle(&rw) && clkView.clocked(pt,cmask)) {
+            const int rc=gkusb::prepareExternalUsbC(idx,rw,phyDiag,sizeof(phyDiag));
+            phyRc=rc;
+            ssReady=rc==0;
+            IOLog("GK3USBC-QMP %s rc=%d %s\n",names[idx],rc,phyDiag);
+            if(rc==-12 || !clkView.clocked(pt,cmask) || !extPortIdle(&rw)) {
+                pos+=size_t(snprintf(summary+pos,sizeof(summary)-pos,"%s=phy-stop(%d,%s) ",pt.name,rc,phyDiag));
+                gaokun_ext_usb_quarantine(idx);
+                continue;
+            }
+        }
+        if(extPortIdle(&rw)) {
             rw.ptr[gkusb::cmd/4]=2u;
             __asm__ volatile("dsb sy":::"memory");
             for(unsigned t=0;t<100u && ((rw.read(gkusb::cmd)&2u) || (rw.read(gkusb::sts)&(1u<<11)));++t) IOSleep(1);
@@ -883,6 +1014,18 @@ static void publishExternalUsbC() {
             releaseClaim();
             continue;
         }
+        // DWC3.1 GRXTHRCFG (0xC10C): UEFI leaves PKTCNTSEL (bit 26, e.g. 0x04f30000) set,
+        // throttling SuperSpeed bulk IN to ~50 MB/s. Clear bit 26 before starting xHCI.
+        const uint32_t preGrx=rw.read(0xc10c);
+        uint32_t postGrx=preGrx;
+        if(ssReady && preGrx!=UINT32_MAX && (preGrx&(1u<<26))) {
+            rw.ptr[0xc10c/4]=preGrx&~(1u<<26);
+            __asm__ volatile("dsb sy":::"memory");
+            postGrx=rw.read(0xc10c);
+        }
+        IOLog("GK3USBC-RX %s grx=%x->%x gsb=%x/%x gtx=%x guctl=%x gfl=%x\n",
+              names[idx],preGrx,postGrx,rw.read(0xc100),rw.read(0xc104),
+              rw.read(0xc108),rw.read(0xc12c),rw.read(0xc630));
         const int rrc=gkusb::externalRoute(idx,extActive,true,extPortIdle,&rw);
         if(rrc!=0) {
             pos+=size_t(snprintf(summary+pos,sizeof(summary)-pos,"%s=smmu(%d) ",pt.name,rrc));
@@ -899,11 +1042,13 @@ static void publishExternalUsbC() {
         bool ok=nub && ranges && window && number && nub->init() &&
             ranges->setObject(window) && nub->setProperty("bus-number",number);
         if(ok) {
-            nub->setPort(&pt);
+            nub->setPort(&pt,ssReady);
             nub->setName(names[idx]);
             nub->setDeviceMemory(ranges);
             ok=budget(nub,true) && nub->attach(IOService::getPlatform());
         }
+        const bool nubAttached=ok;
+        if(ok && ssReady) attachCoverNubPower(nub);
         OSSafeReleaseNULL(window); OSSafeReleaseNULL(ranges); OSSafeReleaseNULL(number);
         GaokunCoverHost *hc=nullptr;
         if(ok) {
@@ -918,6 +1063,7 @@ static void publishExternalUsbC() {
                    hc->attach(nub);
             }
         }
+        const bool hcAttached=ok;
         const char *failTag="hc";
         if(ok) {
             if(!nub->openView()) { ok=false; failTag="view"; }
@@ -925,19 +1071,31 @@ static void publishExternalUsbC() {
         }
         if(ok && !hc->start(nub)) { ok=false; failTag="start"; }
         if(ok) {
-            IOLog("GK3USBC-HOST %s started irq=%u smmu=100\n",names[idx],pt.irq);
-            pos+=size_t(snprintf(summary+pos,sizeof(summary)-pos,"%s=ok(irq=%u) ",pt.name,pt.irq));
+            if(ssReady) {
+                hc->makeUsable();
+                (void)hc->changePowerStateTo(3);
+            }
+            const uint32_t rtGrx=rw.read(0xc10c);
+            IOLog("GK3USBC-HOST %s started irq=%u smmu=100 phy=%d grx=%x->%x(%x) %s\n",
+                  names[idx],pt.irq,phyRc,preGrx,postGrx,rtGrx,phyDiag);
+            pos+=size_t(snprintf(summary+pos,sizeof(summary)-pos,"%s=ok(irq=%u,phy=%d,grx=%x/%x%s%s) ",
+                                 pt.name,pt.irq,phyRc,preGrx,rtGrx,*phyDiag?",":"",phyDiag));
         } else {
             if(nub) nub->quiesce();
-            if(hc) { hc->detach(nub); hc->release(); }
-            if(nub) { nub->detach(IOService::getPlatform()); nub->release(); }
-            if(gkusb::externalRoute(idx,extActive,false,extPortIdle,&rw)!=0) {
+            // Keep the DMA owner pinned until a halted controller and a
+            // successful route release prove that the rings can be freed.
+            if(!clkView.clocked(pt,cmask) ||
+               gkusb::externalRoute(idx,extActive,false,extPortIdle,&rw)!=0) {
                 gaokun_ext_usb_quarantine(idx);
                 claimed=false;
             } else {
+                extActive&=~(1u<<idx);
+                if(hcAttached)hc->detach(nub);
+                OSSafeReleaseNULL(hc);
+                if(nubAttached)nub->detach(IOService::getPlatform());
+                OSSafeReleaseNULL(nub);
                 releaseClaim();
             }
-            extActive&=~(1u<<idx);
             IOLog("GK3USBC-HOST %s start-failed(%s)\n",names[idx],failTag);
             pos+=size_t(snprintf(summary+pos,sizeof(summary)-pos,"%s=fail(%s) ",pt.name,failTag));
         }
@@ -1091,8 +1249,9 @@ extern "C" void gaokun_cover_start(void) {
     static unsigned once;
     if (!gaokun_cover_mode() ||
         __atomic_exchange_n(&once,1u,__ATOMIC_ACQ_REL)) return;
+    // Slow cover attach/poll worker: BASEPRI_UTILITY (20 -> TH_BUCKET_SHARE_UT -> E-core).
     thread_t thread=nullptr;
-    if (kernel_thread_start(worker,nullptr,&thread)==KERN_SUCCESS) thread_deallocate(thread);
+    if (kernel_thread_start_priority(worker,nullptr,kGaokunPriUtility,&thread)==KERN_SUCCESS) thread_deallocate(thread);
     else stage(-1,-203);
 }
 

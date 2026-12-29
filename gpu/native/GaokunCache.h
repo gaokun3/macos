@@ -265,6 +265,85 @@ void retireAliases(uint32_t *blockers, unsigned &count, size_t retired,
     }
 }
 
+// Per-mapping physical alias bitmask helpers. When overflow == 0, every live
+// overlapping pair (at least one imported) has BOTH slots marked in aliased[],
+// so any unmarked slot is proven physically disjoint from all other mappings.
+inline bool aliasBit(const uint32_t *bits, size_t slot) {
+    return (bits[slot >> 5] & (1u << (slot & 31u))) != 0u;
+}
+inline void setAliasBit(uint32_t *bits, size_t slot) {
+    bits[slot >> 5] |= (1u << (slot & 31u));
+}
+inline void clearAliasBit(uint32_t *bits, size_t slot) {
+    bits[slot >> 5] &= ~(1u << (slot & 31u));
+}
+inline void recordAlias(uint32_t *blockers, uint32_t *aliased,
+                        unsigned &count, unsigned &overflow,
+                        size_t slot, uint32_t blocker) {
+    blockers[slot] = blocker;
+    if (!blocker) return;
+    ++count;
+    if (blocker == UINT32_MAX) ++overflow;
+    setAliasBit(aliased, slot);
+}
+template<class Mapping, class Check>
+void retireAliases(uint32_t *blockers, uint32_t *aliased,
+                   unsigned &count, unsigned &overflow,
+                   size_t retired, const Mapping *mappings,
+                   size_t high, size_t maxObjects, Check check) {
+    const bool wasAliased = aliasBit(aliased, retired);
+    clearAliasBit(aliased, retired);
+    if (blockers[retired]) {
+        if (blockers[retired] == UINT32_MAX && overflow) --overflow;
+        blockers[retired] = 0;
+        --count;
+    }
+    if (!count) {
+        overflow = 0;
+        const size_t words = (maxObjects + 31u) / 32u;
+        __builtin_memset(aliased, 0, words * sizeof(uint32_t));
+        return;
+    }
+    for (size_t i = 0; i < high; ++i) {
+        if (!mappings[i].memory || blockers[i] != retired + 1) continue;
+        const uint32_t next = check(mappings[i], aliased);
+        blockers[i] = next;
+        if (!next) {
+            --count;
+            clearAliasBit(aliased, i);
+        } else {
+            if (next == UINT32_MAX) ++overflow;
+            setAliasBit(aliased, i);
+        }
+    }
+    if (!count) {
+        overflow = 0;
+        const size_t words = (maxObjects + 31u) / 32u;
+        __builtin_memset(aliased, 0, words * sizeof(uint32_t));
+        return;
+    }
+    // If the retired mapping was aliased and no overflow obscures peer
+    // visibility, re-verify earlier peers (aliased && blockers == 0) so
+    // unmapping a transient alias restores per-mapping isolation immediately.
+    if (wasAliased && !overflow) {
+        const size_t words = (high + 31u) / 32u;
+        for (size_t w = 0; w < words; ++w) {
+            uint32_t bits = aliased[w];
+            while (bits) {
+                const unsigned bit = unsigned(__builtin_ctz(bits));
+                bits &= bits - 1u;
+                const size_t j = (w << 5) + bit;
+                if (j >= high || !mappings[j].memory) {
+                    clearAliasBit(aliased, j);
+                    continue;
+                }
+                if (blockers[j]) continue;
+                if (!check(mappings[j], nullptr)) clearAliasBit(aliased, j);
+            }
+        }
+    }
+}
+
 bool singleClient(const NativeAdrenoVm *vm); // caller holds the NativeAdreno publication lock
 // Only an explicitly validated, non-empty selection may omit an import.
 inline bool absent(const uint64_t *set,size_t count,uint64_t handle) {
@@ -282,13 +361,44 @@ bool knownOwners(const Counters &c,const Job (&jobs)[N]) {
     for(const auto &j:jobs)if(j.active && !j.scoped)return false;
     return true;
 }
+// Type-erased exact pin lookup for other active scoped jobs under g.lock.
+struct PinLookup {
+    const void *ctx=nullptr;
+    unsigned (*count)(const void *ctx,uint64_t handle)=nullptr;
+    unsigned operator()(uint64_t handle) const {
+        return count ? count(ctx,handle) : 0u;
+    }
+};
+template<class Job,size_t N>
+inline unsigned countJobPins(const Job (&jobs)[N],uint64_t handle,const Job *retiring=nullptr) {
+    if(!handle)return 0u;
+    unsigned pins=0u;
+    for(const auto &j:jobs) {
+        if(&j==retiring || !j.active || !j.scoped)continue;
+        for(size_t i=0;i<j.count;++i)
+            if(j.handles[i]==handle)++pins;
+    }
+    return pins;
+}
+template<class Job,size_t N,class Vm>
+inline unsigned countVmJobPins(const Job (&jobs)[N],const Vm *vm,uint64_t handle,const Job *retiring=nullptr) {
+    if(!handle || !vm)return 0u;
+    unsigned pins=0u;
+    for(const auto &j:jobs) {
+        if(&j==retiring || !j.active || !j.scoped || j.vm!=vm)continue;
+        for(size_t i=0;i<j.count;++i)
+            if(j.handles[i]==handle)++pins;
+    }
+    return pins;
+}
 bool rotationReads(const void *vm, uint64_t handle);
 // Adreno740 0bd6c5e45288 NativeAdrenoPagesUncached / holdsCpuLines, adapted
 // for 16 KiB CPU pages. Never change WIMG, never rely on an import-time flag.
 // The VM gate covers pin accounting, validation and the caller's barrier.
 template<class Mapping,class Check>
 bool skipFrame(Counters &c,const Mapping &m,const uint64_t *refs,size_t count,
-               bool publish,bool trusted,Check allPagesWc,bool known,const void *publisher=nullptr) {
+               bool publish,bool trusted,Check allPagesWc,bool known,
+               const void *publisher=nullptr,unsigned otherJobPins=0) {
     constexpr size_t frame=2560u*1600*8;
     const auto *mem=m.memory;
     if(!c.wcEnabled() || c.enabled()!=scoped || !refs || !count || !mem ||
@@ -300,15 +410,20 @@ bool skipFrame(Counters &c,const Mapping &m,const uint64_t *refs,size_t count,
         c.add(WcDenied);return false;
     }
     // Submit has already held the unique manifest references. Completion
-    // has released them. Only an ordered read of this exact frame can add
-    // a second pin at publish. Keep both references until their own fences.
+    // has released them. When every active job is scoped (known) and every
+    // pin on this mapping is accounted for by active scoped jobs and/or the
+    // live ordered rotation reader, a proven all-WC frame needs no CPU
+    // cache maintenance while retaining every job pin until retirement.
     const bool unused=absent(refs,count,m.handle);
     const unsigned current=publish && !unused ? 1u : 0u;
     if(m.jobs!=current || mem->deviceReferences()!=1u+current) {
-        if(current && known && publisher && m.jobs==2 && mem->deviceReferences()==3 &&
-           rotationReads(publisher,m.handle)) {
+        const unsigned rot=(known && publisher && rotationReads(publisher,m.handle)) ? 1u : 0u;
+        const unsigned extra=(known && publisher) ? otherJobPins : 0u;
+        const unsigned accounted=current + extra + rot;
+        if(known && publisher && (extra || rot) &&
+           m.jobs==accounted && mem->deviceReferences()==1u+accounted) {
             if(!allPagesWc(mem)) {c.add(WcAttr);return false;}
-            c.add(WcRotation);
+            c.add(rot ? WcRotation : (publish ? WcPublish : WcRetire));
             return true;
         }
         if(c.idleEnabled())c.add(IdleBusy);

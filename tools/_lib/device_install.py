@@ -22,7 +22,7 @@ from device_package import (
     validate_gpu_options,
     validate_video_options,
     BACKUP,
-    CA_PACE, APP_METAL, GK_PT, PRESENT_KEEP, PROFILE, PROFILE_BASE, PROFILE_KEY, compact, effective, expand, SWAP_DISPATCH, FLEX_MODES, CPU8, WIFI_EARLY,
+    CA_PACE, APP_METAL, GK_PT, PRESENT_KEEP, PROFILE, PROFILE_BASE, PROFILE_KEY, compact, effective, expand, SWAP_DISPATCH, FLEX_MODES, CPU8, CPUFREQ, WIFI_EARLY,
     D31,
     DISPLAY_IRQ,
     GPU_FENCE,
@@ -1492,15 +1492,19 @@ def deployment(slot, *, installed, reference=None, flags="", identity_hash=None)
         require(all(m in image for m in markers) and args.pop("gaokun-present-fence", None) == "1",
                 "missing compact source gate, handoff policy or EPSS retry")
         args["gkpf"] = "1"
+    freq_override = options(flags).get(CPUFREQ)
+    if freq_override is not None:
+        args.pop("gaokun3-cpufreq", None)
     cpu_mode = args.get(CPU8)
     if cpu_mode:
         image = (root / D31).read_bytes()
+        had_freq = args.pop("gaokun3-cpufreq", None) == "1" or args.get(CPUFREQ) in ("1", "2")
         require(all(marker in image for marker in
                     (b"gk8\0", b"gkfq\0", b"GK3C8: mode=", b"GK3C8: release=", b"GK3C8: online="))
                 and args.get("cpus") in ("7", "8")
-                and (args.pop("gaokun3-cpufreq", None) == "1" or args.get("gkfq") == "1"),
+                and had_freq,
                 "CPU8 needs the guarded mainline kernel")
-        args["gkfq"] = "1"
+        args[CPUFREQ] = freq_override or "1"
         if cpu_mode == "2":
             args["cpus"] = "8"
     ath = args.get(WIFI_PROBE) == "5"

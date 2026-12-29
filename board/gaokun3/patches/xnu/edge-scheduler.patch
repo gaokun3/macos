@@ -37,7 +37,7 @@ Board Edge policy (derived from UniXNU-sheng/opd2404 XNU 12377 Edge patches):
  #define ARM_PARAMETERIZED_PMAP   1
 --- a/osfmk/kern/sched_clutch.c
 +++ b/osfmk/kern/sched_clutch.c
-@@ -1382,6 +1382,28 @@ sched_clutch_bucket_init(
+@@ -1382,6 +1382,34 @@ sched_clutch_bucket_init(
  	queue_init(&clutch_bucket->scb_thread_timeshare_queue);
  }
  
@@ -51,6 +51,12 @@ Board Edge policy (derived from UniXNU-sheng/opd2404 XNU 12377 Edge patches):
 +sched_edge_board_preferred_pset(sched_bucket_t bucket)
 +{
 +	if (bucket < TH_BUCKET_SHARE_UT) {
++		for (pset_id_t id = 0; id < sched_num_psets; id++) {
++			processor_set_t pset = os_atomic_load(&pset_array[id], acquire);
++			if (pset != PROCESSOR_SET_NULL && pset->pset_type == PSET_AMP_P) {
++				return id;
++			}
++		}
 +		const ml_topology_info_t *topology = ml_get_topology_info();
 +		for (unsigned int i = 0; i < topology->num_clusters; i++) {
 +			if (topology->clusters[i].cluster_type == CLUSTER_TYPE_P) {

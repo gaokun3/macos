@@ -6,6 +6,7 @@
 #include "GaokunTouchPointer.h"
 #include "GaokunTouchReset.h"
 #include "GaokunTouchStats.h"
+#include "GaokunLidStandby.h"
 #include "../display/GaokunPanelMode.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -34,9 +35,13 @@
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
 kern_return_t OSKextLoadKextWithIdentifier(const char *);
+kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
 void gaokun_touch_init_class(void) __asm__("__GLOBAL__sub_I_GaokunTouch.cpp");
 void gaokun_touch_start(void);
 void gaokun_input_activity(void);
+#if GK3_MAIN
+uint32_t gaokun_ec_is_lid_closed(void);
+#endif
 }
 GaokunTouchStats gTouch{};
 class GaokunTouch : public IOHIDDevice {
@@ -305,8 +310,21 @@ bool configurePanel() {
 void poll(GaokunTouch *touch) {
     uint8_t data[44];
     bool active=false;
+#if GK3_MAIN
+    gaokun_standby::TouchLidGate lidGate{};
+#endif
     while (GaokunTouchStats::get(gTouch.ready)) {
         GaokunTouchStats::bump(gTouch.polls);
+#if GK3_MAIN
+        const auto lidAction=lidGate.step(gaokun_ec_is_lid_closed()!=0u);
+        if (lidAction!=gaokun_standby::TouchAction::Pass) {
+            if (lidAction==gaokun_standby::TouchAction::Release && active)
+                touch->frame(0,nullptr,nullptr,nullptr,true);
+            active=false;
+            IOSleep(16);
+            continue;
+        }
+#endif
         if (!g_i2c.intLow()) { IOSleep(4); continue; }
         GaokunTouchStats::bump(gTouch.low);
         const int rc=g_i2c.xferRead(kTouchAddr,data,sizeof(data));
@@ -381,6 +399,7 @@ bool runSpi() {
     if(geni==1)resyncPolicy.useLinuxFrameLimit();
     gaokun::SpiReportPace cadence{};
     gaokun::ScanRecovery recovery{};
+    gaokun_standby::TouchLidGate lidGate{};
     uint32_t lastReportPolls=0;
     auto sample=[&] {
         const bool dedupe=active || gaokun::geniStartingContact();
@@ -509,6 +528,20 @@ bool runSpi() {
             resyncPolicy.onSample(count);
 #endif
             GaokunTouchStats::bump(gTouch.packets);
+#if GK3_MAIN
+            const auto lidAction=lidGate.step(gaokun_ec_is_lid_closed()!=0u);
+            if(lidAction!=gaokun_standby::TouchAction::Pass) {
+                if(lidAction==gaokun_standby::TouchAction::Release && active) {
+                    if(touch->isNative()) {
+                        pianotouch::NativeContact empty[1]{};
+                        touch->direct(empty,0,true);
+                    } else touch->frame(0,nullptr,nullptr,nullptr,true);
+                }
+                active=false;
+                if(filterOn==1) for(auto &f:filters) f.reset();
+            } else
+#endif
+            {
             if(count)GaokunTouchStats::bump(gTouch.contacts);
             if(count || active) {
                 pianotouch::NativeContact native[10]{};
@@ -541,6 +574,7 @@ bool runSpi() {
                 } else touch->frame(n,ids,xs,ys,false);
             }
             active=count!=0;
+            }
         }
 #if GK3_MAIN
         if(geni==1 && !active && count==0) {
@@ -658,6 +692,14 @@ void start(void *,wait_result_t) {
 extern "C" void gaokun_touch_start(void) {
     unsigned enabled=0;
     if (!PE_parse_boot_argn("gaokun-touch",&enabled,sizeof(enabled)) || enabled!=1) return;
+    // GENI SPI PIO at 9.6 MHz is wire-time bound (~4.3 ms/scan) rather than CPU-IPC bound.
+    // Running gaokun-touch at BASEPRI_UTILITY (20 -> TH_BUCKET_SHARE_UT) places it on the
+    // A78C E-cluster instead of burning ~54% of an X1C P-core at idle, while remaining
+    // 16 priority levels above BASEPRI_BACKGROUND (4). Override with gaokun-touch-prio=81.
+    unsigned prio=20;
+    PE_parse_boot_argn("gaokun-touch-prio",&prio,sizeof(prio));
+    if (prio < 4 || prio > 95) prio = 20;
     thread_t thread=nullptr;
-    if (kernel_thread_start(start,nullptr,&thread)==KERN_SUCCESS) thread_deallocate(thread);
+    if (kernel_thread_start_priority(start,nullptr,static_cast<integer_t>(prio),&thread)==KERN_SUCCESS)
+        thread_deallocate(thread);
 }

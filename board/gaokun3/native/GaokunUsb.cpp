@@ -4,6 +4,7 @@
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include "GaokunUsb.h"
+#include "GaokunThreadPrio.h"
 #if GK3_USB_REPORT
 extern "C" void gaokun_usb_checkpoint(void);
 #endif
@@ -121,8 +122,9 @@ extern "C" void gaokun_usb_start(void) {
     if(gaokun_cover_mode()!=0)want=true;
 #endif
     if(!want || __atomic_exchange_n(&gkusb::attempted,1u,__ATOMIC_ACQ_REL))return;
+    // USB survey/housekeeping worker: BASEPRI_UTILITY (20 -> TH_BUCKET_SHARE_UT -> E-core).
     thread_t task=nullptr;
-    if(kernel_thread_start(gkusb::worker,nullptr,&task)==KERN_SUCCESS)thread_deallocate(task);
+    if(kernel_thread_start_priority(gkusb::worker,nullptr,kGaokunPriUtility,&task)==KERN_SUCCESS)thread_deallocate(task);
     else {
         gaokun_usb_log("worker unavailable");
 #if GK3_USB_REPORT

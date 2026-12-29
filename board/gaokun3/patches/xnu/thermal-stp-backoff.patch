@@ -1,0 +1,71 @@
+Gaokun3 (SC8280XP): pause Stir-the-Pot swaps when P-cluster is thermally/LMh throttled.
+
+When GaokunPerf observes severe joint thermal throttling (thermalCap <= kLightGear,
+>= 73.0 C) or active hardware LMh clamping pulling the Cortex-X1C P-cluster below
+the Cortex-A78C E-cluster frequency, Stir-the-Pot swapping threads off E-cores back
+onto the throttled P-cores wastes migration cost and worsens thermal headroom.
+
+Exports `gaokun_sched_set_pcluster_throttled(bool)` from `sched_clutch.c` and gates
+`sched_edge_stir_the_pot_thread_eligible()` behind `sched_edge_pcluster_throttled()`,
+which also causes `sched_edge_stir_the_pot_update_registry_state()` to clear pending
+registry bits automatically and declines in-flight inbox swaps cleanly.
+Controlled by boot-arg `sched-thermal-stp=0|1` (default 1; pass `0` for stock behavior).
+
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -5475,14 +5475,55 @@ sched_edge_thread_eligible_for_rebalance(thread_t thread)
+ /*
++ * Board thermal/LMh backoff signal for Stir-the-Pot.
++ * Set non-zero by GaokunPerf when the P-cluster is severely thermally capped
++ * (thermalCap <= kLightGear) or actively LMh-clamped below the E-cluster
++ * frequency. Controlled by boot-arg `sched-thermal-stp=0|1` (default 1).
++ */
++static uint32_t gaokun_pcluster_throttled;
++static uint32_t sched_thermal_stp_cached;
++
++void gaokun_sched_set_pcluster_throttled(bool throttled);
++void
++gaokun_sched_set_pcluster_throttled(bool throttled)
++{
++	os_atomic_store(&gaokun_pcluster_throttled, throttled ? 1u : 0u, relaxed);
++}
++
++static bool
++sched_thermal_stp_enabled(void)
++{
++	uint32_t state = os_atomic_load(&sched_thermal_stp_cached, relaxed);
++	if (state == 0) {
++		uint32_t enabled = 1;
++		(void)PE_parse_boot_argn("sched-thermal-stp", &enabled, sizeof(enabled));
++		state = (enabled != 0) ? 2u : 1u;
++		os_atomic_store(&sched_thermal_stp_cached, state, relaxed);
++	}
++	return state == 2u;
++}
++
++static bool
++sched_edge_pcluster_throttled(void)
++{
++	if (os_atomic_load(&gaokun_pcluster_throttled, relaxed) == 0u) {
++		return false;
++	}
++	return sched_thermal_stp_enabled();
++}
++
++/*
+  * sched_edge_stir_the_pot_thread_eligible()
+  *
+  * Determine whether a thread is eligible to engage in a
+  * stir-the-pot swap. It must be P-recommended, unbound, and not
+  * round-robin shared resource. Additionally, it must have already
+  * expired quantum on its current core type.
+  */
+ static inline bool
+ sched_edge_stir_the_pot_thread_eligible(thread_t thread)
+ {
++	if (sched_edge_pcluster_throttled()) {
++		return false;
++	}
+ 	processor_set_t preferred_pset;
+ 	if ((thread == THREAD_NULL) ||
+ 	    ((preferred_pset = pset_array[sched_edge_thread_preferred_pset(thread)]) == PROCESSOR_SET_NULL)) {

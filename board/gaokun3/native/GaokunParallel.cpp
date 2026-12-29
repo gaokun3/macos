@@ -2,6 +2,7 @@
 // D37 #5331/#5799: sleepable callers, large linear surfaces, a single
 // display. Reuse the board NVMe worker's IOLock sleep/wake convention.
 #include "GaokunBootArgs.h"
+#include "GaokunThreadPrio.h"
 #include "../display/GaokunParallel.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -73,9 +74,12 @@ extern "C" void gaokun_parallel_start(void) {
     if(!mask || pool.lock)return;
     pool.lock=IOLockAlloc();
     if(!pool.lock)return;
+    // Keep helper threads at BASEPRI_USER_INITIATED (37 -> TH_BUCKET_SHARE_IN),
+    // below BASEPRI_FOREGROUND (47) and WindowServer (63), so UI threads can
+    // always preempt helpers; the caller participates lock-free in take().
     for(unsigned i=0;i<3;i++) {
         thread_t t=nullptr;
-        if(kernel_thread_start(worker,nullptr,&t)!=KERN_SUCCESS)break;
+        if(kernel_thread_start_priority(worker,nullptr,kGaokunPriFrameWorker,&t)!=KERN_SUCCESS)break;
         thread_deallocate(t);
         ++workers;
     }

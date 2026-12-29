@@ -18,6 +18,8 @@ GK3_DEFAULT("gaokun-nvme-rw", 1)
 GK3_DEFAULT("gaokun-nvme-smmu", 1)
 GK3_DEFAULT("gaokun-esp-rw", 1)
 GK3_DEFAULT("gkfq", 1)
+// Internal daily boot: C0 has verified SuperSpeed. C1 stays on the firmware path.
+GK3_DEFAULT("gk-ssmask", 1)
 GK3_DEFAULT("gaokun-digitizer", 1)
 GK3_DEFAULT("gaokun-touch-spi", 1)
 GK3_DEFAULT("gaokun-touch-geni", 1)

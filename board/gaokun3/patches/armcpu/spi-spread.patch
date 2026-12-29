@@ -1,0 +1,295 @@
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -10,6 +10,7 @@
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
+ #include "ArmCpuSleep.h"
++#include "GaokunSpiSpread.h"
+ 
+ // Exact private entry from Darwin 23 arm/rtclock.h. Its full data header is
+ // not exported to IOKit; the IRQ path calls the real kernel implementation.
+@@ -365,6 +366,23 @@ static ArmCpuSpi gSpi[ARMCPU_SPI_SLOTS];
+ static uint32_t gSpiRoutes[1024];
+ static volatile uint32_t gSpiUsed = 0;
+ static uint64_t gBootAffinity = 0;
++static bool gSpiSpread = true;
++static volatile uint32_t gSpiSpreadReady = 0;
++static volatile uint32_t gSpiSpreadTimeouts = 0;
++static uint8_t gSpiDesiredEn[1024]; // 0=uninitialized, 1=masked, 2=enabled
++static uint8_t gSpiRebalancing[1024];
++static IOSimpleLock *gSpiMaskLock;
++static IOSimpleLock *spiMaskLock (void)
++{
++  IOSimpleLock *lock = __atomic_load_n (&gSpiMaskLock, __ATOMIC_ACQUIRE);
++  if (lock != nullptr) { return lock; }
++  IOSimpleLock *candidate = IOSimpleLockAlloc ();
++  if (candidate == nullptr) { return nullptr; }
++  if (!__atomic_compare_exchange_n (&gSpiMaskLock, &lock, candidate, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++    IOSimpleLockFree (candidate); return lock;
++  }
++  return candidate;
++}
+ static IOLock *gSpiRegistrationLock;
+ static IOLock *spiRegistrationLock (void)
+ {
+@@ -602,6 +620,10 @@ bool ArmCpu::start (IOService *provider)
+   unsigned idleLatencyUs = 0;
+   PE_parse_boot_argn ("armcpu-idle-latency-us", &idleLatencyUs, sizeof (idleLatencyUs));
+   gIdleLatencyNs = idleLatencyUs > 4000000U ? 4000000000U : idleLatencyUs * 1000U;
++  unsigned spiSpread = 1;
++  PE_parse_boot_argn ("armcpu-spi-spread", &spiSpread, sizeof (spiSpread));
++  gSpiSpread = spiSpread != 0;
++  (void)spiMaskLock ();
+   uint32_t physical;
+   OSData *reg = OSDynamicCast (OSData, provider->getProperty ("reg"));
+   if (!reg || reg->getLength () < sizeof (physical)) { return false; }
+@@ -768,6 +790,8 @@ static int64_t psciCall (bool hvc, uint64_t function, uint64_t a, uint64_t b, ui
+   return static_cast<int64_t> (x0);
+ }
+ 
++static void rebalanceSpisLocked (void);
++
+ void ArmCpu::startThread (void *, wait_result_t)
+ {
+   unsigned count = ml_get_topology_info ()->num_cpus;
+@@ -780,6 +804,8 @@ void ArmCpu::startThread (void *, wait_result_t)
+     IOLog ("GK3SMP: cpu=%u online step=%u psci=%d\n", i,
+            __atomic_load_n (&armcpu_smp_step[i], __ATOMIC_ACQUIRE), armcpu_smp_psci_rc[i]);
+   }
++  __atomic_store_n (&gSpiSpreadReady, 1U, __ATOMIC_RELEASE);
++  rebalanceSpisLocked ();
+   unsigned edge = 0;
+   PE_parse_boot_argn ("armcpu-edge", &edge, sizeof (edge));
+   if (edge) {
+@@ -1182,6 +1208,30 @@ static void sleepBootWait (void)
+   uint64_t tickAt = tickTicks != 0 ? start + tickTicks : ARMCPU_SLEEP_NEVER;
+   for (unsigned w = 1; w < words; w++) { write32 (gDist, 0x180 + 4 * w, 0xffffffff); }
+   (void)waitClear (gDist, 0, 1U << 31);
++  // Secondary cores are PSCI CPU_OFF during sleep; when SPI spreading is active,
++  // converge any spread eligible wake SPIs back to gBootAffinity (cpu0) before WFI,
++  // then restore their routers on wake. When armcpu-spi-spread=0, touch no routers.
++  struct SavedSpiRouter { uint32_t id; uint64_t router; };
++  SavedSpiRouter savedRouters[ARMCPU_SPI_SLOTS] = {};
++  unsigned savedRouterCount = 0;
++  const bool spreadActive = gSpiSpread && __atomic_load_n (&gSpiSpreadReady, __ATOMIC_ACQUIRE) != 0U;
++  if (spreadActive) {
++    for (unsigned w = 1; w < words; w++) {
++      uint32_t m = keep[w];
++      while (m != 0) {
++        const unsigned b = static_cast<unsigned> (__builtin_ctz (m));
++        m &= m - 1;
++        const uint32_t id = w * 32U + b;
++        if (!gaokun_spi::isSpreadEligible (id)) { continue; }
++        const uint64_t cur = read64 (gDist, 0x6000 + 8 * id);
++        if (cur != gBootAffinity && savedRouterCount < ARMCPU_SPI_SLOTS) {
++          savedRouters[savedRouterCount++] = {id, cur};
++          write64 (gDist, 0x6000 + 8 * id, gBootAffinity);
++        }
++      }
++    }
++    if (savedRouterCount != 0) { __asm__ volatile ("dsb sy" ::: "memory"); }
++  }
+   for (unsigned w = 1; w < words; w++) { if (keep[w] != 0) { write32 (gDist, 0x100 + 4 * w, keep[w]); } }
+   if (board != nullptr && board->prepare != nullptr) { board->prepare (); }
+   sleepArmTimer (armcpu_sleep_next (wakeAt, tickAt));
+@@ -1244,6 +1294,10 @@ static void sleepBootWait (void)
+   if (board != nullptr && board->restore != nullptr) { board->restore (); }
+   for (unsigned w = 1; w < words; w++) { write32 (gDist, 0x180 + 4 * w, 0xffffffff); }
+   (void)waitClear (gDist, 0, 1U << 31);
++  for (unsigned i = 0; i < savedRouterCount; i++) {
++    write64 (gDist, 0x6000 + 8 * savedRouters[i].id, savedRouters[i].router);
++  }
++  if (savedRouterCount != 0) { __asm__ volatile ("dsb sy" ::: "memory"); }
+   for (unsigned w = 1; w < words; w++) { if (saved[w] != 0) { write32 (gDist, 0x100 + 4 * w, saved[w]); } }
+   st.last_intid = intid;
+   st.last_reason = reason;
+@@ -1382,6 +1436,125 @@ extern "C" int armcpu_gaokun_gpu_reserve(void) {
+   return rc;
+ }
+ 
++static uint32_t spiSpreadOnlineState (uint64_t cpuAff[8])
++{
++  uint32_t mask = 1U;
++  cpuAff[0] = gBootAffinity;
++  const ml_topology_info_t *topology = ml_get_topology_info ();
++  const unsigned limit = (topology != nullptr && topology->num_cpus < ARMCPU_SMP_SLOTS)
++                             ? topology->num_cpus : ARMCPU_SMP_SLOTS;
++  for (unsigned c = 1; c < limit; ++c) {
++    const uint32_t rawMpidr = armcpu_smp_mpidr[c];
++    const uint64_t aff = static_cast<uint64_t> (rawMpidr) & gaokun_spi::kAffMask;
++    cpuAff[c] = aff;
++    if (__atomic_load_n (&armcpu_smp_step[c], __ATOMIC_ACQUIRE) == 7U &&
++        armcpu_smp_fail[c] == 0U &&
++        clusterType (rawMpidr) == CLUSTER_TYPE_E &&
++        gaokun_spi::isSecondaryECoreAff (aff, gBootAffinity)) {
++      mask |= 1U << c;
++    }
++  }
++  return mask;
++}
++
++static uint64_t spiTargetAffinity (uint32_t intid)
++{
++  const bool active = gSpiSpread && __atomic_load_n (&gSpiSpreadReady, __ATOMIC_ACQUIRE) != 0U;
++  if (!active) { return gBootAffinity; }
++  uint64_t cpuAff[8] = {};
++  const uint32_t mask = spiSpreadOnlineState (cpuAff);
++  return gaokun_spi::targetAffinity (intid, true, mask, cpuAff, gBootAffinity);
++}
++
++static void publishSpiSpreadUnlocked (void)
++{
++  if (gController == nullptr || gDist == 0) { return; }
++  uint64_t cpuAff[8] = {};
++  const uint32_t mask = spiSpreadOnlineState (cpuAff);
++  char buf[256];
++  size_t pos = static_cast<size_t> (snprintf (
++      buf, sizeof (buf), "en=%u ready=%u mask=%x to=%u irqs=%u/%u/%u/%u",
++      gSpiSpread ? 1U : 0U, __atomic_load_n (&gSpiSpreadReady, __ATOMIC_ACQUIRE), mask,
++      __atomic_load_n (&gSpiSpreadTimeouts, __ATOMIC_ACQUIRE),
++      gCore[0].deviceInterrupts, gCore[1].deviceInterrupts,
++      gCore[2].deviceInterrupts, gCore[3].deviceInterrupts));
++  const uint32_t used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);
++  for (uint32_t s = 0; s < used && pos + 16 < sizeof (buf); ++s) {
++    const uint32_t id = gSpi[s].id;
++    bool dup = false;
++    for (uint32_t prev = 0; prev < s; ++prev) {
++      if (gSpi[prev].id == id) { dup = true; break; }
++    }
++    if (dup || id >= kIpiSpiBase) { continue; }
++    const uint64_t r = read64 (gDist, 0x6000 + 8 * id);
++    const int n = snprintf (buf + pos, sizeof (buf) - pos, " %u:%llx", id, static_cast<unsigned long long> (r));
++    if (n > 0) { pos += static_cast<size_t> (n); }
++  }
++  if (OSString *prop = OSString::withCString (buf)) {
++    gController->setProperty ("GaokunSpiSpread", prop);
++    prop->release ();
++  }
++}
++
++static void rebalanceSpisLocked (void)
++{
++  if (gDist == 0 || armcpu_gic_ready == 0) { return; }
++  IOLock *lock = spiRegistrationLock ();
++  IOSimpleLock *maskLock = spiMaskLock ();
++  if (lock == nullptr || maskLock == nullptr) { return; }
++  IOLockLock (lock);
++  const uint32_t used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);
++  unsigned moved = 0;
++  for (uint32_t slot = 0; slot < used; ++slot) {
++    const uint32_t id = gSpi[slot].id;
++    bool dup = false;
++    for (uint32_t prev = 0; prev < slot; ++prev) {
++      if (gSpi[prev].id == id) { dup = true; break; }
++    }
++    if (dup || !gaokun_spi::isSpreadEligible (id)) { continue; }
++    const uint64_t want = spiTargetAffinity (id);
++    const uint64_t cur = read64 (gDist, 0x6000 + 8 * id);
++    if (cur == want) { continue; }
++    const uint32_t word = (id / 32U) * 4U, bit = 1U << (id % 32U);
++    // Phase 1: enter rebalance under IRQ-safe spinlock; disable line if currently enabled.
++    IOInterruptState flags = IOSimpleLockLockDisableInterrupt (maskLock);
++    const bool hwEnabled = (read32 (gDist, 0x100 + word) & bit) != 0U;
++    if (gSpiDesiredEn[id] == 0U) { gSpiDesiredEn[id] = hwEnabled ? 2U : 1U; }
++    gSpiRebalancing[id] = 1U;
++    if (hwEnabled) {
++      write32 (gDist, 0x180 + word, bit);
++      __asm__ volatile ("dsb sy" ::: "memory");
++    }
++    IOSimpleLockUnlockEnableInterrupt (maskLock, flags);
++    // Phase 2: wait for distributor RWP outside the spinlock (IRQs enabled so concurrent
++    // primary-IRQ armcpu_spi_mask calls never deadlock or spin on RWP).
++    const bool rwpOk = waitClear (gDist, 0, 1U << 31);
++    if (rwpOk) {
++      write64 (gDist, 0x6000 + 8 * id, want);
++      __asm__ volatile ("dsb sy" ::: "memory");
++    }
++    // Phase 3: exit rebalance and reconcile hardware enable with the latest requested state.
++    // Runs on BOTH success and RWP timeout so a line is never left silently disabled.
++    flags = IOSimpleLockLockDisableInterrupt (maskLock);
++    gSpiRebalancing[id] = 0U;
++    const bool wantEn = (gSpiDesiredEn[id] == 2U);
++    if (wantEn) {
++      write32 (gDist, 0x100 + word, bit);
++      __asm__ volatile ("dsb sy" ::: "memory");
++    }
++    IOSimpleLockUnlockEnableInterrupt (maskLock, flags);
++    if (!rwpOk) {
++      __atomic_fetch_add (&gSpiSpreadTimeouts, 1U, __ATOMIC_RELAXED);
++      IOLog ("GK3SPI: RWP timeout rebalancing SPI %u (restored=%u)\n", id, wantEn ? 1U : 0U);
++      continue;
++    }
++    ++moved;
++  }
++  publishSpiSpreadUnlocked ();
++  IOLockUnlock (lock);
++  if (moved != 0) { IOLog ("GK3SPI: rebalanced %u SPIs across online E-cluster\n", moved); }
++}
++
+ // Readback after configuration: bit 0 group 1, bit 1 enabled, bit 2 edge, bits 8..15 priority; IROUTER separately.
+ static IOReturn spiAttachUnlocked (uint32_t intid, bool edge, void (*handler) (void *), void *context,
+                                    uint32_t *readback, uint64_t *router)
+@@ -1394,6 +1567,8 @@ static IOReturn spiAttachUnlocked (uint32_t intid, bool edge, void (*handler) (v
+     if (gSpi[slot].id == intid) { return kIOReturnExclusiveAccess; }
+   }
+   if (used >= ARMCPU_SPI_SLOTS) { return kIOReturnNoResources; }
++  IOSimpleLock *maskLock = spiMaskLock ();
++  if (maskLock == nullptr) { return kIOReturnNoResources; }
+   const uint32_t word = (intid / 32) * 4, bit = 1U << (intid % 32);
+   write32 (gDist, 0x180 + word, bit); // ICENABLER while it is reconfigured
+   if (!waitClear (gDist, 0, 1U << 31)) { return kIOReturnTimeout; }
+@@ -1401,21 +1576,28 @@ static IOReturn spiAttachUnlocked (uint32_t intid, bool edge, void (*handler) (v
+   write8 (gDist, 0x400 + intid, 0xa0);
+   const unsigned cfg = 0xc00 + (intid / 16) * 4, shift = (intid % 16) * 2 + 1;
+   write32 (gDist, cfg, (read32 (gDist, cfg) & ~(1U << shift)) | ((edge ? 1U : 0U) << shift));
+-  write64 (gDist, 0x6000 + 8 * intid, gBootAffinity);
++  write64 (gDist, 0x6000 + 8 * intid, spiTargetAffinity (intid));
+   gSpi[used] = {intid, handler, context, 0};
+   __atomic_store_n (&gSpiUsed, used + 1, __ATOMIC_RELEASE);
++  IOInterruptState flags = IOSimpleLockLockDisableInterrupt (maskLock);
++  gSpiDesiredEn[intid] = (intid != 165) ? 2U : 1U;
++  gSpiRebalancing[intid] = 0U;
+   __atomic_fetch_or (&gSpiRoutes[intid], 1U << used, __ATOMIC_RELEASE);
+   __asm__ volatile ("dsb sy" ::: "memory");
+   // First install the internal MP action masked. The nub unmasks after
+   // AppleUSBXHCI supplies a live owner and requests enableInterrupt.
+-  if (intid != 165)
++  if (intid != 165) {
+     write32 (gDist, 0x100 + word, bit); // ISENABLER
++    __asm__ volatile ("dsb sy" ::: "memory");
++  }
++  IOSimpleLockUnlockEnableInterrupt (maskLock, flags);
+   if (readback != nullptr) {
+     *readback = ((read32 (gDist, 0x80 + word) & bit) ? 1U : 0U) | ((read32 (gDist, 0x100 + word) & bit) ? 2U : 0U) |
+                 (((read32 (gDist, cfg) >> shift) & 1U) << 2) |
+                 (static_cast<uint32_t> (read8 (gDist, 0x400 + intid)) << 8);
+   }
+   if (router != nullptr) { *router = read64 (gDist, 0x6000 + 8 * intid); }
++  publishSpiSpreadUnlocked ();
+   return kIOReturnSuccess;
+ }
+ 
+@@ -1459,13 +1641,20 @@ extern "C" IOReturn armcpu_spi_share (uint32_t intid, void (*handler) (void *),
+   IOLockUnlock (lock); return result;
+ }
+ 
+-// Usable from primary IRQ context; no lock, allocation or serial-engine access.
++// Usable from primary IRQ context; no sleeping lock, allocation or serial-engine access.
+ extern "C" IOReturn armcpu_spi_mask (uint32_t intid, bool masked)
+ {
+   if (!gDist || !armcpu_gic_ready || intid < 32 || intid >= 1020) { return kIOReturnNotReady; }
+   if (!__atomic_load_n (&gSpiRoutes[intid], __ATOMIC_ACQUIRE)) { return kIOReturnNotFound; }
+-  write32 (gDist, (masked ? 0x180U : 0x100U) + (intid / 32) * 4, 1U << (intid % 32));
+-  __asm__ volatile ("dsb sy" ::: "memory");
++  IOSimpleLock *maskLock = __atomic_load_n (&gSpiMaskLock, __ATOMIC_ACQUIRE);
++  if (maskLock == nullptr) { return kIOReturnNotReady; }
++  IOInterruptState flags = IOSimpleLockLockDisableInterrupt (maskLock);
++  gSpiDesiredEn[intid] = masked ? 1U : 2U;
++  if (masked || gSpiRebalancing[intid] == 0U) {
++    write32 (gDist, (masked ? 0x180U : 0x100U) + (intid / 32) * 4, 1U << (intid % 32));
++    __asm__ volatile ("dsb sy" ::: "memory");
++  }
++  IOSimpleLockUnlockEnableInterrupt (maskLock, flags);
+   return kIOReturnSuccess;
+ }
+ 

@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory() as work:
     volumes = {key: str(uuid.uuid4()) for key in ("os", "data", "app", "systemos", "container")}
     layout.write_text(json.dumps(dict(volumes, bytes=4096)))
     with patch.dict(os.environ, GK3_OS="26C62", GK3_APFS_LAYOUT=str(layout)):
+        import build_kernel
         import device
         import device_package
         import esp_export
@@ -36,29 +37,63 @@ class BluetoothBuild(unittest.TestCase):
             loader.touch()
             args = ["esp_export.py", "--output", str(out / "esp"), "--efi-dir", directory,
                     "--tcblaunch", str(loader)]
-            stable, bt = "1" * 64, "2" * 64
+            profiles = (
+                ("candidate", {}),
+                ("candidate-system-keychain", {"system_keychain": True}),
+                ("candidate-bt", {"bt_tty": True}),
+                ("candidate-bt-system-keychain", {"bt_tty": True, "system_keychain": True}),
+            )
             with patch.object(device, "OUT", out), patch.object(device_package, "OUT", out), \
                     patch.object(esp_export.efi_pair, "read_set", return_value=(None,) * 3), \
                     patch.object(device_package, "package", side_effect=StopBuild) as package:
-                os.environ["GK3_BT_TTY"] = "1"
-                device._promote_candidate("stable", bt)
+                device._promote_candidate("stable", "0" * 64, bt_tty=True)
                 self.assertFalse((out / "candidate").exists())
-                self.assertEqual((out / "candidate-bt").read_text(), bt + "\n")
                 with patch.object(sys, "argv", args), self.assertRaises(FileNotFoundError):
                     esp_export.main()
                 package.assert_not_called()
-                os.environ["GK3_BT_TTY"] = "0"
-                device._promote_candidate("stable", stable)
-                device._promote_candidate("spi", "3" * 64)
+                # The marker depends on explicit build options, never the export environment.
                 os.environ["GK3_BT_TTY"] = "1"
-                device._promote_candidate("stable", bt)
-                self.assertEqual((out / "candidate-spi").read_text().strip(), "3" * 64)
-                self.assertEqual((out / "candidate").read_text(), stable + "\n")
-                for extra, expected in (([], stable), (["--package", bt], bt)):
+                expected_markers = {}
+                for assertions in (False, True):
+                    for name, options in profiles:
+                        digest = str(len(expected_markers) + 1) * 64
+                        device._promote_candidate("stable", digest, assertions=assertions, **options)
+                        expected_markers[name + ("-assertions" if assertions else "")] = digest
+                        for marker, value in expected_markers.items():
+                            self.assertEqual((out / marker).read_text(), value + "\n")
+                device._promote_candidate("spi", "9" * 64)
+                self.assertEqual((out / "candidate-spi").read_text().strip(), "9" * 64)
+                # A missing development marker can expand to --package "" in a shell.
+                with patch.object(sys, "argv", args + ["--package", ""]), \
+                        patch.object(sys, "stderr"), self.assertRaises(SystemExit) as error:
+                    esp_export.main()
+                self.assertEqual(error.exception.code, 2)
+                package.assert_not_called()
+                exports = [([], expected_markers["candidate"])]
+                exports.extend((["--package", digest], digest) for digest in expected_markers.values())
+                for extra, expected in exports:
                     with patch.object(sys, "argv", args + extra), self.assertRaises(StopBuild):
                         esp_export.main()
                     package.assert_called_once_with(reference=expected)
                     package.reset_mock()
+
+    def test_build_cli_stops_after_development_package(self):
+        for flags in ([], ["--system-keychain"], ["--assertions", "--system-keychain"]):
+            with self.subTest(flags=flags), patch.dict(os.environ, {"GK3_BT_TTY": "1"}, clear=True), \
+                    patch.object(sys, "argv", ["build_kernel.py", "--skip-wifi", *flags]), \
+                    patch.object(build_kernel, "_run_lib") as run:
+                build_kernel.main()
+                run.assert_called_once_with("device.py", *flags)
+
+    def test_reject_incompatible_bluetooth_builds(self):
+        for flags in (["--package-only"], ["--variant", "spi"]):
+            with self.subTest(flags=flags), patch.dict(os.environ, {"GK3_BT_TTY": "1"}, clear=True), \
+                    patch.object(sys, "argv", ["build_kernel.py", *flags]), \
+                    patch.object(sys, "stderr"), patch.object(build_kernel, "_run_lib") as run:
+                with self.assertRaises(SystemExit) as error:
+                    build_kernel.main()
+                self.assertEqual(error.exception.code, 2)
+                run.assert_not_called()
 
     def test_clean_profile(self):
         with patch.dict(os.environ, {"GK3_BT_TTY": "1"}, clear=True), patch.object(os, "umask"), \
@@ -77,9 +112,15 @@ class BluetoothBuild(unittest.TestCase):
             with self.subTest(env=env), patch.dict(os.environ, env, clear=True), \
                     patch.object(os, "umask"), patch.object(device, "_configure_board") as configure, \
                     patch.object(device.rebuild, "configure", side_effect=StopBuild):
-                configure.side_effect = lambda: self.assertNotIn("GK3_BT_TTY", os.environ)
+                def check_board(*, assertions):
+                    self.assertTrue(assertions)
+                    self.assertNotIn("GK3_BT_TTY", os.environ)
+                    self.assertNotIn("GK3_SYSTEM_KEYCHAIN", os.environ)
+
+                configure.side_effect = check_board
                 with self.assertRaises(StopBuild):
-                    device.build()
+                    device.build(system_keychain=True, assertions=True)
+                self.assertEqual(os.environ["GK3_SYSTEM_KEYCHAIN"], "1")
                 self.assertEqual(os.environ.get("GK3_BT_TTY"), env.get("GK3_BT_TTY"))
 
     def test_compile_records(self):

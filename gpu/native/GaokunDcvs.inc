@@ -12,6 +12,7 @@ extern "C" void gaokun_dcvs_notify_input(void);
 extern "C" void gaokun_dcvs_notify_submit(void);
 
 extern "C" int gaokun_dcvs_read(char *,size_t);
+extern "C" void gaokun_dcvs_thermal_state(unsigned *,unsigned *);
 
 namespace gaokun::dcvs {
 enum Stage : unsigned { Sampling, Running, Retired, Failed };
@@ -28,15 +29,16 @@ static uint64_t nowUs() {
     absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
     return ns/1000;
 }
-static void wakeWorker() {
+enum WakeBit : unsigned { WakeInput = 1u, WakeSubmit = 2u };
+static void wakeWorker(unsigned bit) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    if (__atomic_load_n(&st.wakeArmed, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&st.wakeArmed, __ATOMIC_ACQUIRE) & bit) {
         if (!__atomic_exchange_n(&st.wakePending, 1u, __ATOMIC_ACQ_REL))
             thread_wakeup(event_t(&st.wakePending));
     }
 }
-static void sleepOrWake(unsigned ms, bool allowEarly, uint32_t expectedSubmit, uint32_t expectedInput) {
-    if (!allowEarly) {
+static void sleepOrWake(unsigned ms, unsigned wakeMask, uint32_t expectedSubmit, uint32_t expectedInput) {
+    if (!wakeMask) {
         if (get(st.stop)) return;
         if (assert_wait_timeout(event_t(&st.wakePending), THREAD_UNINT, ms, kMillisecondScale) != THREAD_WAITING)
             return;
@@ -47,9 +49,13 @@ static void sleepOrWake(unsigned ms, bool allowEarly, uint32_t expectedSubmit, u
         thread_block(THREAD_CONTINUE_NULL);
         return;
     }
+    auto changed = [&]() {
+        return ((wakeMask & WakeSubmit) && get(gk_display_submit) != expectedSubmit) ||
+               ((wakeMask & WakeInput) && get(st.inputSeq) != expectedInput);
+    };
     __atomic_store_n(&st.wakePending, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&st.wakeArmed, 1u, __ATOMIC_SEQ_CST);
-    if (get(st.stop) || get(gk_display_submit) != expectedSubmit || get(st.inputSeq) != expectedInput) {
+    __atomic_store_n(&st.wakeArmed, wakeMask, __ATOMIC_SEQ_CST);
+    if (get(st.stop) || changed()) {
         put(st.wakeArmed, 0u);
         if (!get(st.stop)) put(st.wakes, get(st.wakes) + 1);
         return;
@@ -58,8 +64,7 @@ static void sleepOrWake(unsigned ms, bool allowEarly, uint32_t expectedSubmit, u
         put(st.wakeArmed, 0u);
         return;
     }
-    if (get(st.stop) || __atomic_exchange_n(&st.wakePending, 0u, __ATOMIC_ACQ_REL) ||
-        get(gk_display_submit) != expectedSubmit || get(st.inputSeq) != expectedInput) {
+    if (get(st.stop) || __atomic_exchange_n(&st.wakePending, 0u, __ATOMIC_ACQ_REL) || changed()) {
         clear_wait(current_thread(), THREAD_AWAKENED);
         put(st.wakeArmed, 0u);
         if (!get(st.stop)) put(st.wakes, get(st.wakes) + 1);
@@ -147,14 +152,15 @@ static void run(void *cookie,wait_result_t) {
         sample.us=start+(end-start)/2;
         const auto seq=get(gk_display_submit);
         const auto inSeq=get(st.inputSeq);
-        const bool demand=(seq!=submitted) || (inSeq!=inputSeen);
+        const bool inputWake=(inSeq!=inputSeen);
+        const bool demand=(seq!=submitted) || inputWake;
         submitted=seq;
         inputSeen=inSeq;
         unsigned busy=0;
         const bool ok=!rc && end>=start && end-start<=1000;
         if(!window.cur.us && ok) {
             window.record(sample,checkCp);
-            sleepOrWake(checkCp?50:20,false,submitted,inputSeen);
+            sleepOrWake(checkCp?50:20,0u,submitted,inputSeen);
             continue;
         }
         const Reading *ref=ok ? window.reference(sample.us,checkCp) : nullptr;
@@ -175,12 +181,13 @@ static void run(void *cookie,wait_result_t) {
         if(ok)window.record(sample,checkCp);
         else window.reset();
         const unsigned cur=get(st.current);
-        auto decision=policy.step(cur,sample.us,demand && !recheck,busy,mask,peak,valid);
+        auto decision=policy.step(cur,sample.us,demand && !recheck,busy,mask,peak,valid,inputWake && !recheck);
         if(get(st.stop))break;
         put(st.reason,decision.reason);
         put(st.polls,get(st.polls)+1);
         put(st.demand,get(st.demand)+unsigned(demand));
         put(st.busy,valid ? busy : 101);
+        gaokun::publishPerfStats(busy,valid,get(st.recoveries),sample.us,false);
         put(st.cooling,policy.cooling);
         put(st.temperature,sensors ? unsigned(peak) : 0);
         if(mask==255 && peak>0 && unsigned(peak)>get(st.hottest))put(st.hottest,unsigned(peak));
@@ -193,10 +200,11 @@ static void run(void *cookie,wait_result_t) {
         if(faults>=3) {put(st.error,104);break;}
         if(get(st.stop))break;
         const unsigned sleepMs=pollIntervalMs(checkCp,decision.level,misses);
-        const bool early=misses==0 && !recheck && !policy.cooling &&
-                         decision.level==floorLevel &&
-                         window.canEarlyWake(uint64_t(sleepMs)*1000u,checkCp);
-        sleepOrWake(sleepMs,early,submitted,inputSeen);
+        const bool canEarly=misses==0 && !recheck && !policy.cooling &&
+                            decision.level==floorLevel &&
+                            window.canEarlyWake(uint64_t(sleepMs)*1000u,checkCp);
+        const unsigned wakeMask=canEarly?(policy.settledLow?WakeInput:(WakeInput|WakeSubmit)):0u;
+        sleepOrWake(sleepMs,wakeMask,submitted,inputSeen);
     }
     // No new request after a failed HFI transaction. Report the last ACK
     // and uncertainty explicitly. A failed budget check sent no command.
@@ -222,7 +230,11 @@ static unsigned sample(Platform &p,char (*rows)[96],unsigned rc,unsigned mask,
         const bool ready=start.observe(usable && loadPct(last,cur,busy,checkCp),cur.c.busy>last.c.busy);
         last=usable?cur:Reading{};
         if(ready && !get(st.stop)) {
-            if(!dcvsBudget(p.rsc,*p.device,6)) {
+            bool budgetOk=true;
+            for(unsigned lv=floorLevel;lv<=6u;++lv) {
+                if(!dcvsBudget(p.rsc,*p.device,lv)) {budgetOk=false;break;}
+            }
+            if(!budgetOk) {
                 put(st.error,102);put(st.stage,Failed);
             } else {
                 put(st.current,floorLevel);put(st.high,floorLevel);
@@ -246,12 +258,19 @@ static unsigned sample(Platform &p,char (*rows)[96],unsigned rc,unsigned mask,
 extern "C" void gaokun_dcvs_notify_input(void) {
     using namespace gaokun::dcvs;
     __atomic_add_fetch(&st.inputSeq, 1u, __ATOMIC_SEQ_CST);
-    wakeWorker();
+    wakeWorker(WakeInput);
 }
 
 extern "C" void gaokun_dcvs_notify_submit(void) {
     using namespace gaokun::dcvs;
-    wakeWorker();
+    wakeWorker(WakeSubmit);
+}
+
+extern "C" void gaokun_dcvs_thermal_state(unsigned *level,unsigned *tempDeciC) {
+    using namespace gaokun::dcvs;
+    const bool running=(get(st.stage)==Running);
+    if(level)*level=running?get(st.current):0u;
+    if(tempDeciC)*tempDeciC=running?get(st.temperature):0u;
 }
 
 extern "C" int gaokun_dcvs_read(char *text,size_t bytes) {

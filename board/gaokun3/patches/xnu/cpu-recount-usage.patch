@@ -1,0 +1,33 @@
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -862,6 +862,30 @@ processor_cpu_load_info(processor_t processor,
+ 	ticks[CPU_STATE_IDLE] += (uint32_t)(idle_time / hz_tick_interval);
+ }
+ 
++bool gaokun_cpu_usage_mach(int cpu, uint64_t *busy_ticks, uint64_t *idle_ticks);
++bool
++gaokun_cpu_usage_mach(int cpu, uint64_t *busy_ticks, uint64_t *idle_ticks)
++{
++	if (cpu < 0 || cpu >= MAX_CPUS) {
++		return false;
++	}
++	processor_t processor = processor_array[cpu];
++	if (processor == PROCESSOR_NULL) {
++		return false;
++	}
++	struct recount_usage usage = { 0 };
++	uint64_t idle_time = 0;
++	recount_processor_usage(&processor->pr_recount, &usage, &idle_time);
++	if (busy_ticks != NULL) {
++		*busy_ticks = usage.ru_metrics[RCT_LVL_USER].rm_time_mach +
++		    recount_usage_system_time_mach(&usage);
++	}
++	if (idle_ticks != NULL) {
++		*idle_ticks = idle_time;
++	}
++	return true;
++}
++
+ kern_return_t
+ processor_info(
+ 	processor_t     processor,

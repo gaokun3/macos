@@ -1,0 +1,31 @@
+From: LordCasser <35390821+LordCasser@users.noreply.github.com>
+Subject: [PATCH] fix(metal): map SPI bicubic sampler filter (2) to LINEAR instead of NEAREST
+
+Apple CoreAnimation / Dock / Control Center / Liquid Glass blur shaders create
+MTLSamplerDescriptor objects with minFilter or magFilter == 2 (Apple SPI
+bicubic filter). Previously NativeAdrenoMetalV2 checked
+`== MTLSamplerMinMagFilterLinear`, silently mapping filter 2 to
+NM_A740_FILTER_NEAREST and introducing stepped nearest-neighbor artifacts on
+blurred UI surfaces.
+
+Adapted from sqlsec/Snapdragon-Hackintosh PR #123 (MIT): map any non-Nearest
+filter (`!= MTLSamplerMinMagFilterNearest`) to NM_A740_FILTER_LINEAR and update
+the unsupported diagnostic note accordingly.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -51424,11 +51424,11 @@
+     if (descriptor) {
+         // MTLSamplerMinMagFilter has Nearest = 0 and Linear = 1; 2 is the SPI cubic filter.
+         if ((NSUInteger)descriptor.minFilter == 2u || (NSUInteger)descriptor.magFilter == 2u) {
+-            NM_V2_NOTE_UNSUPPORTED("cubic filtering approximated by nearest");
++            NM_V2_NOTE_UNSUPPORTED("cubic filtering approximated by linear");
+         }
+-        sp.min_filter = (descriptor.minFilter == MTLSamplerMinMagFilterLinear)
++        sp.min_filter = (descriptor.minFilter != MTLSamplerMinMagFilterNearest)
+             ? NM_A740_FILTER_LINEAR : NM_A740_FILTER_NEAREST;
+-        sp.mag_filter = (descriptor.magFilter == MTLSamplerMinMagFilterLinear)
++        sp.mag_filter = (descriptor.magFilter != MTLSamplerMinMagFilterNearest)
+             ? NM_A740_FILTER_LINEAR : NM_A740_FILTER_NEAREST;
+         switch (descriptor.mipFilter) {
+             case MTLSamplerMipFilterNearest: sp.mip_filter = NM_A740_MIP_NEAREST; break;

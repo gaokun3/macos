@@ -150,7 +150,7 @@ namespace gaokun {
 // reboot. Verify it rather than reprogramming another client's BCM vote.
 // The GMU owns the per-OPP ARC vote uploaded at cold start.
 bool dcvsBudget(const Rsc &r, const Device &d, unsigned level) {
-    if (level != 1 && level != 4 && level != 5 && level != 6) return false;
+    if (level < 1 || level > 6) return false;
     const auto &l = r.lease;
     const auto &g = d.grant;
     if (!valid(l,d.request) || r.stage != Rsc::Ready || r.error ||

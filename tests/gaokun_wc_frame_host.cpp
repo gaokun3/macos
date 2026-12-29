@@ -136,4 +136,58 @@ int main() {
     memory.pins=1;
     assert(skip(nullptr,&handle,false));
     assert(c.read(WcRetire)==1);
+
+    // Accounted overlap cases: unused frame held by rotation, retiring frame
+    // held by rotation, pipelined scoped job pins, and stacked job + rotation.
+    auto skipPins=[&](const void *owner,const uint64_t *ref,bool publish,bool known,unsigned otherPins) {
+        return skipFrame(c,m,ref,1,publish,true,wc,known,owner,otherPins);
+    };
+    // 1) publish=true, unused (ref=&other), held by rotation (jobs=1, pins=2)
+    m.jobs=1; memory.pins=2;
+    assert(skipPins(&vm,&other,true,true,0));
+    assert(!skipPins(&foreign,&other,true,true,0));
+    assert(!skipPins(&vm,&other,true,false,0));
+    // 2) publish=false (retire), held by rotation (jobs=1, pins=2)
+    assert(skipPins(&vm,&handle,false,true,0));
+    assert(!skipPins(nullptr,&handle,false,true,0));
+    // 3) publish=false (retire) on non-rotating handle held by pipelined scoped job
+    m.handle=other;
+    m.jobs=1; memory.pins=2;
+    assert(skipPins(&vm,&handle,false,true,1));
+    assert(!skipPins(&vm,&handle,false,true,0)); // unaccounted pin must fail
+    assert(!skipPins(&vm,&handle,false,true,2)); // pin count mismatch must fail
+    assert(!skipPins(&vm,&handle,false,false,1)); // unscoped active job must fail
+    // 4) publish=true, unused on non-rotating handle held by 2 active scoped jobs
+    m.jobs=2; memory.pins=3;
+    assert(skipPins(&vm,&handle,true,true,2));
+    assert(!skipPins(&vm,&handle,true,true,1));
+    // 5) publish=true, same handle + rotation + 1 prior scoped job (jobs=3, pins=4)
+    m.handle=handle;
+    m.jobs=3; memory.pins=4;
+    assert(skipPins(&vm,&handle,true,true,1));
+    // Any single WB page must still reject overlapped skip (WcAttr).
+    badPage=unsigned(memory.span.physical>>14)+17;
+    assert(!skipPins(&vm,&handle,true,true,1));
+    badPage=0;
+    // Extra foreign deviceReference must still reject (WcHeld).
+    memory.pins=5;
+    assert(!skipPins(&vm,&handle,true,true,1));
+
+    // Verify countVmJobPins & countJobPins with active/retiring/per-VM filtering.
+    struct VmJob {
+        bool active=false, scoped=false;
+        const void *vm=nullptr;
+        size_t count=0;
+        uint64_t handles[4]{};
+    };
+    VmJob vmJobs[4]{};
+    vmJobs[0]={true,true,&vm,2,{handle,other}};
+    vmJobs[1]={true,true,&vm,1,{other}};
+    vmJobs[2]={true,true,&foreign,1,{handle}};
+    vmJobs[3]={true,false,&vm,1,{handle}}; // unscoped ignored
+    assert(countVmJobPins(vmJobs,&vm,handle)==1);
+    assert(countVmJobPins(vmJobs,&vm,other)==2);
+    assert(countVmJobPins(vmJobs,&vm,other,&vmJobs[0])==1); // exclude retiring job
+    assert(countVmJobPins(vmJobs,&foreign,handle)==1);
+    assert(countJobPins(vmJobs,handle,&vmJobs[2])==1);
 }

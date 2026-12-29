@@ -4,14 +4,19 @@
 // Derived from TravMurav/slbounce (3-Clause BSD).
 
 #include "sl.h"
+#include "sl_bypass.h"
 #include "sl_map.h"
 
 static EFI_BOOT_SERVICES     *gBS;
+static EFI_RUNTIME_SERVICES  *gRT;
+static EFI_IMAGE_LOAD         gOrigLoadImage;
+static EFI_IMAGE_START        gOrigStartImage;
 static EFI_GET_MEMORY_MAP     gOrigGetMemoryMap;
 static EFI_EXIT_BOOT_SERVICES gOrigExitBootServices;
 
 static sl_map_t               gMap;
 static sl_state_t             gSl;
+static sl_bypass_state_t      gBypass;
 
 static uint64_t current_el(void) {
     uint64_t el;
@@ -106,6 +111,30 @@ static EFI_STATUS load_tcblaunch(EFI_HANDLE image, void **out_buf, UINTN *out_si
     return EFI_SUCCESS;
 }
 
+static EFI_STATUS EFIAPI hooked_load_image(
+    uint8_t BootPolicy,
+    EFI_HANDLE ParentImageHandle,
+    void *DevicePath,
+    void *SourceBuffer,
+    UINTN SourceSize,
+    EFI_HANDLE *ImageHandle
+) {
+    return sl_hook_load_image(
+        &gBypass, gRT, gOrigLoadImage,
+        BootPolicy, ParentImageHandle, DevicePath, SourceBuffer, SourceSize, ImageHandle
+    );
+}
+
+static EFI_STATUS EFIAPI hooked_start_image(
+    EFI_HANDLE ImageHandle,
+    UINTN *ExitDataSize,
+    CHAR16 **ExitData
+) {
+    return sl_hook_start_image(
+        &gBypass, gBS, gRT, gOrigStartImage, ImageHandle, ExitDataSize, ExitData
+    );
+}
+
 static EFI_STATUS EFIAPI hooked_get_memory_map(
     UINTN *MemoryMapSize,
     EFI_MEMORY_DESCRIPTOR *MemoryMap,
@@ -113,16 +142,10 @@ static EFI_STATUS EFIAPI hooked_get_memory_map(
     UINTN *DescriptorSize,
     uint32_t *DescriptorVersion
 ) {
-    EFI_STATUS status = gOrigGetMemoryMap(
+    return sl_hook_get_memory_map(
+        &gBypass, gBS, &gMap, gOrigGetMemoryMap,
         MemoryMapSize, MemoryMap, MapKey, DescriptorSize, DescriptorVersion
     );
-    gMap.bytes = 0;
-    if (EFI_ERROR(status)) return status;
-    if (!MemoryMapSize || !DescriptorSize || !MapKey ||
-        !sl_snapshot(&gMap, gBS, MemoryMap, *MemoryMapSize, *DescriptorSize, *MapKey)) {
-        return EFI_OUT_OF_RESOURCES;
-    }
-    return status;
 }
 
 // Allocate before installing either hook. The final map must not change
@@ -157,6 +180,9 @@ static uint64_t flush_memory_regions(uint64_t sp) {
 }
 
 static EFI_STATUS EFIAPI hooked_exit_boot_services(EFI_HANDLE ImageHandle, UINTN MapKey) {
+    if (sl_bypass_active(&gBypass)) {
+        return gOrigExitBootServices(ImageHandle, MapKey);
+    }
     if (!gMap.bytes || gMap.key != MapKey) return EFI_INVALID_PARAMETER;
 
     uint64_t sp;
@@ -211,6 +237,7 @@ EFI_STATUS EFIAPI EfiDriverEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *Syste
         return EFI_INVALID_PARAMETER;
     }
     gBS = SystemTable->BootServices;
+    gRT = SystemTable->RuntimeServices;
 
     if (current_el() == 2ULL) {
         con_puts(SystemTable, u"GAOKUN3-SLBOUNCE: already EL2; hook not needed\r\n");
@@ -247,8 +274,12 @@ EFI_STATUS EFIAPI EfiDriverEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *Syste
         return EFI_OUT_OF_RESOURCES;
     }
     uint32_t crc = gBS->Hdr.CRC32;
+    gOrigLoadImage        = gBS->LoadImage;
+    gOrigStartImage       = gBS->StartImage;
     gOrigGetMemoryMap     = gBS->GetMemoryMap;
     gOrigExitBootServices = gBS->ExitBootServices;
+    gBS->LoadImage        = hooked_load_image;
+    gBS->StartImage       = hooked_start_image;
     gBS->GetMemoryMap     = hooked_get_memory_map;
     gBS->ExitBootServices = hooked_exit_boot_services;
     gBS->Hdr.CRC32        = 0;
@@ -256,6 +287,8 @@ EFI_STATUS EFIAPI EfiDriverEntry(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *Syste
         EFI_ERROR(gBS->CalculateCrc32(gBS, gBS->Hdr.HeaderSize, &gBS->Hdr.CRC32))) {
         gBS->ExitBootServices = gOrigExitBootServices;
         gBS->GetMemoryMap = gOrigGetMemoryMap;
+        gBS->StartImage = gOrigStartImage;
+        gBS->LoadImage = gOrigLoadImage;
         gBS->Hdr.CRC32 = crc;
         gBS->FreePool(gMap.data);
         sl_free_data(gBS, &gSl);

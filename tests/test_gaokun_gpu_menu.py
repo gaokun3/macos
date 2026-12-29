@@ -82,6 +82,27 @@ class TestGpuMenu(unittest.TestCase):
             kernel.write_bytes(old + b"gk-vt\0gaokun_vt_boot\0")
             package.validate_video_options(args, kernel)
 
+    def test_daily_c0_superspeed_and_usb_boot_fallback(self):
+        mask = package.USB_SS_MASK
+        self.assertNotIn(mask, self.arguments(""))
+        for flags in (M8, UBWC):
+            self.assertEqual(package.effective(flags)[mask], "1")
+            self.assertNotIn(mask, self.arguments(flags))
+            for bits in range(4):
+                selected = flags + f" {mask}={bits}"
+                args = self.arguments(selected)
+                self.assertEqual(args.get(mask, "1"), str(bits))
+                self.assertEqual(package.effective(package.compact(selected))[mask], str(bits))
+            for store in (1, 2):
+                usb = flags + f" gaokun-usb-store={store}"
+                self.assertEqual(self.arguments(usb)[mask], "0")
+                self.assertEqual(package.effective(usb)[mask], "0")
+                with self.assertRaises(ValueError):
+                    self.arguments(usb + f" {mask}=1")
+            for bad in ("4", "-1", "1 gk-ssmask=0"):
+                with self.assertRaises(ValueError):
+                    self.arguments(flags + f" {mask}={bad}")
+
     def test_usb_is_explicit_and_requires_a_capable_kernel(self):
         key = package.USB_STORE
         for flags in ("", UBWC + " gk-dpu-rot=1"):

@@ -182,3 +182,8 @@ commit = "13ed0feb5ba402dc44a7750718da509a72aecbbe"
 [audio_mic]
 url = "https://github.com/UniXNU/UniXNU-sheng.git"
 commit = "82b9ecf61bb4509fd69581cc8e160cc4a2e81272"
+
+# Optional macOS system Keychain build. Leave the UniXNU submodule untouched.
+[system_keychain]
+url = "https://github.com/UniXNU/AppleKeyStoreState.git"
+commit = "22556aeea65a4f20655526dffe139d5b40dfb667"

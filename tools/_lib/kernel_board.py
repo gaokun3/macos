@@ -415,6 +415,12 @@ void native_legacy_display_late_probe(void) {
     code += lines(recipe, 922, 934)
     require("archive = OUT" in code and "aes_late" in code, "missing bindings")
     path = tree / "scripts/gaokun-bindings.py"
+    if os.environ.get("GK3_SYSTEM_KEYCHAIN") == "1":
+        from gaokun_aks import stage_keychain
+
+        require(version == "26C62" and os.environ.get("GK3_DEVICE") == "1"
+                and os.environ.get("GK3_BUILD_KIND") == "stable", "unexpected AKS build profile")
+        code = stage_keychain(code, out)
     code = code.replace(release_os.BETA, version)
     compile(code, str(path), "exec")
     path.write_text(code)

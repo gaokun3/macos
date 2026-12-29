@@ -412,7 +412,8 @@ struct LivePanel {
                     bool wb=false;
                     if((current() || (useFullUbwc && healthy())) && gaokun_descriptor_isolated() &&
                        s.vm.compositorSource(gkproof::frameBase,gkproof::frameEnd(),sourceBytes,match,
-                                             checkedVa,checkedHandle,wb)) {
+                                             checkedVa,checkedHandle,wb) &&
+                       s.vm.handleIsolated(checkedHandle)) {
                         descriptorWc=!wb && nativeView && !job.input8 &&
                             s.vm.panelWc(checkedHandle,checkedVa,sourceBytes,gaokun_wc_pages);
                         // #99115: some NC full-screen imports now have WB CPU
@@ -508,7 +509,7 @@ struct LivePanel {
         }
         if(descriptorMatched) {
             if(va!=checkedVa || h!=checkedHandle || !gaokun_descriptor_source() ||
-               !gaokun_descriptor_isolated() || coherent==(descriptorWc || descriptorSw) ||
+               !gaokun_descriptor_isolated() || !s.vm.handleIsolated(h) || coherent==(descriptorWc || descriptorSw) ||
                (descriptorWc && !s.vm.panelWc(h,va,sourceBytes,gaokun_wc_pages)) ||
                (descriptorSw && (!produced() ||
                                  !s.vm.panelWc(h,va,sourceBytes,gaokun_sw_pages)))) {

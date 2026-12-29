@@ -25,7 +25,7 @@ all: $(BUILD)/$(TARGET)
 $(BUILD):
 	mkdir -p $(BUILD)
 
-$(BUILD)/%.o: %.c efi_min.h sl.h sl_image.h sl_map.h | $(BUILD)
+$(BUILD)/%.o: %.c efi_min.h sl.h sl_bypass.h sl_image.h sl_map.h | $(BUILD)
 	$(CLANG) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/sl_trampoline.o: sl_trampoline.S | $(BUILD)

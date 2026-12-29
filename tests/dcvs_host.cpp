@@ -35,13 +35,14 @@ int main() {
     uint64_t time = 1;
     unsigned level = floorLevel;
     auto tick = [&](bool demand, int temp=350, unsigned mask=255, bool valid=true,
-                    unsigned busy=45) {
+                    unsigned busy=55) {
         time += 16000;
         auto d = p.step(level, time, demand, busy, mask, temp, valid);
         level = d.level;
         return d.reason;
     };
     assert(tick(false) == Quiet);
+    // Moderate submit (25..59%) wakes to Level 4, >=52% steps up to 5, >=75% reaches 6.
     assert(tick(true) == Demand && level == 4);
     assert(tick(true) == Load && level == 5);
     assert(tick(true,350,255,true,90) == Load && level == 6);
@@ -58,6 +59,7 @@ int main() {
     assert(tick(true) == Demand && level == 4);
     assert(tick(true) == Load && tick(true,350,255,true,90) == Load && level == 6);
     assert(tick(true, warm) == Warm && level == 4);
+    assert(tick(true, warmMid) == Warm && level == 3);
     assert(tick(true, hot) == Cooling && level == floorLevel);
     assert(tick(true, cool+1) == Cooling);
     assert(tick(true, cool) == Demand && level == 4);

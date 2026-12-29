@@ -26,3 +26,28 @@ The driver looks for the launch file in `\EFI\UniXNU\Drivers`, then `\EFI\UniXNU
 - Unpack `tcblaunch.exe` PE headers and sections by `VirtualAddress` into a 2 MiB `EfiLoaderData` buffer; QHEE verifies the unpacked image, not raw file offsets.
 - Embed `sl_el2_ctx_t` inline at `sl_tz_data_t + 0x68` (`tcblaunch.exe` passes `x0 = tz_data + 0x68` directly to `sl_el2_entry`).
 - Never read or flush `tz_data` or `tcb_buf` after `SL_CMD_PREPARE`: QHEE removes both from HLOS Stage-2 page tables during `SL_CMD_PREPARE`, so any subsequent EL1 access or `dc civac` causes an immediate Stage-2 Data Abort.
+
+## Dual-boot bypass (Windows 11 / EL1 OS chainload)
+
+When `Gaokun3SlBounce.efi` is loaded globally by `UniXNU`, a non-macOS `type = "efi"` entry (such as Windows 11 `bootmgfw.efi`) can opt out of the EL1→EL2 bounce for that single boot attempt by setting the **volatile** UEFI variable `GaokunSlDisable` (`6a0c8280-2730-4c62-9a69-474b33534c01`) to the intended absolute EFI image path (`type = "ascii"` or `"ucs2"`):
+
+```toml
+[[entry]]
+id = "windows-11"
+title = "Windows 11"
+type = "efi"
+path = "/EFI/Microsoft/Boot/bootmgfw.efi"
+
+[[entry.variable]]
+name = "GaokunSlDisable"
+guid = "6a0c8280-2730-4c62-9a69-474b33534c01"
+type = "ascii"
+value = "/EFI/Microsoft/Boot/bootmgfw.efi"
+volatile = true
+```
+
+Bypass scoping and safety invariants:
+
+- **Volatile only**: `GaokunSlDisable` is validated via `GetVariable()` attributes; persistent variables (`EFI_VARIABLE_NON_VOLATILE`) are rejected and never deleted, so stale NVRAM state cannot disable SlBounce on later cold boots.
+- **Image-path-bound & scoped to one `StartImage()` attempt**: At `StartImage()` entry, `Gaokun3SlBounce.efi` extracts the target image's `MEDIA_FILEPATH_DP` from `EFI_LOADED_IMAGE_PROTOCOL.FilePath` and requires a normalized case-insensitive match with `GaokunSlDisable` (bare integer/boolean values are rejected). Any mismatch—such as an earlier EFI entry failing before `LoadImage()` (e.g. missing initrd) and the user selecting a different EL2 EFI entry—clears the stale volatile variable and runs the normal EL2 launch path. If deleting the volatile variable fails, bypass is refused and `clear_failed` is latched so the next boot attempt clears the leftover variable and runs EL2. Within a matched `StartImage()` call, `bypass_depth` stays active across nested `StartImage()` calls and `ExitBootServices()` retries, and resets to `0` on menu return while leaving hooks and Secure Launch allocations intact.
+- **Tested loader revision**: The path-bound bypass works on unmodified `UniXNU/UniXNU` `733ec93` (and is complemented by loader-side entry-variable scoping and cleanup in [UniXNU/UniXNU#454](https://github.com/UniXNU/UniXNU/pull/454), commit `d260e4e`). Real-hardware dual-ESP Windows 11 + macOS 27.3 chainloading on Huawei MateBook E Go (`gaokun3`, BIOS 2.15) was verified with `UniXNU/UniXNU` `733ec93` plus [UniXNU/UniXNU#454](https://github.com/UniXNU/UniXNU/pull/454) (deferring `UniXNUConnectAll()` on BDS application boots and cross-volume EFI path resolution). Note that the current `make efi-pair` pin (`733ec93` in `pins/sources.lock.toml`) still calls `UniXNUConnectAll()` before loading the menu and resolves `type = "efi"` paths only on the entry volume, so reproducing dual-ESP Windows 11 chainloading requires a loader build including UniXNU/UniXNU#454.

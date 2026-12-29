@@ -41,5 +41,13 @@ inline bool get(const char *key,void *out,int size) {
     }
     return true;
 }
+// The Apple host and EC must agree on which Type-C connectors they own.
+// Keep both controllers on the firmware path while a USB root can be probed.
+inline uint32_t externalSsMask() {
+    uint32_t store=0,mask=0;
+    if(PE_parse_boot_argn("gaokun-usb-store",&store,sizeof(store)) && store)return 0;
+    get("gk-ssmask",&mask,sizeof(mask));
+    return mask<=3 ? mask : 0;
+}
 } // namespace gaokun::bootarg
 #define GK_BOOT_ARG(key,ptr,size) ::gaokun::bootarg::get((key),(ptr),int(size))

@@ -28,8 +28,11 @@ namespace gaokun::dcvs {
 // Board-local trial limits, in tenths of a degree. Not the A740 thermal
 // curve. The cold HFI table includes off at index 0; never request it.
 constexpr unsigned floorLevel = 1;
-constexpr int warm = 600, hot = 650, cool = 550;
-constexpr uint64_t idleUs = 400000;
+constexpr int warm = 600, warmMid = 625, hot = 650, cool = 550;
+// Policy inactivity threshold (350 ms) before returning to floorLevel.
+// Bridges typical 200-300 ms interactive focus/click spacing without cold-dropping
+// to 305 MHz between consecutive clicks, while still returning promptly at idle.
+constexpr uint64_t idleUs = 350000;
 enum Reason : unsigned { Quiet, Hold, Demand, Load, Warm, Cooling, Invalid, Shutdown };
 struct Decision { unsigned level; Reason reason; };
 
@@ -144,14 +147,19 @@ struct Policy {
     uint64_t lastDemand;
     unsigned lowSamples, rearm;
     bool cooling;
+    // Latched when a continuous low-busy stream demotes 2 -> floorLevel via Load,
+    // cleared on idle (Quiet), user input, thermal/invalid reset, or promotion.
+    // Prevents 1 <-> 2 oscillation on steady light animations (e.g. blinking cursor).
+    bool settledLow;
 
     Decision step(unsigned level, uint64_t now, bool submitted, unsigned busyPct,
-                  unsigned sensorMask, int peak, bool valid) {
+                  unsigned sensorMask, int peak, bool valid, bool input = false) {
         if (!valid || sensorMask != 255 || peak <= 0 || peak > 1250 ||
             busyPct > 100 || now < lastDemand) {
             lowSamples = 0;
             lastDemand = 0;
             cooling = true;
+            settledLow = false;
             rearm = 3;
             return {floorLevel, Invalid};
         }
@@ -164,32 +172,98 @@ struct Policy {
         if (cooling) {
             lowSamples = 0;
             lastDemand = 0;
+            settledLow = false;
             return {floorLevel, Cooling};
         }
         // High GPU busy alone (e.g. a stuck CP) never starts a boost.
         if (submitted) lastDemand = now;
         if (!lastDemand || now - lastDemand >= idleUs) {
             lowSamples = 0;
+            settledLow = false;
             return {floorLevel, Quiet};
         }
-        if (peak >= warm) {
+        // Progressive thermal cap: >=62.5 C caps at Level 3 (500 MHz),
+        // >=60.0 C caps at Level 4 (547 MHz). Never bump upward while warm.
+        unsigned cap = 6u;
+        if (peak >= warmMid) cap = 3u;
+        else if (peak >= warm) cap = 4u;
+        if (level > cap) {
             lowSamples = 0;
-            return {submitted || level > 4 ? 4u : level, Warm};
+            settledLow = false;
+            return {cap, Warm};
         }
-        // A short gap in compositing can span a 50 ms sampling interval.
-        // Count quiet samples too, so a low-rate animation cannot hold a
-        // high vote indefinitely by submitting on every other interval.
-        const bool low = (level == 6 && busyPct < 45) || (level == 5 && busyPct < 20);
+        // Full-ladder asymmetric step-down (6->5->4->3->2->1) so low-busy
+        // desktop animations (cursor blink, status bar) never hover at Level 4.
+        // Active user input resets the L2 -> floorLevel demotion streak so a
+        // touch/trackpad contact never drops to Level 1 on the input sample
+        // itself (thermal caps above have already run and are never bypassed).
+        const bool low = (level == 6 && busyPct < 42) ||
+                         (level == 5 && busyPct < 32) ||
+                         (level == 4 && busyPct < 24) ||
+                         (level == 3 && busyPct < 18) ||
+                         (level == 2 && busyPct < 12 && !input);
         lowSamples = low ? lowSamples + 1 : 0;
-        if (lowSamples == 3) {
+        if (lowSamples >= 3) {
             lowSamples = 0;
+            if (level <= 2) {
+                settledLow = true;
+                return {floorLevel, Load};
+            }
             return {level - 1, Load};
         }
-        if (!submitted) return {level, Hold};
-        if (level == floorLevel) return {busyPct >= 60 ? 5u : 4u, Demand};
-        if (level < 6 && busyPct >= 60) return {6, Load};
-        if (level == 4 && busyPct >= 35) return {5, Load};
-        return {level, Hold};
+        if (!submitted) return {level, peak >= warm && level == cap ? Warm : Hold};
+        unsigned want = level;
+        Reason why = Hold;
+        if (level == floorLevel) {
+            if (!settledLow || input) {
+                // Fresh wake from idle/quiet or explicit user input: instant boost.
+                settledLow = false;
+                want = busyPct >= 60 ? 5u : ((busyPct >= 25 || (input && busyPct >= 15)) ? 4u : 2u);
+                why = Demand;
+            } else if (busyPct >= 60) {
+                settledLow = false;
+                want = 5u;
+                why = Load;
+            } else if (busyPct >= 30) {
+                settledLow = false;
+                want = 4u;
+                why = Load;
+            } else if (busyPct >= 20) {
+                // Sustained stream demoted 2->1 (<12%): require >=20% hysteresis
+                // margin before re-promoting 1->2 so steady light streams stay at floor.
+                settledLow = false;
+                want = 2u;
+                why = Load;
+            } else {
+                return {floorLevel, Hold};
+            }
+        } else {
+            settledLow = false;
+            if (busyPct >= 75 && level < 6) {
+                want = level + 2u > 6u ? 6u : level + 2u;
+                why = Load;
+            } else if (level == 2 && busyPct >= 40) {
+                want = 4u;
+                why = Load;
+            } else if (busyPct >= 52 && level < 6) {
+                want = level + 1u;
+                why = Load;
+            } else if (level == 4 && busyPct >= 44) {
+                // Interleaved UI/compositor focus switches sit in 44..51% busy;
+                // at L5 (615/547 MHz) 44% scales to ~39%, well above L5's <32%
+                // demotion threshold so 4 <-> 5 cannot oscillate.
+                want = 5u;
+                why = Load;
+            } else if (level == 2 && busyPct >= 28) {
+                want = 3u;
+                why = Load;
+            } else if (level == 3 && busyPct >= 40) {
+                want = 4u;
+                why = Load;
+            }
+        }
+        if (want > cap) return {cap, Warm};
+        return {want, why};
     }
 };
 } // namespace gaokun::dcvs

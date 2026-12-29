@@ -1,25 +1,36 @@
 --- a/GaokunEcBattery.cpp
 +++ b/GaokunEcBattery.cpp
-@@ -8,6 +8,7 @@
+@@ -8,12 +8,17 @@
  //   - arch/arm64/boot/dts/qcom/sc8280xp.dtsi & sc8280xp-huawei-gaokun3.dts
  //   - drivers/clk/qcom/gcc-sc8280xp.c (QUPv3 Wrap 1 SE 7)
-
+ 
 +#include "GaokunBatteryEstimate.h"
++#include "GaokunLidStandby.h"
++#include "GaokunBootArgs.h"
  #include <IOKit/IODeviceMemory.h>
  #include <IOKit/IOLib.h>
++#include <IOKit/IOLocks.h>
  #include <IOKit/IOPlatformExpert.h>
-@@ -26,8 +27,6 @@
+ #include <IOKit/IOService.h>
+ #include <IOKit/pwr_mgt/IOPM.h>
+ #include <IOKit/pwr_mgt/IOPMPowerSource.h>
++#include <IOKit/pwr_mgt/RootDomain.h>
+ #include <kern/thread.h>
+ #include <libkern/c++/OSBoolean.h>
+ #include <libkern/c++/OSDictionary.h>
+@@ -26,8 +31,7 @@
  extern "C" {
  extern kmod_info_t g_kernel_kmod_info;
  extern void gaokun_ec_static_init(void) __asm__("__GLOBAL__sub_I_GaokunEcBattery.cpp");
 -extern uint32_t gaokun_bl_is_off(void);
 -extern void gaokun_buttons_inject_power_tap(void);
++extern void gaokun_backlight_set_lid(bool closed);
  }
-
+ 
  namespace {
-@@ -140,11 +139,14 @@
+@@ -140,11 +144,14 @@ struct EcI2c {
    }
-
+ 
    bool enableClocks() {
 +    if(rd32(gcc,kGccGpll0Vote)==UINT32_MAX || rd32(gcc,kGccQup1Vote)==UINT32_MAX ||
 +       rd32(gcc,kGccQup1S7Reg)==UINT32_MAX)return false;
@@ -32,15 +43,15 @@
      wr32(gcc, kGccQup1Vote, rd32(gcc, kGccQup1Vote) | kGccQup1Bits);
      wr32(gcc, kGccQup1S7Reg, rd32(gcc, kGccQup1S7Reg) | kGccQup1S7Bit);
      for (int i = 0; i < 5; ++i) {
-@@ -223,6 +225,7 @@
+@@ -223,6 +230,7 @@ struct EcI2c {
        return false;
      }
-
+ 
 +    if (rd32(se,SE_GENI_STATUS)&1U) return false;
      // Put SE into polled FIFO mode
      wr32(se, SE_GSI_EVENT_EN, 0);
      wr32(se, SE_IRQ_EN, 0);
-@@ -348,6 +351,7 @@
+@@ -348,6 +356,7 @@ struct EcSnapshot {
    bool lidOpen = true;
    uint8_t rawAdp = 0;
    uint8_t rawBatSt = 0;
@@ -48,42 +59,89 @@
    uint16_t percent = 0;
    uint16_t voltageMv = 0;
    uint16_t capMah = 0;
-@@ -358,6 +362,7 @@
+@@ -358,9 +367,32 @@ struct EcSnapshot {
    uint16_t cycles = 0;
  };
-
+ 
++struct EcTelemetry {
++  bool valid = false;
++  bool tempValid = false;
++  bool acOnline = false;
++  bool charging = false;
++  int tempDeciC = 0;
++  unsigned voltageMv = 0;
++  int currentMa = 0;
++  unsigned percent = 0;
++};
++static IOLock *g_telemLock = nullptr;
++static EcTelemetry g_telem{};
++
++static void publishTelemetry(const EcTelemetry &next) {
++  IOLock *lock = __atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE);
++  if (!lock) return;
++  IOLockLock(lock);
++  g_telem = next;
++  IOLockUnlock(lock);
++}
++
 +static bool g_ecInfo = false;
  static EcI2c g_ec;
  static EcSnapshot g_snap;
  static volatile int g_ecStage = 0;
-@@ -367,10 +372,8 @@
- static volatile uint32_t g_lidOpen = 1U;
++static volatile uint32_t g_usbOrientation[2] = {UINT32_MAX, UINT32_MAX};
+ static volatile uint32_t g_ecReads = 0;
+ static volatile uint32_t g_ecErrs = 0;
+ static volatile int g_ecLastErr = 0;
+@@ -368,9 +400,8 @@ static volatile uint32_t g_lidOpen = 1U;
  static volatile uint32_t g_lidEvents = 0U;
  static volatile uint8_t  g_lidRaw = 0U;
--static uint32_t g_lidActionEnabled = 1U;
+ static uint32_t g_lidActionEnabled = 1U;
 -
  static inline uint16_t rdLe16(const uint8_t *p) {
 -  return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 +  return uint16_t(unsigned(p[0]) | unsigned(p[1]) << 8);
  }
-
+ 
  } // namespace
-@@ -378,6 +381,7 @@
+@@ -378,6 +409,7 @@ static inline uint16_t rdLe16(const uint8_t *p) {
  class GaokunBattery : public IOPMPowerSource {
    OSDeclareDefaultStructors(GaokunBattery)
    bool published = false;
 +  gaokun_ec::History history;
-
+ 
    void setNum(const char *key, int64_t val) {
      const OSSymbol *sym = OSSymbol::withCString(key);
-@@ -393,6 +397,29 @@
+@@ -391,48 +423,142 @@ class GaokunBattery : public IOPMPowerSource {
+     if (sym) setPSProperty(sym, val ? kOSBooleanTrue : kOSBooleanFalse);
+     OSSafeReleaseNULL(sym);
    }
-
++  void clearKey(const char *key) {
++    if (properties && properties->getObject(key)) properties->removeObject(key);
++    removeProperty(key);
++  }
++  void clearBatteryMeasurements() {
++    clearKey("AppleRawBatteryVoltage");
++    clearKey("AppleRawCurrentCapacity");
++    clearKey("AppleRawMaxCapacity");
++    clearKey("NominalChargeCapacity");
++    clearKey("DesignCapacity");
++    clearKey("InstantAmperage");
++    clearKey("CycleCount");
++    clearKey("BatteryData");
++  }
+ 
  public:
++  bool isPublished() const { return published; }
 +  void clearEstimate() {
-+    if (!g_ecInfo || !published) return;
-+    history.reset();
-+    publishEstimate({}, {});
++    publishTelemetry({});
++    if (!published) return;
++    clearBatteryMeasurements();
++    if (g_ecInfo) {
++      history.reset();
++      publishEstimate({}, {});
++    } else {
++      setTimeRemaining(0xffff);
++    }
 +    updateStatus();
 +  }
 +
@@ -97,31 +155,59 @@
 +    const bool tempValid = s.present && gaokun_ec::validTemp(s.tempDeciK);
 +    setFlag("GaokunBatteryTempValid", tempValid);
 +    if (tempValid) setNum("GaokunBatteryDeciC", gaokun_ec::deciC(s.tempDeciK));
-+    else if (properties->getObject("GaokunBatteryDeciC")) {
-+      properties->removeObject("GaokunBatteryDeciC");
-+      removeProperty("GaokunBatteryDeciC");
-+    }
++    else clearKey("GaokunBatteryDeciC");
 +  }
 +
    void publishSnapshot(const EcSnapshot &s) {
      setBatteryInstalled(s.present);
      setExternalConnected(s.acOnline);
-@@ -405,7 +432,10 @@
-     setVoltage((unsigned)s.voltageMv);
-     setAmperage((int)s.currentMa);
-     if (s.cycles > 0) setCycleCount((unsigned)s.cycles);
+     setExternalChargeCapable(s.acOnline);
+-    setIsCharging(s.charging);
+-    setAtCriticalLevel(s.critical);
+-    uint16_t pct = s.percent > 100 ? 100 : s.percent;
++    setIsCharging(s.present && s.charging);
++    setAtCriticalLevel(s.present && s.critical);
++    const uint16_t pct = s.present ? (s.percent > 100 ? 100 : s.percent) : 0;
+     setCurrentCapacity((unsigned)pct);
+     setMaxCapacity(100);
+-    setVoltage((unsigned)s.voltageMv);
+-    setAmperage((int)s.currentMa);
+-    if (s.cycles > 0) setCycleCount((unsigned)s.cycles);
 -    setTimeRemaining(0xffff);
+-    setFlag("FullyCharged", s.full);
+-    setNum("InstantAmperage", (int64_t)s.currentMa);
+-    if (s.capMah > 0) setNum("AppleRawCurrentCapacity", (int64_t)s.capMah);
+-    if (s.fullMah > 0) {
++    setVoltage(s.present ? (unsigned)s.voltageMv : 0U);
++    setAmperage(s.present ? (int)s.currentMa : 0);
++    if (s.present && s.cycles > 0) setCycleCount((unsigned)s.cycles);
++    else {
++      setCycleCount(0U);
++      clearKey("CycleCount");
++    }
++    gaokun_ec::Estimate est{};
 +    if (g_ecInfo) {
 +      setFlag("AppleRawExternalConnected", s.acOnline);
-+      publishEstimate(s, history.update(s));
++      est = history.update(s);
++      publishEstimate(s, est);
 +    } else setTimeRemaining(0xffff);
-     setFlag("FullyCharged", s.full);
-     setNum("InstantAmperage", (int64_t)s.currentMa);
-     if (s.capMah > 0) setNum("AppleRawCurrentCapacity", (int64_t)s.capMah);
-@@ -415,24 +445,8 @@
++    setFlag("FullyCharged", s.present && s.full);
++    setFlag("built-in", true);
++    if (s.present) setNum("InstantAmperage", (int64_t)s.currentMa);
++    else clearKey("InstantAmperage");
++    if (s.present && s.voltageMv > 0) setNum("AppleRawBatteryVoltage", (int64_t)s.voltageMv);
++    else clearKey("AppleRawBatteryVoltage");
++    if (s.present && s.capMah > 0) setNum("AppleRawCurrentCapacity", (int64_t)s.capMah);
++    else clearKey("AppleRawCurrentCapacity");
++    if (s.present && s.fullMah > 0) {
+       setNum("AppleRawMaxCapacity", (int64_t)s.fullMah);
+       setNum("NominalChargeCapacity", (int64_t)s.fullMah);
++    } else {
++      clearKey("AppleRawMaxCapacity");
++      clearKey("NominalChargeCapacity");
      }
-     if (s.designMah > 0) setNum("DesignCapacity", (int64_t)s.designMah);
-
+-    if (s.designMah > 0) setNum("DesignCapacity", (int64_t)s.designMah);
+-
 -    if (OSDictionary *adp = OSDictionary::withCapacity(4)) {
 -      uint32_t fam = s.acOnline ? 0xe000400aU : 0U; // kIOPSPowerAdapterFamilyUsbC
 -      if (OSNumber *f = OSNumber::withNumber(fam, 32)) {
@@ -136,25 +222,124 @@
 -      if (const OSSymbol *k = OSSymbol::withCString(kIOPMPSAdapterDetailsKey)) {
 -        setPSProperty(k, adp);
 -        k->release();
--      }
++    if (s.present && s.designMah > 0) setNum("DesignCapacity", (int64_t)s.designMah);
++    else clearKey("DesignCapacity");
++
++    if (s.present) {
++      if (OSDictionary *bd = OSDictionary::withCapacity(12)) {
++        auto putBd = [&](const char *k, int64_t v) {
++          if (OSNumber *n = OSNumber::withNumber((unsigned long long)v, 32)) {
++            bd->setObject(k, n);
++            n->release();
++          }
++        };
++        putBd("CurrentCapacity", (int64_t)pct);
++        putBd("MaxCapacity", 100);
++        if (g_ecInfo) putBd("AvgTimeToEmpty", (int64_t)est.empty);
++        putBd("FullyCharged", s.full ? 1 : 0);
++        if (s.voltageMv > 0) {
++          const int64_t powerMw = (int64_t)s.voltageMv * (int64_t)s.currentMa / 1000LL;
++          putBd("BatteryPower", powerMw);
++        }
++        if (s.capMah > 0) {
++          putBd("AppleRawCurrentCapacity", (int64_t)s.capMah);
++          putBd("RemainingCapacity", (int64_t)s.capMah);
++        }
++        if (s.fullMah > 0) {
++          putBd("AppleRawMaxCapacity", (int64_t)s.fullMah);
++          putBd("NominalChargeCapacity", (int64_t)s.fullMah);
++          putBd("FullChargeCapacity", (int64_t)s.fullMah);
++        }
++        if (s.designMah > 0) putBd("DesignCapacity", (int64_t)s.designMah);
++        if (const OSSymbol *k = OSSymbol::withCString("BatteryData")) {
++          setPSProperty(k, bd);
++          k->release();
++        }
++        bd->release();
+       }
 -      adp->release();
--    }
--
++    } else {
++      clearKey("BatteryData");
+     }
+ 
++    // Update lock-guarded telemetry snapshot for GaokunAppleSmc consumers.
++    EcTelemetry next{};
++    if (s.present) {
++      const bool tValid = gaokun_ec::validTemp(s.tempDeciK);
++      next.valid = true;
++      next.tempValid = tValid;
++      next.tempDeciC = tValid ? gaokun_ec::deciC(s.tempDeciK) : 0;
++      next.voltageMv = s.voltageMv;
++      next.currentMa = s.currentMa;
++      next.percent = pct;
++      next.acOnline = s.acOnline;
++      next.charging = s.charging;
++    }
++    publishTelemetry(next);
++
 +    // The EC does not expose a negotiated adapter wattage here.
 +    setFlag("AppleClamshellState",!s.lidOpen);
      if (!published) {
        published = true;
        registerService();
-@@ -498,6 +512,7 @@
+@@ -498,6 +624,7 @@ static bool readEcStatus(EcSnapshot &s) {
    s.capMah    = rdLe16(st + 4);
    s.fullMah   = rdLe16(st + 6);
    s.currentMa = (int16_t)rdLe16(st + 10);
 +  if (g_ecInfo) s.tempDeciK = rdLe16(st + 12);
-
+ 
    // Bitwise decode matching huawei-gaokun-battery.c (discharging overrides stale charging bit)
    s.discharging = (bst & 1U) != 0;
-@@ -511,26 +526,12 @@
-
+@@ -509,11 +636,54 @@ static bool readEcStatus(EcSnapshot &s) {
+   return true;
+ }
+ 
++static void refreshUsbOrientation(unsigned mask) {
++  uint8_t req[3] = {0x03, 0xd3, 0};
++  uint8_t resp[9] = {};
++  const int rc = g_ec.ecRequest(req, sizeof(req), resp, sizeof(resp));
++  static int lastError = 0;
++  static uint32_t seen = 0;
++  const unsigned pending = resp[3];
++  if (rc || resp[2] != 2 || (pending & ~3U)) {
++    for (unsigned port = 0; port < 2; ++port)
++      __atomic_store_n(&g_usbOrientation[port], UINT32_MAX, __ATOMIC_RELEASE);
++    seen = 0;
++    if (lastError != (rc ? rc : -1))
++      printf("GK3USBC-EC invalid rc=%d num=%u pending=%x\n", rc, unsigned(resp[2]), pending);
++    lastError = rc ? rc : -1;
++    return;
++  }
++
++  // Like ucsi_huawei_gaokun, consume one pending connector per read.
++  // A fresh read must precede the next ACK. A quiet snapshot can seed
++  // the cached orientation but must not undo a delivered disconnect.
++  // Leave masked bits pending. A C1-only bit must not block C0
++  // seeding or a later C0 event. Read fresh before every ACK.
++  const unsigned owned = pending & mask;
++  const unsigned event = owned & (0U - owned);
++  for (unsigned port = 0; port < 2; ++port) {
++    const unsigned bit = 1U << port;
++    if (!(mask & bit) || (event ? event != bit : (seen & bit) != 0)) continue;
++    const uint8_t dcc = resp[4 + 2 * port];
++    const unsigned cc = dcc & 3U, mux = (dcc >> 2) & 3U;
++    // Do not request a USB-only retrain for a DP alternate mode.
++    const uint32_t state = cc < 2 && mux == 1 ? (1U | (cc << 1)) : UINT32_MAX;
++    const uint32_t old = __atomic_exchange_n(&g_usbOrientation[port], state, __ATOMIC_ACQ_REL);
++    if (!(seen & bit) || old != state)
++      printf("GK3USBC-EC c%u cc=%u mux=%u pending=%x\n", port, cc, mux, pending);
++    seen |= bit;
++  }
++  if (event) {
++    // gaokun_ec_ucsi_pan_ack: acknowledge only the sampled pin assignment.
++    uint8_t ack[4] = {0x03, 0xd2, 1, uint8_t(event)};
++    uint8_t reply[2] = {};
++    const int err = g_ec.ecRequest(ack, sizeof(ack), reply, sizeof(reply));
++    if (err && err != lastError) printf("GK3USBC-EC ack=%x rc=%d\n", event, err);
++    lastError = err; // retry only on a subsequent pending read
++  } else lastError = 0;
++}
++
  static void ecBatteryThread(void *, wait_result_t) {
    thread_set_thread_name(current_thread(), "gaokun-ec-bat");
 -  // Let early IOKit platform settle before talking to EC
@@ -163,10 +348,10 @@
    if (!g_ec.init()) {
      g_ecStage = -1;
      thread_terminate(current_thread());
-     return;
+@@ -521,17 +691,6 @@ static void ecBatteryThread(void *, wait_result_t) {
    }
    g_ecStage = 2;
--
+ 
 -  // Match gaokun_psy_get_bat_present(): if bat_sta (TLMM GPIO 41) is low, pull high & poke EC 0xB2/0x90
 -  uint32_t batIn = EcI2c::rd32(g_ec.tlmm, kEcBatGpio * 0x1000U + 4U) & 1U;
 -  if (!batIn) {
@@ -177,13 +362,17 @@
 -    uint8_t resp[2] = {};
 -    (void)g_ec.ecRequest(poke, 4, resp, 2);
 -  }
-
+-
    // Register GaokunBattery metaclass late & attach to IOPlatformExpert
    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
-@@ -555,141 +556,51 @@
+   if (!handle) {
+@@ -553,143 +712,122 @@ static void ecBatteryThread(void *, wait_result_t) {
+     thread_terminate(current_thread());
+     return;
    }
++  g_battery->setName("AppleSmartBattery");
    g_ecStage = 3;
-
+ 
 -  bool gotInfo = false;
 -  uint32_t batLoop = 0;
 -  uint32_t tick = 0;
@@ -210,23 +399,36 @@
 -        lidValid = true;
 -        ++batLoop;
 -      }
-+  EcSnapshot info{};
-+  bool gotInfo=readEcInfo(info), haveLid=false;
-+  unsigned failures=0;
-+  for(unsigned tick=0;;++tick) {
-+    uint8_t lid=0;
-+    if(g_ec.ecReadByte(EC_LID_STATE,&lid)) {
-+      g_ecErrs=g_ecErrs+1;
-+      if(++failures>=3){g_battery->clearEstimate();g_ecStage=-6;break;}
-     } else {
+-    } else {
 -      uint8_t lidByte = 0;
 -      if (g_ec.ecReadByte(EC_LID_STATE, &lidByte) == 0) {
 -        __atomic_store_n(&g_lidRaw, lidByte, __ATOMIC_RELEASE);
 -        curLid = (lidByte & 2U) != 0U;
 -        lidValid = true;
 -        g_snap.lidOpen = curLid;
--      }
--    }
++  EcSnapshot info{};
++  unsigned ss=1,external=1;
++  const unsigned mask=gaokun::bootarg::externalSsMask();
++  PE_parse_boot_argn("gaokun-usbc-ss",&ss,sizeof(ss));
++  PE_parse_boot_argn("gaokun-usbc",&external,sizeof(external));
++  bool gotInfo=readEcInfo(info);
++  gaokun_standby::LidDebounce lidDebounce{};
++  unsigned failures=0;
++  for(unsigned tick=0;;++tick) {
++    if(ss==1 && external==1 && mask && mask<=3)refreshUsbOrientation(mask);
++    uint8_t lid=0;
++    if(g_ec.ecReadByte(EC_LID_STATE,&lid)) {
++      g_ecErrs=g_ecErrs+1;
++      ++failures;
++      if(failures>=3U && g_ecStage!=-6){
++        lidDebounce.resetPending();
++        g_battery->clearEstimate();
++        g_ecStage=-6;
+       }
++      // Keep polling with bounded backoff so lid open/close always recovers after a transient EC fault.
++      IOSleep(gaokun_standby::ecBackoffMs(failures));
++      continue;
+     }
 -
 -    if (lidValid) {
 -      if (!lidInit) {
@@ -240,7 +442,25 @@
 -      } else {
 -        if (curLid == pendingLid) {
 -          ++pendingCount;
--        } else {
++    const bool recovered = (g_ecStage == -6);
++    failures=0;
++    if (recovered) g_ecStage = g_battery->isPublished() ? 4 : 3;
++    __atomic_store_n(&g_lidRaw, lid, __ATOMIC_RELEASE);
++    const bool rawClosed = ((lid >> 1) & 1U) == 0U;
++    const auto action = lidDebounce.observe(rawClosed);
++    const uint32_t open = lidDebounce.stableClosed ? 0U : 1U;
++    __atomic_store_n(&g_lidOpen, open, __ATOMIC_RELEASE);
++    const bool changed = action != gaokun_standby::ClamshellAction::None;
++    if(changed) {
++      __atomic_add_fetch(&g_lidEvents, 1U, __ATOMIC_ACQ_REL);
++      if (g_lidActionEnabled != 0U) {
++        constexpr uint32_t kSetValue = 1U << 16;
++        IOPMrootDomain *root = IOService::getPMRootDomain();
++        if (action == gaokun_standby::ClamshellAction::Closed) {
++          if (root) root->receivePowerNotification(kIOPMClamshellClosed);
++          gaokun_backlight_set_lid(true);
++          IOLog("GaokunEC: clamshell closed\n");
+         } else {
 -          pendingLid = curLid;
 -          pendingCount = 1U;
 -        }
@@ -272,9 +492,12 @@
 -              gaokun_buttons_inject_power_tap();
 -            }
 -          }
--        }
--      }
--    }
++          gaokun_backlight_set_lid(false);
++          if (root) root->receivePowerNotification(kIOPMClamshellOpened | kSetValue);
++          IOLog("GaokunEC: clamshell opened\n");
+         }
+       }
+     }
 -
 -    if (lockRetryTicks > 0U) {
 -      --lockRetryTicks;
@@ -284,38 +507,30 @@
 -        printf("GaokunEC: lid still CLOSED & lit -> retry lock\n");
 -        gaokun_buttons_inject_power_tap();
 -      }
--    }
++    if(!(tick%20) || changed || recovered) {
++      EcSnapshot now{};
++      if(!gotInfo) gotInfo=readEcInfo(info);
++      now.designMah=info.designMah;
++      now.designMv=info.designMv;
++      now.cycles=info.cycles;
++      if(readEcStatus(now) && (!now.present || (now.percent<=100 && now.voltageMv && now.fullMah))) {
++        if (!now.present) { gotInfo = false; info = {}; }
++        now.lidOpen = !lidDebounce.stableClosed;
++        g_snap=now;
++        g_battery->publishSnapshot(now);
++      } else g_battery->clearEstimate();
+     }
 -
 -    ++tick;
 -    IOSleep(150);
--  }
--}
++    IOSleep(250);
+   }
++  thread_terminate(current_thread());
++}
+ }
 -
 -} // namespace
 -
-+      failures=0;
-+      unsigned open=(lid>>1)&1;
-+      bool changed=haveLid && open!=g_lidOpen;
-+      if(changed) g_lidEvents=g_lidEvents+1;
-+      g_lidOpen=open;
-+      haveLid=true;
-+      if(!(tick%20) || changed) {
-+        EcSnapshot now{};
-+        if(!gotInfo) gotInfo=readEcInfo(info);
-+        now.designMah=info.designMah;
-+        now.designMv=info.designMv;
-+        now.cycles=info.cycles;
-+        if(readEcStatus(now) && (!now.present || (now.percent<=100 && now.voltageMv && now.fullMah))) {
-+          g_snap=now;
-+          g_battery->publishSnapshot(now);
-+        } else g_battery->clearEstimate();
-+      }
-+    }
-+    IOSleep(250);
-+  }
-+  thread_terminate(current_thread());
-+}
-+}
  extern "C" {
 -
  void gaokun_ec_battery_probe(void) {
@@ -329,8 +544,20 @@
 -    thread_deallocate(th);
 -  } else {
 -    g_ecStage = -5;
--  }
--}
++  unsigned en=0;
++  if(!PE_parse_boot_argn("gaokun-ec",&en,sizeof(en)) || en!=1 || g_ecStage)return;
++  unsigned extra=0;
++  g_ecInfo=PE_parse_boot_argn("gaokun-ec-info",&extra,sizeof(extra)) && extra==1;
++  PE_parse_boot_argn("gaokun-lid",&g_lidActionEnabled,sizeof(g_lidActionEnabled));
++  if (!__atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE)) {
++    IOLock *lock = IOLockAlloc();
++    if (lock) __atomic_store_n(&g_telemLock, lock, __ATOMIC_RELEASE);
+   }
++  g_ecStage=1;
++  thread_t th=nullptr;
++  if(kernel_thread_start(ecBatteryThread,nullptr,&th)==KERN_SUCCESS)thread_deallocate(th);
++  else g_ecStage=-5;
+ }
 -
 -void gaokun_ec_diag_print(int sec) {
 -  if (!g_ecStage) return;
@@ -340,30 +567,47 @@
 -         g_snap.capMah, g_snap.fullMah, g_snap.designMah, g_snap.cycles,
 -         g_snap.acOnline ? 1 : 0, g_snap.charging ? 1 : 0, g_snap.lidOpen ? 1 : 0,
 -         g_snap.rawAdp, g_snap.rawBatSt);
--}
++uint32_t gaokun_ec_is_lid_closed(void) {
++  if (g_lidActionEnabled == 0U) return 0U;
++  return ((g_ecStage >= 3 || g_ecStage == -6) && __atomic_load_n(&g_lidOpen, __ATOMIC_ACQUIRE) == 0U) ? 1U : 0U;
+ }
 -
 -uint32_t gaokun_ec_is_lid_open(void) {
 -  return __atomic_load_n(&g_lidOpen, __ATOMIC_ACQUIRE);
--}
++void gaokun_ec_stats(char *s,size_t n) {
++  snprintf(s,n,"EC stage=%d read=%u err=%u pct=%u ac=%u lid=%u edges=%u",
++      g_ecStage,g_ecReads,g_ecErrs,g_snap.percent,unsigned(g_snap.acOnline),g_lidOpen,g_lidEvents);
++}
++int gaokun_ec_usb_orientation(unsigned port, unsigned *state) {
++  if (port > 1 || !state) return -1;
++  const uint32_t value = __atomic_load_n(&g_usbOrientation[port], __ATOMIC_ACQUIRE);
++  if (value == UINT32_MAX) return -2;
++  *state = value;
++  return 0;
++}
++bool gaokun_ec_battery_telemetry(int *tempDeciC, bool *tempValid,
++                                 unsigned *voltageMv, int *currentMa,
++                                 unsigned *percent, bool *acOnline, bool *charging) {
++  IOLock *lock = __atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE);
++  if (!lock) return false;
++  IOLockLock(lock);
++  const EcTelemetry snap = g_telem;
++  IOLockUnlock(lock);
++  if (!snap.valid) return false;
++  if (tempDeciC) *tempDeciC = snap.tempDeciC;
++  if (tempValid) *tempValid = snap.tempValid;
++  if (voltageMv) *voltageMv = snap.voltageMv;
++  if (currentMa) *currentMa = snap.currentMa;
++  if (percent) *percent = snap.percent;
++  if (acOnline) *acOnline = snap.acOnline;
++  if (charging) *charging = snap.charging;
++  return true;
+ }
 -
 -void gaokun_ec_get_hud_lid(uint32_t *lidOpen, uint32_t *lidEvents, uint8_t *lidRaw) {
 -  if (lidOpen) *lidOpen = __atomic_load_n(&g_lidOpen, __ATOMIC_ACQUIRE);
 -  if (lidEvents) *lidEvents = __atomic_load_n(&g_lidEvents, __ATOMIC_ACQUIRE);
 -  if (lidRaw) *lidRaw = __atomic_load_n(&g_lidRaw, __ATOMIC_ACQUIRE);
--}
+ }
 -
 -} // extern "C"
-+  unsigned en=0;
-+  if(!PE_parse_boot_argn("gaokun-ec",&en,sizeof(en)) || en!=1 || g_ecStage)return;
-+  unsigned extra=0;
-+  g_ecInfo=PE_parse_boot_argn("gaokun-ec-info",&extra,sizeof(extra)) && extra==1;
-+  g_ecStage=1;
-+  thread_t th=nullptr;
-+  if(kernel_thread_start(ecBatteryThread,nullptr,&th)==KERN_SUCCESS)thread_deallocate(th);
-+  else g_ecStage=-5;
-+}
-+void gaokun_ec_stats(char *s,size_t n) {
-+  snprintf(s,n,"EC stage=%d read=%u err=%u pct=%u ac=%u lid=%u edges=%u",
-+      g_ecStage,g_ecReads,g_ecErrs,g_snap.percent,unsigned(g_snap.acOnline),g_lidOpen,g_lidEvents);
-+}
-+}

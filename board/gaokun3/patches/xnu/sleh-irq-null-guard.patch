@@ -1,0 +1,46 @@
+Gaokun3 (SC8280XP): guard NULL interrupt_handler in sleh_irq().
+
+Adapted from sqlsec/Snapdragon-Hackintosh#155 and aligned with ArmCpu::parkCore():
+if a stray Group 1 IRQ arrives on a core during early boot before ArmCpu::initCPU()
+registers cdp->interrupt_handler via ml_install_interrupt_handler(), calling through
+NULL triggers a kernel PAC/branch panic.
+
+When cdp->interrupt_handler is NULL, verify the GICv3 system register interface is
+implemented (id_aa64pfr0_el1.GIC != 0) and enabled (ICC_SRE_EL1.SRE == 1), then mask
+ICC_IGRPEN1_EL1 to stop the IRQ storm until ArmCpu::enableGic() re-enables Group 1
+interrupts after installing the handler.
+
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -3142,10 +3142,27 @@ sleh_irq(arm_saved_state_t *state)
+ #if USE_APPLEARMSMP
+ 	PE_handle_ext_interrupt();
+ #else
+ 	/* Run the registered interrupt handler. */
+-	cdp->interrupt_handler(cdp->interrupt_target,
+-	    cdp->interrupt_refCon,
+-	    cdp->interrupt_nub,
+-	    cdp->interrupt_source);
++	if (__probable(cdp->interrupt_handler != NULL)) {
++		cdp->interrupt_handler(cdp->interrupt_target,
++		    cdp->interrupt_refCon,
++		    cdp->interrupt_nub,
++		    cdp->interrupt_source);
++	} else {
++		/*
++		 * Guard against a stray early-boot IRQ arriving before ArmCpu::initCPU()
++		 * installs cdp->interrupt_handler (which would branch through NULL / PAC fail).
++		 * Mask Group 1 IRQs on this CPU interface until ArmCpu::enableGic() re-enables them.
++		 */
++		uint64_t pfr0 = 0;
++		__asm__ volatile ("mrs %0, id_aa64pfr0_el1" : "=r" (pfr0));
++		if (((pfr0 >> 24) & 0xfULL) != 0) {
++			uint64_t sre = 0;
++			__asm__ volatile ("mrs %0, S3_0_C12_C12_5" : "=r" (sre));
++			if ((sre & 1ULL) != 0) {
++				__asm__ volatile ("msr S3_0_C12_C12_7, xzr\n\tisb" ::: "memory");
++			}
++		}
++	}
+ #endif
+ 

@@ -1,0 +1,134 @@
+From: LordCasser <35390821+LordCasser@users.noreply.github.com>
+Subject: [PATCH] gaokun3: answer 5/4 scaled timebase traps in EL0 sync vector
+
+On SC8280XP, the architected counter runs at 19.2 MHz while Darwin userspace
+expects 24 MHz (timebase-hz=24000000, ratio 5/4). Without EL0 counter access,
+every mach_absolute_time() and mach_continuous_time() call traps through the
+full synchronous exception path (~370 ns on gaokun3, making every libmalloc
+alloc/free >256 B take ~450 ns).
+
+Adapted from sqlsec/Snapdragon-Hackintosh PR #150 (0049-x1e-fast-timebase-traps.patch,
+MIT) for gaokun3's timebase-hz path:
+- Intercept MACH_ARM_TRAP_ABSTIME (-3) and MACH_ARM_TRAP_CONTTIME (-4) in
+  el0_synchronous_vector_64_long using only x0/x1 saved on the exception stack,
+  verifying ESR_EL1.EC == ESR_EC_SVC_64 and ml_timebase_fast_trap != 0.
+- Compute floor(CNTVCT_EL0 * 5 / 4) as counter + (counter >> 2), add
+  cpu_base_timebase (and mach_absolutetime_asleep for CONTTIME), and return
+  directly via ERET_NO_STRAIGHT_LINE_SPECULATION without saving full PCB state
+  or toggling native PAC keys.
+- Controlled by boot-arg `timebase-fast-trap=0|1` (default 1 when scale == 5/4).
+- Also fast-path 5/4 in kernel timebase_from_counter().
+
+--- a/osfmk/arm64/genassym.c
++++ b/osfmk/arm64/genassym.c
+@@ -330,6 +330,7 @@
+ #endif
+ 	DECLARE("CPU_NUMBER_GS", offsetof(cpu_data_t, cpu_number));
+ 	DECLARE("CPU_PENDING_AST", offsetof(cpu_data_t, cpu_pending_ast));
++	DECLARE("CPU_BASE_TIMEBASE", offsetof(cpu_data_t, cpu_base_timebase));
+ 	DECLARE("CPU_INT_STATE", offsetof(cpu_data_t, cpu_int_state));
+ 	DECLARE("CPU_USER_DEBUG", offsetof(cpu_data_t, cpu_user_debug));
+ 	DECLARE("CPU_STAT_IRQ", offsetof(cpu_data_t, cpu_stat.irq_ex_cnt));
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -34,6 +34,7 @@
+ #include <arm64/proc_reg.h>
+ #include <pexpert/arm64/board_config.h>
+ #include <mach/exception_types.h>
++#include <mach/arm/traps.h>
+ #include <mach_kdp.h>
+ #include <config_dtrace.h>
+ #include "assym.s"
+@@ -993,7 +994,52 @@
+ 	mov		sp, x1
+ .endmacro
+ 
++#if defined(BCM2837) && !__ARM_KERNEL_PROTECT__
++/*
++ * Fast path for MACH_ARM_TRAP_ABSTIME (-3) and MACH_ARM_TRAP_CONTTIME (-4)
++ * under a 5/4 scaled timebase (24 MHz over 19.2 MHz). Saves only x0/x1 on the
++ * exception stack, validates ESR_EL1.EC == ESR_EC_SVC_64 and the boot-arg-gated
++ * ml_timebase_fast_trap flag, reads CNTVCT_EL0 with interrupts masked, scales
++ * by 5/4 via counter + (counter >> 2), and returns via ERET without touching
++ * user PCB state or toggling SCTLR_EL1 PAC keys.
++ */
++	.align 6
++Lel0_sync_timebase:
++	stp		x0, x1, [sp, #-16]!
++	mrs		x0, ESR_EL1
++	lsr		x0, x0, #ESR_EC_SHIFT
++	cmp		x0, #ESR_EC_SVC_64
++	b.ne	Lel0_sync_timebase_slow
++	adrp	x1, EXT(ml_timebase_fast_trap)@page
++	ldr		w1, [x1, EXT(ml_timebase_fast_trap)@pageoff]
++	cbz		w1, Lel0_sync_timebase_slow
++	mrs		x1, TPIDR_EL1
++	ldr		x1, [x1, ACT_CPUDATAP]
++	ldr		x1, [x1, CPU_BASE_TIMEBASE]
++	mrs		x0, CNTVCT_EL0
++	add		x0, x0, x0, lsr #2
++	add		x0, x0, x1
++	cmn		w16, #-(MACH_ARM_TRAP_CONTTIME)
++	b.ne	1f
++	adrp	x1, EXT(mach_absolutetime_asleep)@page
++	ldr		x1, [x1, EXT(mach_absolutetime_asleep)@pageoff]
++	add		x0, x0, x1
++1:
++	ldr		x1, [sp, #8]
++	add		sp, sp, #16
++	ERET_NO_STRAIGHT_LINE_SPECULATION
++Lel0_sync_timebase_slow:
++	ldp		x0, x1, [sp], #16
++	b		Lel0_sync_common
++#endif /* defined(BCM2837) && !__ARM_KERNEL_PROTECT__ */
++
+ el0_synchronous_vector_64_long:
++#if defined(BCM2837) && !__ARM_KERNEL_PROTECT__
++	cmn		w16, #-(MACH_ARM_TRAP_ABSTIME)
++	ccmn	w16, #-(MACH_ARM_TRAP_CONTTIME), #4, ne
++	b.eq	Lel0_sync_timebase
++Lel0_sync_common:
++#endif /* defined(BCM2837) && !__ARM_KERNEL_PROTECT__ */
+ 	EL0_64_VECTOR	sync
+ 	EL0_64_VECTOR_SWITCH_TO_KERN_STACK
+ 	adrp	x1, EXT(fleh_synchronous)@page			// Load address for fleh
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2726,6 +2726,7 @@
+ uint32_t ml_timebase_scale_num = 1, ml_timebase_scale_den = 1;
+ uint32_t ml_timebase_scale_den_shift = 0;
+ uint64_t ml_timebase_scale_num_inverse = 0;
++uint32_t ml_timebase_fast_trap = 0;
+ 
+ static inline bool
+ timebase_scaled(void)
+@@ -2743,6 +2744,9 @@
+ 	if (__probable(num == den)) {
+ 		return counter;
+ 	}
++	if (__probable(num == 5 && den == 4)) {
++		return counter + (counter >> 2);
++	}
+ 	if (__probable(shift != TIMEBASE_SCALE_NO_SHIFT)) {
+ 		/* den is 1 << shift: the quotient is a shift and the remainder a mask. */
+ 		return (counter >> shift) * num + (((counter & (den - 1)) * num) >> shift);
+--- a/pexpert/arm/pe_identify_machine.c
++++ b/pexpert/arm/pe_identify_machine.c
+@@ -42,6 +42,7 @@
+ extern uint32_t ml_timebase_scale_num, ml_timebase_scale_den;
+ extern uint32_t ml_timebase_scale_den_shift;            /* log2(den), or 64 when den is not a power of two */
+ extern uint64_t ml_timebase_scale_num_inverse;          /* ceil(2^64 / num), or 0 when num is 1 */
++extern uint32_t ml_timebase_fast_trap;
+ static void
+ native_virtual_timebase(void)
+ {
+@@ -71,6 +72,9 @@
+ 	ml_timebase_scale_num_inverse = num > 1 ? UINT64_MAX / num + 1 : 0;
+ 	ml_timebase_scale_num = num;
+ 	ml_timebase_scale_den = den;
++	uint32_t fast_trap = 1;
++	(void)PE_parse_boot_argn("timebase-fast-trap", &fast_trap, sizeof(fast_trap));
++	ml_timebase_fast_trap = (fast_trap != 0 && num == 5 && den == 4) ? 1u : 0u;
+ 	gPEClockFrequencyInfo.timebase_frequency_hz = target;
+ }
+ 

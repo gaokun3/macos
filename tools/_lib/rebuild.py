@@ -121,6 +121,9 @@ def armcpu():
         suffix += "-" + digest(cover)[:12]
         cpu8 = Z / "patches/armcpu/cpu8.patch"
         suffix += "-" + digest(cpu8)[:12]
+        spi_spread = Z / "patches/armcpu/spi-spread.patch"
+        spi_header = Z / "patches/armcpu/GaokunSpiSpread.h"
+        suffix += "-" + digest(spi_spread)[:12] + digest(spi_header)[:12]
     if ordered:
         suffix += "-" + digest(ordered)[:12]
     dest = C / (
@@ -139,6 +142,8 @@ def armcpu():
         if cover:
             run("git", "apply", "--no-index", cover, cwd=stage)
             run("git", "apply", "--no-index", cpu8, cwd=stage)
+            shutil.copyfile(spi_header, stage / spi_header.name)
+            run("git", "apply", "--no-index", spi_spread, cwd=stage)
         if not dest.exists():
             stage.rename(dest)
         else:
@@ -288,7 +293,125 @@ def purge_non_posix_xnu_version(obj_dir):
             (obj_dir / name).unlink(missing_ok=True)
 
 
-def kernel(*, prepared=False):
+XNU_ASSERTION_STAMP = ".xnu-assertions-mode"
+XNU_MACH_ASSERT_HEADERS = (
+    "osfmk/DEVELOPMENT/mach_assert.h",
+    "bsd/DEVELOPMENT/mach_assert.h",
+    "iokit/DEVELOPMENT/mach_assert.h",
+)
+XNU_IOKIT_CFLAGS = "iokit/DEVELOPMENT/.CFLAGS"
+XNU_BSD_CFLAGS = "bsd/DEVELOPMENT/.CFLAGS"
+_MACH_ASSERT_LINE_RE = re.compile(r"^#define\s+MACH_ASSERT\s+([01])\s*$", re.MULTILINE)
+
+
+def series_entries(series_path):
+    if not series_path.is_file():
+        return []
+    return [
+        line.strip()
+        for line in series_path.read_text().splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
+def assertions_enabled_for_series(series_path):
+    return "dev-no-assertions.patch" not in series_entries(series_path)
+
+
+def detected_xnu_assertion_mode(obj_dir):
+    """Return '1' (assertions on), '0' (assertions off), or None if absent/mixed."""
+    if not obj_dir.is_dir():
+        return None
+    stamp = obj_dir / XNU_ASSERTION_STAMP
+    if not stamp.is_file():
+        return None
+    val = stamp.read_text().strip()
+    if val not in ("0", "1"):
+        return None
+    modes = {val}
+    for rel in XNU_MACH_ASSERT_HEADERS:
+        hdr = obj_dir / rel
+        if not hdr.is_file():
+            return None
+        m = _MACH_ASSERT_LINE_RE.search(hdr.read_text(errors="replace"))
+        if not m:
+            return None
+        modes.add(m.group(1))
+    iokit_cf = obj_dir / XNU_IOKIT_CFLAGS
+    if not iokit_cf.is_file():
+        return None
+    iokit_text = iokit_cf.read_text(errors="replace")
+    has_io1 = "-DIOASSERT=1" in iokit_text
+    has_io0 = "-DIOASSERT=0" in iokit_text
+    if has_io1 == has_io0:
+        return None
+    modes.add("1" if has_io1 else "0")
+    bsd_cf = obj_dir / XNU_BSD_CFLAGS
+    if not bsd_cf.is_file():
+        return None
+    bsd_text = bsd_cf.read_text(errors="replace")
+    modes.add("1" if "-DPROC_REF_DEBUG" in bsd_text else "0")
+    return next(iter(modes)) if len(modes) == 1 else None
+
+
+def sync_xnu_assertion_mode(xnu_build_dir, *, assertions):
+    """Purge cached XNU objects/headers when switching assertion modes."""
+    expected = "1" if assertions else "0"
+    ios_obj = xnu_build_dir / "ios-obj/DEVELOPMENT_ARM64_BCM2837"
+    host_obj = xnu_build_dir / "obj/DEVELOPMENT_ARM64_BCM2837"
+    if not ios_obj.exists():
+        return False
+    if detected_xnu_assertion_mode(ios_obj) == expected:
+        return False
+    shutil.rmtree(ios_obj)
+    if host_obj.exists():
+        shutil.rmtree(host_obj)
+    for stale in (
+        xnu_build_dir / "ios-obj/.mach_kernel.timestamp",
+        xnu_build_dir / "ios-obj/.symbolset.timestamp",
+    ):
+        stale.unlink(missing_ok=True)
+    return True
+
+
+def verify_xnu_assertion_artifacts(obj_dir, *, assertions):
+    """Verify generated XNU assertion headers and compiler flags match the selected mode."""
+    expected = 1 if assertions else 0
+    for rel in XNU_MACH_ASSERT_HEADERS:
+        hdr = obj_dir / rel
+        require(hdr.is_file(), f"missing generated {rel}")
+        m = _MACH_ASSERT_LINE_RE.search(hdr.read_text(errors="replace"))
+        require(
+            m is not None and int(m.group(1)) == expected,
+            f"{rel} has unexpected MACH_ASSERT (expected {expected})",
+        )
+    iokit_cf = obj_dir / XNU_IOKIT_CFLAGS
+    require(iokit_cf.is_file(), f"missing {XNU_IOKIT_CFLAGS}")
+    iokit_text = iokit_cf.read_text(errors="replace")
+    require(
+        f"-DIOASSERT={expected}" in iokit_text
+        and f"-DIOASSERT={1 - expected}" not in iokit_text,
+        f"{XNU_IOKIT_CFLAGS} has unexpected IOASSERT (expected {expected})",
+    )
+    bsd_cf = obj_dir / XNU_BSD_CFLAGS
+    require(bsd_cf.is_file(), f"missing {XNU_BSD_CFLAGS}")
+    bsd_text = bsd_cf.read_text(errors="replace")
+    require(
+        ("-DPROC_REF_DEBUG" in bsd_text) == bool(assertions),
+        f"{XNU_BSD_CFLAGS} has unexpected PROC_REF_DEBUG (expected {bool(assertions)})",
+    )
+    (obj_dir / XNU_ASSERTION_STAMP).write_text(f"{expected}\n")
+    return {
+        "xnu_assertions": bool(assertions),
+        "xnu_assertion_flags": {
+            "mach_assert": expected,
+            "ioassert": expected,
+            "proc_ref_debug": bool(assertions),
+        },
+    }
+
+
+def kernel(*, prepared=False, assertions=None):
     if not prepared:
         configure()
     check_adt()
@@ -298,7 +421,24 @@ def kernel(*, prepared=False):
         if os.environ.get("GK3_SCALE_VM") == "1" or os.environ.get("GK3_DEVICE") == "1"
         else None
     )
-    purge_non_posix_xnu_version(T / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837")
+    series = Z / "patches/xnu/series"
+    series_assertions = assertions_enabled_for_series(series)
+    if assertions is None:
+        assertions = series_assertions
+    else:
+        require(
+            bool(assertions) == series_assertions,
+            "XNU patch series disagrees with requested assertions mode",
+        )
+    xnu_build = T / "build/xnu"
+    ios_obj = xnu_build / "ios-obj/DEVELOPMENT_ARM64_BCM2837"
+    if sync_xnu_assertion_mode(xnu_build, assertions=assertions):
+        print(
+            f"[rebuild] switched XNU assertion mode to {'enabled' if assertions else 'disabled'}; "
+            "purged cached DEVELOPMENT_ARM64_BCM2837 objects/headers for clean regeneration",
+            flush=True,
+        )
+    purge_non_posix_xnu_version(ios_obj)
     run(
         U / "unixnu",
         "kernel",
@@ -325,7 +465,8 @@ def kernel(*, prepared=False):
     require(
         (T / "drivers/ArmCpu").resolve() == cpu.resolve(), "incorrect ArmCpu selected"
     )
-    print(json.dumps(inspect_kernel(), indent=2))
+    verify_xnu_assertion_artifacts(ios_obj, assertions=assertions)
+    print(json.dumps(inspect_kernel(assertions=assertions), indent=2))
 
 
 def build_loader():
@@ -491,7 +632,7 @@ def check_adt():
     }
 
 
-def inspect_kernel():
+def inspect_kernel(*, assertions=None):
     report = json.loads((S / "kernel/kernel.json").read_text())
     require(
         report["inputs"]["kernelcache_sha256"]
@@ -506,9 +647,16 @@ def inspect_kernel():
         "bad kernel report",
     )
     require(not report["missing"] and not report["stubbed"], "prelink unresolved")
-    asm = (
-        T / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/assym.s"
-    ).read_text()
+    obj_dir = T / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"
+    if assertions is None:
+        detected = detected_xnu_assertion_mode(obj_dir)
+        assertions = (
+            assertions_enabled_for_series(Z / "patches/xnu/series")
+            if detected is None
+            else (detected == "1")
+        )
+    assertion_meta = verify_xnu_assertion_artifacts(obj_dir, assertions=assertions)
+    asm = (obj_dir / "osfmk/DEVELOPMENT/assym.s").read_text()
     for name, value in [("PGBYTES", 16384), ("PGSHIFT", 14)]:
         require(re.search(rf"^#define\s+{name}\s+{value}$", asm, re.MULTILINE), name)
     nm = read("/opt/homebrew/opt/llvm/bin/llvm-nm", "--defined-only", KERNEL)
@@ -546,6 +694,7 @@ def inspect_kernel():
         "prelink_stubs": len(report["stubbed"]),
         "runtime_qualified": report["runtime_qualified"],
         "prelink_loadable": report["loadable"],
+        **assertion_meta,
         "symbols": {n: symbols[n] for n in needed},
         "board_adt": check_adt(),
     }

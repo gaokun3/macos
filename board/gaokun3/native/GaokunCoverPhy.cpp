@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // GaokunR3Support/GaokunUsbXhci.cpp 1821-2010, linux gcc-sc8280xp.c,
-// phy-qcom-snps-femto-v2.c and dwc3-qcom.c. Only the internal MP block.
-// Preserve the boot DMA route. Do not map the APPS SMMU or Type-C PHYs.
+// phy-qcom-snps-femto-v2.c and dwc3-qcom.c. MP and external USB-C.
+// Preserve the boot DMA route. Never change the APPS SMMU here.
+#include <pexpert/pexpert.h>
 #include "GaokunUsb.h"
 extern "C" int gaokun_cover_supply(void);
 extern "C" void gaokun_usb_checkpoint(void);
+extern "C" int gaokun_ec_usb_orientation(unsigned,unsigned *) __attribute__((weak_import));
 namespace gkusb {
 namespace {
 struct Registers:Window {
@@ -153,5 +155,377 @@ int prepareCoverHost() {
            core.readPair(erstba+d)||(core.readPair(erdp+d)&~15ull))return -131;
     }
     return 0;
+}
+
+namespace {
+struct QmpWrite { unsigned off; uint8_t value; };
+constexpr unsigned kGccBase=0x100000, kGccSpan=0xc0000;
+constexpr unsigned kQmpBase[2]={0x088eb000,0x08903000};
+constexpr unsigned kQscrBase[2]={0x0a6f8800,0x0a8f8800};
+constexpr unsigned kGccPhy[2]={0x0f000,0x10000};
+constexpr unsigned kGccRef[2]={0x8c02c,0x8c010};
+// sc8280xp.dtsi: usb_0_qmpphy resets = GCC_USB3_PHY_PRIM_BCR (0x50000),
+// GCC_USB4_DP_PHY_PRIM_BCR (0x4a008); usb_1_qmpphy = GCC_USB3_PHY_SEC_BCR
+// (0x5000c), GCC_USB4_1_DP_PHY_PRIM_BCR (0xb9020).
+constexpr unsigned kGccBcrPhy[2]={0x50000,0x5000c};
+constexpr unsigned kGccBcrCom[2]={0x4a008,0xb9020};
+
+// sc8280xp_usb43dp_phy_cfg from the pinned Linux tree.  The PCS table keeps
+// the SC8280XP values, rather than the newer X1E tuning values.
+constexpr QmpWrite kSerdes[]={
+    {0x010,0x01},{0x01c,0x31},{0x020,0x01},{0x024,0xfd},{0x028,0x0d},
+    {0x030,0xfd},{0x034,0x0d},{0x050,0x0a},{0x074,0x02},{0x078,0x02},
+    {0x07c,0x16},{0x080,0x16},{0x084,0x36},{0x088,0x36},{0x094,0x1a},
+    {0x0a4,0x04},{0x0ac,0x14},{0x0b0,0x34},{0x0b4,0x34},{0x0b8,0x82},
+    {0x0bc,0x04},{0x0c0,0x01},{0x0c4,0x04},{0x0c8,0x01},{0x0cc,0x55},
+    {0x0d0,0xd5},{0x0d4,0x05},{0x0d8,0x55},{0x0dc,0xd5},{0x0e0,0x05},
+    {0x10c,0x02},{0x110,0xd4},{0x114,0x00},{0x118,0xd4},{0x11c,0x00},
+    {0x158,0x13},{0x15c,0x00},{0x168,0x0a},{0x16c,0x04},{0x174,0x60},
+    {0x17c,0x76},{0x058,0xff},{0x0ec,0x20},{0x0f4,0x20},{0x124,0x00},
+    {0x134,0x01},{0x184,0x0a}
+};
+constexpr QmpWrite kTx[]={
+    {0x078,0x05},{0x07c,0xc2},{0x080,0x10},{0x030,0x1f},{0x034,0x0a}
+};
+constexpr QmpWrite kRx[]={
+    {0x1ec,0x04},{0x1f4,0x0e},{0x1e8,0x00},
+    {0x228,0xd2},{0x22c,0xd2},{0x230,0xdb},{0x234,0x21},
+    {0x238,0x3f},{0x23c,0x80},{0x240,0x45},{0x244,0x00},
+    {0x248,0x6b},{0x24c,0x63},{0x250,0xb6},{0x254,0x23},
+    {0x258,0x35},{0x25c,0x30},{0x260,0x8e},{0x264,0x00},
+    {0x130,0x00},{0x138,0x80},{0x140,0x1b},{0x294,0x38},
+    {0x0bc,0x15},{0x088,0x0a},{0x13c,0x7c},{0x198,0x00},
+    {0x1a0,0x0d},{0x178,0x00},{0x154,0x45},{0x1bc,0x09},
+    {0x0a4,0x09},{0x0b4,0x05},{0x310,0x3f}
+};
+constexpr QmpWrite kPcs[]={
+    {0x190,0xe7},{0x194,0x03},{0x0c4,0xc4},{0x0c8,0x89},
+    {0x0cc,0x20},{0x0d8,0x13},{0x0dc,0x21},{0x188,0x33},
+    {0x1b0,0x0a},{0x1c0,0xd4},{0x1c4,0x30},{0x1d0,0x0c},
+    {0x1dc,0x4b},{0x1ec,0x10}
+};
+// V5 USB3-specific PCS registers live at usb3_pcs_usb (0x1700), not pcs (0x1400).
+// Keeping them off 0x1400 avoids aliasing PCS_SW_RESET (0x1400+0) and properly
+// programs LFPS / Gen2 RXEQ DFE / POWER_STATE_CONFIG1 on 0x1700.
+constexpr QmpWrite kPcsUsb[]={{0x018,0xf8},{0x03c,0x07},{0x000,0x68}};
+static_assert([]() constexpr {
+    for(auto r:kPcs) if(!r.off)return false;
+    return true;
+}(), "PCS setup cannot release SW_RESET");
+constexpr unsigned kSwReset=0x04, kPowerDown=0x08, kTypec=0x10,
+                   kResetOverride=0x1c, kPhyMode=0x00, kSwi=0x0c;
+constexpr unsigned kPcsReset=0x000, kPcsStatus=0x014,
+                   kPcsPowerDown=0x040, kPcsStart=0x044;
+constexpr unsigned kPhystatus=1u<<6;
+constexpr unsigned kUsb3Mode=1u, kSwUsb3Reset=1u<<2, kSwUsb3ResetMux=1u<<3,
+                   kSwPortselectMux=1u<<1, kSwPortselectVal=1u;
+
+bool qwrite(Window &w,unsigned off,uint32_t value) {
+    if(!w.ptr || (off&3) || off>=w.length)return false;
+    w.ptr[off/4]=value;
+    __asm__ volatile("dsb sy":::"memory");
+    return true;
+}
+bool qset(Window &w,unsigned off,uint32_t bits) {
+    uint32_t value=w.read(off);
+    return value!=UINT32_MAX && qwrite(w,off,value|bits);
+}
+bool qclear(Window &w,unsigned off,uint32_t bits) {
+    uint32_t value=w.read(off);
+    return value!=UINT32_MAX && qwrite(w,off,value&~bits);
+}
+bool qwait(Window &w,unsigned off,uint32_t mask,uint32_t value,unsigned n=500) {
+    for(unsigned i=0;i<n;++i) {
+        uint32_t v=w.read(off);
+        if(v!=UINT32_MAX && (v&mask)==value)return true;
+        IODelay(10);
+    }
+    return false;
+}
+bool ecOrientation(unsigned index,unsigned &state) {
+    state=UINT32_MAX;
+    if(!gaokun_ec_usb_orientation)return false;
+    unsigned value=UINT32_MAX;
+    if(gaokun_ec_usb_orientation(index,&value) || (value!=1u && value!=3u))return false;
+    state=value;
+    return true;
+}
+bool qmpMap(Window &qmp,unsigned index,bool readOnly) {
+    return index<2 && qmp.open(kQmpBase[index],0x4000,readOnly);
+}
+bool qmpResetBcr(Window &gcc,unsigned index) {
+    if(index>=2)return false;
+    if(!qset(gcc,kGccBcrPhy[index],1u))return false;
+    const bool asserted=qset(gcc,kGccBcrCom[index],1u);
+    IODelay(20);
+    const bool phy=qclear(gcc,kGccBcrPhy[index],1u);
+    const bool com=asserted && qclear(gcc,kGccBcrCom[index],1u);
+    if(!phy || !com)return false;
+    IODelay(20);
+    return !(gcc.read(kGccBcrPhy[index])&1u) && !(gcc.read(kGccBcrCom[index])&1u);
+}
+bool qmpOrientation(Window &qmp,unsigned state) {
+    const uint32_t value=kSwPortselectMux|((state&2u)?kSwPortselectVal:0u);
+    const auto old=qmp.read(kTypec);
+    // Gaokun's QMP bridge can mirror the low byte across all four lanes
+    // (0x02020202 for normal). Only SW_PORTSELECT_MUX/VAL are ours.
+    if(old==UINT32_MAX || !qwrite(qmp,kTypec,(old&~3u)|value))return false;
+    const auto actual=qmp.read(kTypec);
+    return actual!=UINT32_MAX && (actual&3u)==value;
+}
+bool qmpInit(Window &gcc,unsigned index,Window &qmp,unsigned state,unsigned *failStep=nullptr) {
+    auto fail=[&](unsigned s){ if(failStep)*failStep=s; return false; };
+    const unsigned txa=0x400, rxa=0x600, txb=0xa00, rxb=0xc00,
+                   serdes=0x1000, pcs=0x1400, pcsUsb=0x1700;
+    const unsigned allResets=(1u<<1)|(1u<<0)|kSwUsb3ResetMux|kSwUsb3Reset|(1u<<5)|(1u<<4);
+    if(!qmpResetBcr(gcc,index))return fail(1);
+    if(!qset(qmp,kPowerDown,1u) || !qset(qmp,kResetOverride,allResets))return fail(2);
+    if(!qmpOrientation(qmp,state))return fail(3);
+    if(!qwrite(qmp,kPhyMode,kUsb3Mode) ||
+       !qclear(qmp,kResetOverride,kSwUsb3ResetMux|kSwUsb3Reset) ||
+       !qclear(qmp,kSwi,0x03) || !qclear(qmp,kSwReset,1u))return fail(4);
+    if(!qset(qmp,pcs+kPcsPowerDown,1u))return fail(5);
+    for(auto r:kSerdes)if(!qwrite(qmp,serdes+r.off,r.value))return fail(6);
+    for(auto r:kTx)if(!qwrite(qmp,txa+r.off,r.value)||!qwrite(qmp,txb+r.off,r.value))return fail(6);
+    for(auto r:kRx)if(!qwrite(qmp,rxa+r.off,r.value)||!qwrite(qmp,rxb+r.off,r.value))return fail(6);
+    // Separate A/B: never enable the upstream tuning implicitly.
+    unsigned tune=0;
+    PE_parse_boot_argn("gk-pcs",&tune,sizeof(tune));
+    for(auto r:kPcs) {
+        unsigned v=r.value;
+        if(tune==1) {
+            // torvalds/linux a79543c10b20 sc8280xp_usb43dp_pcs_tbl
+            switch(r.off) {
+                case 0x0c4:v=0xd0;break;
+                case 0x0c8:v=0x07;break;
+                case 0x188:v=0xaa;break;
+                case 0x1c0:v=0x88;break;
+                case 0x1c4:v=0x13;break;
+            }
+        }
+        if(!qwrite(qmp,pcs+r.off,v))return fail(6);
+    }
+    for(auto r:kPcsUsb)if(!qwrite(qmp,pcsUsb+r.off,r.value))return fail(6);
+    gaokun_usb_log("GK3USBC-PCS c%u pcsusb tune=%u",index,unsigned(tune==1));
+    IODelay(20);
+    if(!qclear(qmp,pcs+kPcsReset,1u) || !qset(qmp,pcs+kPcsStart,3u))return fail(7);
+    if(!qwait(qmp,pcs+kPcsStatus,kPhystatus,0,3000))return fail(8);
+    return true;
+}
+// QMP V5 latches TYPEC_CTRL only across a COM/PCS reset cycle (matching Linux
+// phy-qcom-qmp-combo.c qmp_combo_typec_switch_set).
+bool qmpReinitOrientation(Window &gcc,unsigned index,Window &qmp,unsigned state,unsigned *failStep=nullptr) {
+    constexpr unsigned pcs=0x1400;
+    (void)qset(qmp,pcs+kPcsReset,1u);
+    (void)qclear(qmp,pcs+kPcsStart,3u);
+    (void)qclear(qmp,pcs+kPcsPowerDown,1u);
+    (void)qclear(qmp,kPowerDown,1u);
+    (void)qset(qmp,kSwReset,1u);
+    return qmpInit(gcc,index,qmp,state,failStep);
+}
+// Track only the branch enables acquired by this call. Never power-cycle
+// the DWC3 GDSC or change shared NoC votes under a working USB2 host.
+struct ClockVotes {
+    Window &gcc;
+    unsigned acquired[4]{}, count=0;
+    bool enable(unsigned off,bool pipe=false) {
+        const auto old=gcc.read(off);
+        if(old==UINT32_MAX)return false;
+        if(!(old&1u)) {
+            if(count>=4 || !qwrite(gcc,off,old|1u))return false;
+            acquired[count++]=off;
+        }
+        // SC8280XP PIPE is BRANCH_HALT_DELAY. The PHY supplies this
+        // clock, so polling CLK_OFF before PCS_START can deadlock.
+        if(pipe) {
+            IODelay(10);
+            const auto v=gcc.read(off);
+            return v!=UINT32_MAX && (v&1u);
+        }
+        return qwait(gcc,off,(1u<<31)|1u,1u);
+    }
+    ~ClockVotes() {
+        while(count)qclear(gcc,acquired[--count],1u);
+    }
+};
+
+bool freeSsLane(const Window &core) {
+    // PORTSC2 is the SuperSpeed companion. Never flip a live, training,
+    // resetting or suspended link, even if PED is temporarily zero.
+    const auto p=core.read(portsc(2));
+    const unsigned pls=(p>>5)&15u;
+    return (p&((1u<<31)|(1u<<4)|(1u<<3)|3u))==0 && (pls==5 || pls==4);
+}
+bool usbHost(const Window &core) {
+    return core.read(0xc120)==0x33313130u && (core.read(0xc110)&0x3800)==0x1000 &&
+           core.read(4)==0x02000340 && !(core.read(sts)&fatal);
+}
+bool selectPipe(Window &scratch,unsigned value) {
+    constexpr unsigned disable=1u<<8,sel=9;
+    const auto old=scratch.read(8);
+    if(old==UINT32_MAX || (old&disable))return false;
+    if((old&sel)==value)return true;
+    if(!qwrite(scratch,8,old|disable))return false;
+    IODelay(100);
+    const auto wanted=(old&~sel)|value;
+    qwrite(scratch,8,wanted|disable);
+    IODelay(100);
+    qwrite(scratch,8,wanted);
+    return (scratch.read(8)&(disable|sel))==value;
+}
+}
+
+int prepareExternalUsbC(unsigned index,Window &core,char *diag,size_t diagLen) {
+    if(index>=2 || !usbHost(core) || (core.read(cmd)&3u) || !(core.read(sts)&1u))return -1;
+    Window gcc,qmp,scratch;
+    if(!gcc.open(kGccBase,kGccSpan,false) ||
+       !scratch.open(kQscrBase[index],0x400,false))return -2;
+    const auto b=kGccPhy[index];
+    const auto pipe=core.read(0xc2c0),gctl0=core.read(0xc110),guctl10=core.read(0xc11c);
+    const auto oldSel=scratch.read(8),mux=gcc.read(b+0x60),mux64=gcc.read(b+0x64);
+    const auto resetPhy=gcc.read(kGccBcrPhy[index]),resetCom=gcc.read(kGccBcrCom[index]);
+    if(resetPhy==UINT32_MAX || resetCom==UINT32_MAX)return -3;
+    const unsigned bcrPhy=resetPhy&1u,bcrCom=resetCom&1u;
+    if(pipe==UINT32_MAX || gctl0==UINT32_MAX || guctl10==UINT32_MAX ||
+       oldSel==UINT32_MAX || mux==UINT32_MAX || mux64==UINT32_MAX ||
+       (oldSel&0x100) || ((mux&3u)!=0 && (mux&3u)!=2))return -3;
+    ClockVotes votes{gcc};
+    if(!votes.enable(b+0x54) || !votes.enable(kGccRef[index]) ||
+       !votes.enable(b+0x58) || !qmpMap(qmp,index,false))return -4;
+    const unsigned offsets[]={kPhyMode,kTypec,kPowerDown,kResetOverride,kSwi,kSwReset,
+                             0x1400+kPcsPowerDown,0x1400+kPcsReset,0x1400+kPcsStart};
+    unsigned saved[sizeof(offsets)/sizeof(offsets[0])]{};
+    for(unsigned i=0;i<sizeof(saved)/sizeof(saved[0]);i++) {
+        saved[i]=qmp.read(offsets[i]);
+        if(saved[i]==UINT32_MAX)return -5;
+    }
+    if(saved[0]&6u)return -6; // DP / USB4 owns the combo block
+    unsigned state=0;
+    const bool hasEc=ecOrientation(index,state);
+    if(!hasEc)state=(saved[1]&1u)?3u:1u;
+    const bool running=!bcrPhy && !bcrCom && (saved[8]&3u)==3u && !(saved[7]&1u) &&
+                       !(qmp.read(0x1400+kPcsStatus)&kPhystatus);
+    const bool inherited=running && (saved[0]&kUsb3Mode);
+    const bool ready=inherited && !(oldSel&9u) && !(mux&3u) && !(mux64&3u) &&
+                     !(pipe&((1u<<31)|(1u<<17)));
+    const bool idle=freeSsLane(core);
+    const bool needReinit=inherited && idle && idleCompanion(core.read(portsc(1))) && hasEc &&
+        (saved[1]&3u)!=(kSwPortselectMux|(state>>1));
+    if(!ready && (!idle || !idleCompanion(core.read(portsc(1)))))return -7;
+    if(!votes.enable(b+0x5c,true))return -8;
+    auto applyGen1=[&]() {
+        unsigned gen1=0;
+        if(!PE_parse_boot_argn("gaokun-usbc-gen1",&gen1,sizeof(gen1)) || gen1!=1)return 0;
+        if(!freeSsLane(core))return -1;
+        const auto llu=core.read(0xd024);
+        if(llu==UINT32_MAX || !qwrite(core,0xd024,llu|(1u<<10)))return -1;
+        const auto v=core.read(0xd024);
+        return v!=UINT32_MAX && (v&(1u<<10)) ? 1 : -1;
+    };
+    if(ready && !needReinit) {
+        const int gen=applyGen1();
+        votes.count=0;
+        if(diag && diagLen)
+            snprintf(diag,diagLen,"inh,ori=%u,ec=%u,gen1=%d",saved[1]&1u,unsigned(hasEc),gen);
+        return 0;
+    }
+    // Don't replace the working UTMI source until the PHY reports ready.
+    // Match Linux dwc3_ss_phy_setup + GaokunUsbStore dwc3HostQuirks: clear
+    // PHYSOFTRST/UX_EXIT_PX/DEPOCHANGE/SUSPHY and assert DISRXDETINP3.
+    const unsigned wantedPipe=(pipe&~((1u<<31)|(1u<<27)|(1u<<18)|(1u<<17)))|(1u<<28);
+    const unsigned wantedGctl=(gctl0&~((3u<<12)|(1u<<11)|(3u<<4)|(1u<<3)))|
+                              (1u<<12)|(1u<<2)|1u;
+    const unsigned wantedGuctl1=(guctl10&~(1u<<26))|(1u<<17)|(1u<<10);
+    int rc=-9;
+    unsigned failStep=0;
+    const bool phyOk=needReinit ? qmpReinitOrientation(gcc,index,qmp,state,&failStep) :
+        (inherited || qmpInit(gcc,index,qmp,state,&failStep));
+    if(phyOk) {
+        rc=-10;
+        // Pulse GCTL.CORESOFTRESET + GUSB3PIPECTL.PHYSOFTRST across the
+        // UTMI->PIPE clock switch so DWC3 SS MAC/link locks to QMP PIPE.
+        (void)qwrite(core,0xc110,gctl0|(1u<<11));
+        (void)qwrite(core,0xc2c0,wantedPipe|(1u<<31));
+        IODelay(100);
+        if(qclear(gcc,b+0x64,3u) && !(gcc.read(b+0x64)&3u) &&
+           qclear(gcc,b+0x60,3u) && !(gcc.read(b+0x60)&3u) &&
+           selectPipe(scratch,0) && qwrite(core,0xc2c0,wantedPipe) &&
+           !((core.read(0xc2c0)^wantedPipe)&((1u<<31)|(1u<<17)))) {
+            IOSleep(10);
+            (void)qwrite(core,0xc110,wantedGctl);
+            IOSleep(10);
+            for(unsigned t=0;t<50u && (core.read(sts)&(1u<<11));++t) IOSleep(1);
+            if(usbHost(core) && (core.read(sts)&1u) && !(core.read(0xc110)&(1u<<11)) &&
+               qwrite(core,0xc11c,wantedGuctl1) &&
+               !((core.read(0xc11c)^wantedGuctl1)&((1u<<26)|(1u<<17)|(1u<<10)))) {
+                const int gen=applyGen1();
+                votes.count=0;
+                if(diag && diagLen)
+                    snprintf(diag,diagLen,"pcs=%s,ori=%u,ec=%u,gen1=%d,g=%x,u=%x,p=%x",
+                             inherited && !needReinit ? "reuse" : "pcsusb",
+                             (state>>1)&1u,unsigned(hasEc),gen,gctl0,guctl10,pipe);
+                gaokun_usb_log("GK3USBC-QMP c%u ready ori=%u",index,(state>>1)&1u);
+                return 0;
+            }
+            failStep=9;
+        }
+        qwrite(core,0xc2c0,pipe);
+        qwrite(core,0xc110,gctl0);
+        qwrite(core,0xc11c,guctl10);
+        qwrite(gcc,b+0x60,mux);
+        qwrite(gcc,b+0x64,mux64);
+        selectPipe(scratch,oldSel&9u);
+    }
+    if(diag && diagLen)
+        snprintf(diag,diagLen,"s=%u,st=%x,tc=%x,m=%x,bcr=%u%u,ec=%u",
+                 failStep,qmp.read(0x1400+kPcsStatus),qmp.read(kTypec),saved[0],bcrPhy,bcrCom,unsigned(hasEc));
+    // Recover control state. Analogue tuning tables are not read back.
+    for(unsigned i=sizeof(saved)/sizeof(saved[0]);i>0;--i)
+        qwrite(qmp,offsets[i-1],saved[i-1]);
+    qwrite(gcc,kGccBcrPhy[index],resetPhy);
+    qwrite(gcc,kGccBcrCom[index],resetCom);
+    if(gcc.read(kGccBcrPhy[index])!=resetPhy || gcc.read(kGccBcrCom[index])!=resetCom ||
+       core.read(0xc110)!=gctl0 || core.read(0xc11c)!=guctl10 ||
+       (scratch.read(8)&0x109u)!=(oldSel&0x109u) || (gcc.read(b+0x60)&3u)!=(mux&3u) ||
+       (gcc.read(b+0x64)&3u)!=(mux64&3u) ||
+       core.read(0xc2c0)!=pipe)return -12;
+    return rc;
+}
+
+// Each external nub owns one watcher. Never infer a failed USB3 link
+// from USB2 traffic (a mouse or a HS disk may be working normally).
+void serviceExternalUsbC(unsigned index,Window &core,unsigned &attempted) {
+    if(index>=2 || !usbHost(core) || (core.read(cmd)&3u)!=1u || (core.read(sts)&1u))return;
+    unsigned state=0;
+    if(!ecOrientation(index,state)) {
+        if(freeSsLane(core) && !(core.read(portsc(1))&1u))attempted=0;
+        return;
+    }
+    if(state==attempted || !freeSsLane(core))return;
+    const auto p1=core.read(portsc(1));
+    if(!idleCompanion(p1))return;
+    Window gcc,qmp;
+    if(!gcc.open(kGccBase,kGccSpan,false) ||
+       (gcc.read(kGccBcrPhy[index])&1u) || (gcc.read(kGccBcrCom[index])&1u) ||
+       !qmpMap(qmp,index,false) || (qmp.read(kPhyMode)&7u)!=kUsb3Mode)return;
+    const auto ctl=qmp.read(kTypec);
+    if(ctl==UINT32_MAX)return;
+    const unsigned wanted=kSwPortselectMux|(state>>1);
+    if((ctl&3u)==wanted) { attempted=state; return; }
+    unsigned fresh=0,step=0;
+    if(!ecOrientation(index,fresh) || fresh!=state || !freeSsLane(core) ||
+       !idleCompanion(core.read(portsc(1))) ||
+       (qmp.read(kPhyMode)&7u)!=kUsb3Mode || (core.read(cmd)&3u)!=1u ||
+       (core.read(sts)&(fatal|1u)))return;
+    attempted=state; // one attempt per direction, no reset loop on timeout
+    if(qmpReinitOrientation(gcc,index,qmp,state,&step)) {
+        gaokun_usb_log("GK3USBC-QMP c%u switched pcs=pcsusb ori=%u",index,state>>1);
+        return;
+    }
+    // Best effort restore only while no link or alternate mode took over.
+    const bool restored=idleCompanion(core.read(portsc(1))) && freeSsLane(core) && (qmp.read(kPhyMode)&7u)==kUsb3Mode &&
+        qmpInit(gcc,index,qmp,(ctl&1u)?3u:1u);
+    gaokun_usb_log("GK3USBC-QMP c%u switch failed step=%u restored=%u",
+                   index,step,unsigned(restored));
 }
 }

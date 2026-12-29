@@ -1,0 +1,198 @@
+From: LordCasser <35390821+LordCasser@users.noreply.github.com>
+Subject: [PATCH] gaokun3: enable batched pmap_clear_refmod_range_options TLB flush
+
+libmalloc returns pages via madvise(MADV_FREE_REUSABLE), which calls
+pmap_clear_refmod_range_options(). Because BCM2837 does not define
+__ARM_RANGE_TLBI__, XNU compiles that entry point out and falls back to
+clearing ref/mod bits one page at a time, taking a separate pmap lock,
+broadcast TLBI, and DSB on every 16 KiB page (~1.31 ms for 16 MiB on gaokun3).
+
+Adapted from sqlsec/Snapdragon-Hackintosh PR #151 (0050-x1e-batched-refmod-clear.patch,
+MIT) for gaokun3's 16 KiB ARMv8.2-A SC8280XP kernel:
+- Define __ARM_RANGE_TLBI__ 1 in BCM2837.h solely to build the batched
+  phys_attribute_clear_range / pmap_clear_refmod_range_options path.
+- Keep pmap_switch shared-region flushes and flush_mmu_tlb_region_asid_async
+  identical to stock BCM2837 (#if __ARM_RANGE_TLBI__ && !defined(BCM2837)) so
+  no unguarded TLBI RVAE1IS instructions are ever emitted on ARMv8.2-A cores.
+- Probe ID_AA64ISAR0_EL1.TLB (>= 2) at pmap_bootstrap; only emit range TLBI
+  in phys_attribute_clear_range_internal when hardware reports FEAT_TLBIRANGE
+  and the range is >= 64 pages; otherwise use flush_tlb_region_async (batched
+  VAE1IS up to 256 pages or single ASIDE1IS above 256 pages) with one DSB.
+- Provide boot-arg opt-outs: `pmap-batch-refmod=0` (reverts to stock per-page
+  VM loop) and `pmap-range-tlbi=0` (disables range TLBI even if supported).
+- Scope `.arch_extension tlb-rmi` / `notlb-rmi` around the BCM2837 range TLBI
+  inline asm in `osfmk/arm64/tlb.h` because gaokun3 compiles XNU with
+  `-arch arm64e` (ARMv8.3-A without `+tlb-rmi`).
+
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -1194,6 +1194,13 @@
+ 	void *arg), PHYS_ATTRIBUTE_CLEAR_INDEX);
+ 
+ #if __ARM_RANGE_TLBI__
++#if defined(BCM2837)
++/* Probed at pmap_bootstrap from ID_AA64ISAR0_EL1.TLB and boot-args. */
++static SECURITY_READ_ONLY_LATE(bool) gaokun_batch_refmod_enabled = true;
++static SECURITY_READ_ONLY_LATE(bool) gaokun_range_tlbi_available = false;
++/* Minimum 16 KiB page count before issuing a hardware range TLBI (1 MiB). */
++#define GAOKUN_RANGE_TLBI_MIN_PAGES 64
++#endif /* defined(BCM2837) */
+ PMAP_SUPPORT_PROTOTYPES(
+ 	vm_map_address_t,
+ 	phys_attribute_clear_range, (pmap_t pmap,
+@@ -2324,6 +2332,19 @@
+ 
+ #if defined(__arm64__)
+ 	arm64_icache_check_cpu_ctr();
++#if __ARM_RANGE_TLBI__ && defined(BCM2837)
++	{
++		const uint64_t isar0_tlb = (__builtin_arm_rsr64("ID_AA64ISAR0_EL1") >> 56) & 0xfULL;
++		uint32_t batch_en = 1;
++		uint32_t range_en = 1;
++		(void)PE_parse_boot_argn("pmap-batch-refmod", &batch_en, sizeof(batch_en));
++		(void)PE_parse_boot_argn("pmap-range-tlbi", &range_en, sizeof(range_en));
++		gaokun_batch_refmod_enabled = (batch_en != 0);
++		gaokun_range_tlbi_available = (range_en != 0) && (isar0_tlb >= 2ULL);
++		kprintf("pmap_bootstrap: ID_AA64ISAR0_EL1.TLB=%llu batch_refmod=%d range_tlbi=%d\n",
++		    isar0_tlb, gaokun_batch_refmod_enabled ? 1 : 0, gaokun_range_tlbi_available ? 1 : 0);
++	}
++#endif /* __ARM_RANGE_TLBI__ && defined(BCM2837) */
+ 	{
+ 		uint64_t ctr = __builtin_arm_rsr64("CTR_EL0");
+ 		kprintf("pmap_bootstrap: CTR_EL0=0x%llx L1Ip=%llu IminLine=%u icache_pipt_state=%d\n",
+@@ -4913,7 +4934,7 @@
+ 	 * and will not be protected by the ASID.  It should also be cheaper to flush the
+ 	 * entire local TLB rather than to do a broadcast MMU flush by VA region. */
+ 	if (__improbable(do_shared_region_flush)) {
+-#if __ARM_RANGE_TLBI__
++#if __ARM_RANGE_TLBI__ && !defined(BCM2837)
+ 		uint64_t page_shift_prev = pt_attr_leaf_shift(last_nested_pmap_attr);
+ 		vm_map_offset_t npages_prev = last_nested_region_size >> page_shift_prev;
+ 
+@@ -7665,6 +7686,19 @@
+ 	}
+ 	pmap_unlock(pmap, PMAP_LOCK_SHARED);
+ 	if (flush_range.ptfr_flush_needed) {
++#if defined(BCM2837)
++		const uint64_t page_shift = pt_attr_leaf_shift(pt_attr);
++		const uint64_t npages = (flush_range.ptfr_end - flush_range.ptfr_start) >> page_shift;
++
++		if (gaokun_range_tlbi_available && (pmap->type != PMAP_TYPE_NESTED) &&
++		    (npages >= GAOKUN_RANGE_TLBI_MIN_PAGES) && (npages <= ARM64_TLB_RANGE_MAX_PAGES)) {
++			flush_mmu_tlb_range_async(
++				generate_rtlbi_param((ppnum_t)npages, pmap->hw_asid, flush_range.ptfr_start, page_shift),
++				true, false);
++			sync_tlb_flush();
++			return va;
++		}
++#endif /* defined(BCM2837) */
+ 		pmap_get_pt_ops(pmap)->flush_tlb_region_async(
+ 			flush_range.ptfr_start,
+ 			flush_range.ptfr_end - flush_range.ptfr_start,
+@@ -7913,6 +7947,11 @@
+ 	unsigned int options __unused)
+ {
+ #if __ARM_RANGE_TLBI__
++#if defined(BCM2837)
++	if (__improbable(!gaokun_batch_refmod_enabled)) {
++		return false;
++	}
++#endif /* defined(BCM2837) */
+ 	unsigned int    bits;
+ 	bits = pmap_clear_refmod_mask_to_modified_bits(mask);
+ 	phys_attribute_clear_range(pmap, start, end, bits, options);
+@@ -10770,7 +10809,7 @@
+  * an ARM small page (4K).
+  */
+ 
+-#if __ARM_RANGE_TLBI__
++#if __ARM_RANGE_TLBI__ && !defined(BCM2837)
+ #define ARM64_RANGE_TLB_FLUSH_THRESHOLD (ARM64_TLB_RANGE_MIN_PAGES - 1)
+ #define ARM64_FULL_TLB_FLUSH_THRESHOLD  ARM64_TLB_RANGE_MAX_PAGES
+ #else
+@@ -10808,7 +10847,7 @@
+ 		}
+ 		return;
+ 	}
+-#if __ARM_RANGE_TLBI__
++#if __ARM_RANGE_TLBI__ && !defined(BCM2837)
+ 	if (npages > ARM64_RANGE_TLB_FLUSH_THRESHOLD) {
+ 		/**
+ 		 * Note that casting npages to 32 bits here is always safe thanks to
+--- a/osfmk/arm64/tlb.h
++++ b/osfmk/arm64/tlb.h
+@@ -401,16 +401,24 @@ flush_mmu_tlb_range_async(uint64_t val, bool last_level_only, bool strong __unus
+ 		} else
+ #endif /* HAS_FEAT_XS */
+ 		{
++#if defined(BCM2837)
++			asm volatile (".arch_extension tlb-rmi\n\ttlbi rvale1is, %0\n\t.arch_extension notlb-rmi" : : "r"(val));
++#else
+ 			asm volatile ("tlbi rvale1is, %0" : : "r"(val));
++#endif
+ 		}
+ 	} else {
+ #if HAS_FEAT_XS
+ 		if (__probable(!strong)) {
+ 			asm volatile ("tlbi rvae1isnxs, %0" : : "r"(val));
+ 		} else
+ #endif /* HAS_FEAT_XS */
+ 		{
++#if defined(BCM2837)
++			asm volatile (".arch_extension tlb-rmi\n\ttlbi rvae1is, %0\n\t.arch_extension notlb-rmi" : : "r"(val));
++#else
+ 			asm volatile ("tlbi rvae1is, %0" : : "r"(val));
++#endif
+ 		}
+ 	}
+ }
+@@ -435,16 +443,24 @@ flush_mmu_tlb_allrange_async(uint64_t val, bool last_level_only, bool strong __u
+ 		} else
+ #endif /* HAS_FEAT_XS */
+ 		{
++#if defined(BCM2837)
++			asm volatile (".arch_extension tlb-rmi\n\ttlbi rvaale1is, %0\n\t.arch_extension notlb-rmi" : : "r"(val));
++#else
+ 			asm volatile ("tlbi rvaale1is, %0" : : "r"(val));
++#endif
+ 		}
+ 	} else {
+ #if HAS_FEAT_XS
+ 		if (__probable(!strong)) {
+ 			asm volatile ("tlbi rvaae1isnxs, %0" : : "r"(val));
+ 		} else
+ #endif /* HAS_FEAT_XS */
+ 		{
++#if defined(BCM2837)
++			asm volatile (".arch_extension tlb-rmi\n\ttlbi rvaae1is, %0\n\t.arch_extension notlb-rmi" : : "r"(val));
++#else
+ 			asm volatile ("tlbi rvaae1is, %0" : : "r"(val));
++#endif
+ 		}
+ 	}
+ }
+@@ -465,6 +481,10 @@ flush_core_tlb_allrange_async(uint64_t val)
+ #if HAS_FEAT_XS
+ 	asm volatile ("tlbi rvaae1nxs, %0" : : "r"(val));
+ #else
++#if defined(BCM2837)
++	asm volatile (".arch_extension tlb-rmi\n\ttlbi rvaae1, %0\n\t.arch_extension notlb-rmi" : : "r"(val));
++#else
+ 	asm volatile ("tlbi rvaae1, %0" : : "r"(val));
++#endif
+ #endif /* HAS_FEAT_XS */
+ }
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -23,6 +23,11 @@
+ #define ARM_PARAMETERIZED_PMAP   1
+ #define HAS_ARM_INDEPENDENT_TNSZ  1
+ #define __ARM64_PMAP_KERN_SUBPAGE_L1__ 1
++/*
++ * Build XNU's batched pmap_clear_refmod_range_options() path; hardware range
++ * TLBI instructions remain gated by ID_AA64ISAR0_EL1.TLB at pmap_bootstrap.
++ */
++#define __ARM_RANGE_TLBI__        1
+ 
+ /* Native ARMv8.1+ targets select PAN explicitly; the original A53 target has none. */
+ #if defined(XNU_NATIVE_PAN) && XNU_NATIVE_PAN

@@ -1,0 +1,227 @@
+Gaokun3 (SC8280XP): opt-in daemon E-core placement for XNU AMP Edge (sched_clutch).
+
+Backported from UniXNU/UniXNU#442, hardened for shared thread groups and live steal-silo
+reclassification. On SC8280XP with Edge enabled (4x A78C E-cores + 4x X1C P-cores),
+ordinary launchd daemon threads in TH_BUCKET_SHARE_DF default to the P cluster alongside
+interactive apps and keep waking all four Cortex-X1C cores at desktop idle.
+
+Adds boot-arg `sched-daemon-ecore=0|1|2` (default 1; pass `0` for stock behavior):
+- 0: disabled (stock behavior, launchd daemons stay on P cluster)
+- 1: steer TH_BUCKET_SHARE_DF of interactive/standard/background launchd daemons
+  to PSET_AMP_E, spilling to PSET_AMP_P once E-cluster runnable depth fills up.
+- 2: also include adaptive daemons.
+
+Shared thread groups with mixed task apptypes latch conservatively to P so alternating
+wakeups never oscillate, and sched_clutch_bucket_update() reclassifies already-enqueued
+buckets' steal silos when scbg_preferred_pset transitions.
+
+--- a/osfmk/kern/sched_clutch.h
++++ b/osfmk/kern/sched_clutch.h
+@@ -307,6 +307,10 @@
+ struct sched_clutch_bucket_group {
+ 	/* (I) bucket for the clutch_bucket_group */
+ 	uint8_t                         scbg_bucket;
++#if CONFIG_SCHED_EDGE && CONFIG_THREAD_GROUPS
++	/* (A) monotonic daemon E-core eligibility latch: 0=unset, 1=E-core, 2=mixed/P-core */
++	uint8_t _Atomic                 scbg_daemon_ecore_state;
++#endif /* CONFIG_SCHED_EDGE && CONFIG_THREAD_GROUPS */
+ 	/* (A) sched tick when the clutch bucket group load/shifts were updated */
+ 	uint32_t _Atomic                scbg_timeshare_tick;
+ 	/* (A) priority shifts for threads in the clutch_bucket_group */
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1905,6 +1905,14 @@
+ 	uint64_t new_pri = sched_clutch_bucket_pri_calculate(clutch_bucket, timestamp);
+ 	sched_clutch_bucket_runq_t bucket_runq = &root_clutch->scr_unbound_buckets[clutch_bucket->scb_bucket].scrb_clutch_buckets;
+ 	if (new_pri == clutch_bucket->scb_priority) {
++#if CONFIG_SCHED_EDGE && CONFIG_THREAD_GROUPS
++		if (clutch_bucket->scb_preferred_pset_when_enqueued != PSET_ID_INVALID) {
++			pset_id_t live_pref = sched_clutch_bucket_preferred_pset(clutch_bucket);
++			if (live_pref != clutch_bucket->scb_preferred_pset_when_enqueued) {
++				sched_edge_steal_silo_clutch_bucket_classify(clutch_bucket, root_clutch, live_pref);
++			}
++		}
++#endif /* CONFIG_SCHED_EDGE && CONFIG_THREAD_GROUPS */
+ 		/*
+ 		 * If SCHED_CLUTCH_BUCKET_OPTIONS_SAMEPRI_RR is specified, move the clutch bucket
+ 		 * to the end of the runq. Typically used when a thread is selected for execution
+@@ -1917,8 +1925,8 @@
+ 	}
+ 	sched_clutch_bucket_runq_remove(bucket_runq, clutch_bucket);
+ #if CONFIG_SCHED_EDGE
+-	/* Need to update clutch bucket's priority ranking in its foreign queue */
+-	pset_id_t pset_preference = clutch_bucket->scb_preferred_pset_when_enqueued;
++	/* Refresh steal-silo classification to match the bucket group's live preferred pset. */
++	pset_id_t pset_preference = sched_clutch_bucket_preferred_pset(clutch_bucket);
+ 	sched_edge_steal_silo_clutch_bucket_unclassify(clutch_bucket, root_clutch);
+ #endif /* CONFIG_SCHED_EDGE */
+ 	clutch_bucket->scb_priority = new_pri;
+@@ -5485,9 +5493,141 @@
+  * expired tracking used by stir-the-pot, as the thread
+  * is unblocking.
+  */
++#if CONFIG_SCHED_EDGE && CONFIG_THREAD_GROUPS
++/*
++ * Daemon E-core placement (boot-arg sched-daemon-ecore=0|1|2, default 1).
++ *   0  disabled (stock behavior)
++ *   1  move TH_BUCKET_SHARE_DF of interactive/standard/background launchd daemons to E
++ *   2  also include adaptive daemons
++ * Higher QoS buckets, inherited priorities, applications, drivers, and kernel groups stay untouched.
++ *
++ * Eligibility is latched monotonically per thread group (0=unset, 1=eligible(E), 2=mixed/ineligible(P))
++ * so shared coalitions with mixed task apptypes conservatively stay on P instead of oscillating.
++ */
++extern struct thread_group *task_coalition_get_thread_group(task_t task);
++static uint32_t sched_daemon_ecore_cached;
++
++enum {
++	SCHED_DAEMON_ECORE_UNSET      = 0,
++	SCHED_DAEMON_ECORE_ELIGIBLE   = 1,
++	SCHED_DAEMON_ECORE_INELIGIBLE = 2,
++};
++
++static uint32_t
++sched_daemon_ecore_level(void)
++{
++	uint32_t state = os_atomic_load(&sched_daemon_ecore_cached, relaxed);
++	if (state == 0) {
++		uint32_t level = 1;
++		(void)PE_parse_boot_argn("sched-daemon-ecore", &level, sizeof(level));
++		if (level > 2) {
++			level = 2;
++		}
++		state = level + 1u;
++		os_atomic_store(&sched_daemon_ecore_cached, state, relaxed);
++	}
++	return state - 1u;
++}
++
++static pset_id_t
++sched_daemon_ecore_pset_for_type(pset_type_t want)
++{
++	for (pset_id_t id = 0; id < sched_num_psets; id++) {
++		processor_set_t pset = pset_for_id(id);
++		if (pset != PROCESSOR_SET_NULL && pset->pset_type == want) {
++			return id;
++		}
++	}
++	return PSET_ID_INVALID;
++}
++
++static int
++sched_daemon_ecore_wanted(uint32_t apptype, uint32_t level)
++{
++	if (level == 0) {
++		return 0;
++	}
++	switch (apptype) {
++	case TASK_APPTYPE_DAEMON_INTERACTIVE:
++	case TASK_APPTYPE_DAEMON_STANDARD:
++	case TASK_APPTYPE_DAEMON_BACKGROUND:
++		return 1;
++	case TASK_APPTYPE_DAEMON_ADAPTIVE:
++		return level >= 2 ? 1 : 0;
++	case TASK_APPTYPE_NONE:
++		return -1;
++	default:
++		return 0;
++	}
++}
++
++static void
++sched_daemon_ecore_update(thread_t thread)
++{
++	const uint32_t level = sched_daemon_ecore_level();
++	if (level == 0 || thread->th_sched_bucket != TH_BUCKET_SHARE_DF) {
++		return;
++	}
++	const pset_id_t e_id = sched_daemon_ecore_pset_for_type(PSET_AMP_E);
++	const pset_id_t p_id = sched_daemon_ecore_pset_for_type(PSET_AMP_P);
++	if (e_id == PSET_ID_INVALID || p_id == PSET_ID_INVALID) {
++		return;
++	}
++	struct thread_group *group = thread->thread_group;
++	task_t task = get_threadtask(thread);
++	if (group == NULL || task == TASK_NULL ||
++	    thread_group_get_id(group) <= THREAD_GROUP_CELLULAR ||
++	    task_coalition_get_thread_group(task) != group) {
++		return;
++	}
++	sched_clutch_bucket_group_t bucket = &sched_clutch_for_thread(thread)->sc_clutch_groups[TH_BUCKET_SHARE_DF];
++	uint8_t cur = os_atomic_load(&bucket->scbg_daemon_ecore_state, acquire);
++	if (cur == SCHED_DAEMON_ECORE_INELIGIBLE) {
++		return;
++	}
++	int wanted = sched_daemon_ecore_wanted(task->requested_policy.trp_apptype, level);
++	if (wanted > 0 && (thread_group_get_flags(group) & THREAD_GROUP_FLAGS_APPLICATION)) {
++		wanted = 0;
++	}
++	if (wanted < 0) {
++		return;
++	}
++	if (wanted == 0) {
++		os_atomic_store(&bucket->scbg_daemon_ecore_state, SCHED_DAEMON_ECORE_INELIGIBLE, release);
++		os_atomic_thread_fence(seq_cst);
++		os_atomic_store(&bucket->scbg_preferred_pset, p_id, release);
++		return;
++	}
++	if (cur == SCHED_DAEMON_ECORE_UNSET &&
++	    os_atomic_cmpxchg(&bucket->scbg_daemon_ecore_state,
++	    SCHED_DAEMON_ECORE_UNSET, SCHED_DAEMON_ECORE_ELIGIBLE, acq_rel)) {
++		os_atomic_store(&bucket->scbg_preferred_pset, e_id, release);
++		os_atomic_thread_fence(seq_cst);
++		if (os_atomic_load(&bucket->scbg_daemon_ecore_state, acquire) == SCHED_DAEMON_ECORE_INELIGIBLE) {
++			os_atomic_store(&bucket->scbg_preferred_pset, p_id, release);
++		}
++	}
++}
++
++static bool
++sched_daemon_ecore_stays(processor_set_t preferred, processor_set_t target, sched_bucket_t bucket)
++{
++	if (sched_daemon_ecore_level() == 0 ||
++	    preferred->pset_type != PSET_AMP_E || target->pset_type != PSET_AMP_P) {
++		return false;
++	}
++	return pset_is_recommended(preferred) &&
++	       os_atomic_load(&preferred->pset_runnable_depth[bucket], relaxed) <
++	       (uint32_t)pset_available_cpu_count(preferred);
++}
++#endif /* CONFIG_SCHED_EDGE && CONFIG_THREAD_GROUPS */
++
+ static uint32_t
+ sched_edge_run_count_incr(thread_t thread)
+ {
++#if CONFIG_SCHED_EDGE && CONFIG_THREAD_GROUPS
++	sched_daemon_ecore_update(thread);
++#endif
+ 	uint32_t new_count = sched_clutch_run_incr(thread);
+ 	/* Thread is unblocking and so resets its quantum tracking */
+ 	thread->th_expired_quantum_on_lower_core = false;
+@@ -5803,6 +5943,11 @@
+ 	if (edge.sce_migration_allowed == false) {
+ 		return false;
+ 	}
++#if CONFIG_SCHED_EDGE && CONFIG_THREAD_GROUPS
++	if (sched_daemon_ecore_stays(preferred_pset, dst_pset, thread->th_sched_bucket)) {
++		return false;
++	}
++#endif
+ 	uint32_t dst_load = shared_rsrc_thread ? (uint32_t)sched_edge_pset_cluster_shared_rsrc_load(dst_pset, shared_rsrc_type) : sched_edge_pset_load_metric(dst_pset, thread->th_sched_bucket);
+ 	if (dst_load == 0
+ #if CONFIG_SCHED_PERF_ISLANDS
+@@ -6456,6 +6601,14 @@
+ 			for (sched_bucket_t bucket = 0; bucket < TH_BUCKET_SCHED_MAX; bucket++) {
+ 				/* Set tunables for an edge based on the pset types at either ends of it */
+ 				sched_clutch_edge edge_config = edge_config_defaults[src_pset->pset_type][dst_pset->pset_type];
++#if CONFIG_SCHED_EDGE && CONFIG_THREAD_GROUPS
++				if (sched_daemon_ecore_level() > 0 &&
++				    src_pset->pset_type == PSET_AMP_E &&
++				    dst_pset->pset_type == PSET_AMP_P &&
++				    bucket <= TH_BUCKET_SHARE_DF) {
++					edge_config = weighted_spill;
++				}
++#endif
+ #if HAS_MCORE && CONFIG_SCHED_PERF_ISLANDS
+ 				if ((src_pset->pset_type == PSET_AMP_M) && (dst_pset->pset_type == PSET_AMP_M)) {
+ 					if (bucket == TH_BUCKET_SHARE_BG) {

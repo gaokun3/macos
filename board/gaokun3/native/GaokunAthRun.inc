@@ -4,6 +4,10 @@
     int err = serviceStart();
     if (!err && gaokun_ath_healthy()) err = nw_wifi_start(&platform, &board);
     if (err || !gaokun_ath_healthy()) { gaokun_ath_fail(err ? err : EIO); return; }
+    // Raise the DMA buffer recycle pool from Ath12kWifi's 1 MiB default to 4 MiB
+    // so ath11k's RXDMA refill and TX bursts recycle in O(1) without letting
+    // cached small TX blocks push gMem.count near Gts8WifiStack's 16384 kBlocks cap.
+    nw_wifi_buffer_pool_configure(4U * 1024U * 1024U);
     uint32_t wifiIrq = 1;
     PE_parse_boot_argn("gaokun-wifi-irq", &wifiIrq, sizeof wifiIrq);
     int msiRc = 0;
@@ -69,6 +73,25 @@
                 if (auto *plat = IOService::getPlatform()) {
                     if (auto *s = OSString::withCString(msiInfo)) {
                         plat->setProperty("GaokunWifiMsi", s);
+                        s->release();
+                    }
+                    nw_buffer_stats bs{};
+                    nw_wifi_buffer_stats_get(&bs);
+                    char rxState[128]{};
+                    nw_wifi_rx_state(rxState, sizeof rxState);
+                    char rxDiag[256];
+                    snprintf(rxDiag, sizeof rxDiag,
+                             "pool=%llu/%llu dma=%llu/%llu fail=%llu cache=%lluK "
+                             "mem=%uK/%u/f%u | %s",
+                             static_cast<unsigned long long>(bs.pool_hits),
+                             static_cast<unsigned long long>(bs.pool_misses),
+                             static_cast<unsigned long long>(bs.dma_allocations),
+                             static_cast<unsigned long long>(bs.dma_frees),
+                             static_cast<unsigned long long>(bs.allocation_failures),
+                             static_cast<unsigned long long>(bs.pool_cached_bytes >> 10),
+                             gMem.used >> 10, gMem.count, gMem.failures, rxState);
+                    if (auto *s = OSString::withCString(rxDiag)) {
+                        plat->setProperty("GaokunWifiRxDiag", s);
                         s->release();
                     }
                 }

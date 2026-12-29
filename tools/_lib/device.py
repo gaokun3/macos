@@ -182,6 +182,7 @@ def modules(tree, out, cc):
                 compile_obj(out / "GaokunBacklight.cpp", True),
                 compile_obj(SOURCE / "GaokunBacklightSysctl.c"),
                 compile_obj(out / "GaokunEcBattery.cpp", True),
+                compile_obj(SOURCE / "GaokunAppleSmc.cpp", True),
                 compile_obj(out / "GaokunButtons.cpp"),
                 compile_obj(out / "GaokunRtc.cpp"),
                 compile_obj(SOURCE / "GaokunCoverPhy.cpp"),
@@ -253,18 +254,48 @@ def modules(tree, out, cc):
     ]
 
 
-def configure():
+def xnu_base_patches(*, assertions=False):
+    patches = ["user-va47.patch", "fast-timebase-traps.patch"]
+    if not assertions:
+        patches.append("dev-no-assertions.patch")
+    patches.extend(
+        (
+            "edge-scheduler.patch",
+            "batched-refmod-tlbi.patch",
+            "rt-cluster-spill.patch",
+            "daemon-ecore-pinning.patch",
+            "fg-pcore-guard.patch",
+            "thermal-stp-backoff.patch",
+            "cpu-recount-usage.patch",
+            "vm-bind-group-unbind.patch",
+            "desktop-metal.patch",
+            "05-macos-lockdown-mode-state-public.patch",
+            "native-isa.patch",
+            "sleh-irq-null-guard.patch",
+            "native-journal.patch",
+            "platform-transition.patch",
+            "platform-serial-string.patch",
+            "pm-active-event-sources.patch",
+            "gaokun3-16g-fullmem.patch",
+            "boot-media.patch",
+            "scanout.patch",
+        )
+    )
+    return tuple(patches)
+
+
+def configure(*, assertions=False):
     # The resident transport is a module option, not a board profile.
     # Keep the mixed-profile check strict and restore the caller's setting.
     bt_tty = os.environ.pop("GK3_BT_TTY", None)
     try:
-        _configure_board()
+        _configure_board(assertions=assertions)
     finally:
         if bt_tty is not None:
             os.environ["GK3_BT_TTY"] = bt_tty
 
 
-def _configure_board():
+def _configure_board(*, assertions=False):
     require(
         not any(k.startswith("GK3_") and v == "1" for k, v in os.environ.items()),
         "mixed build profile",
@@ -299,19 +330,7 @@ def _configure_board():
             name = "opd2404-launch-constraint-26c62.patch"
             (patches / name).write_text(rebuild.release.source("patches/xnu/" + name) + "\n")
             f.write(name + "\n")
-        for name in (
-            "user-va47.patch",
-            "edge-scheduler.patch",
-            "desktop-metal.patch",
-            public,
-            "native-isa.patch",
-            "native-journal.patch",
-            "platform-transition.patch",
-            "pm-active-event-sources.patch",
-            "gaokun3-16g-fullmem.patch",
-            "boot-media.patch",
-            "scanout.patch",
-        ):
+        for name in xnu_base_patches(assertions=assertions):
             f.write(name + "\n")
         if os.environ.get("GK3_BUILD_KIND") in ORDERED_SMP:
             f.write("ordered-online.patch\n")
@@ -328,7 +347,7 @@ def _configure_board():
                     output.writelines("+" + line + "\n" for line in lines)
             f.write("cpu8.patch\n")
             f.write("pmap-slice.patch\n")
-            f.write("login-osk.patch\nwifi-service.patch\n")
+            f.write("login-osk.patch\nwifi-service.patch\nwifi-association-event.patch\n")
         if rebuild.release.ACTIVE:
             f.write("shared-apfs-firmlinks.patch\nshared-apfs-bootshim.patch\n")
             # The Darwin 26 libsystem_kernel stub stores x0/x1 back into
@@ -357,14 +376,20 @@ def _configure_board():
     )
 
 
-def build(kind="stable", *, iris_vt=False):
+def build(kind="stable", *, iris_vt=False, system_keychain=False, assertions=False):
+    bt_tty = os.environ.get("GK3_BT_TTY") == "1"
+    require(not bt_tty or kind == "stable", "WCN6855 requires the D39 desktop build")
+    require(not system_keychain or (kind == "stable" and rebuild.BUILD == "26C62"),
+            "system Keychain development requires stable 26C62")
+    os.environ.pop("GK3_SYSTEM_KEYCHAIN", None)
     require(not iris_vt or kind=="stable", "the optional decoder host requires the full board")
     os.environ["GK3_BUILD_KIND"] = kind
-    # Construct the clean board first, then pass only this invocation's
-    # explicit --iris-vt to the subordinate kernel compilation.
+    # Construct the clean board before forwarding explicit feature switches.
     os.environ.pop("GK3_IRIS_VT", None)
     os.umask(0o077)
-    configure()
+    configure(assertions=assertions)
+    if system_keychain:
+        os.environ["GK3_SYSTEM_KEYCHAIN"] = "1"
     if iris_vt:
         os.environ["GK3_IRIS_VT"] = "1"
     rebuild.configure()
@@ -380,9 +405,14 @@ def build(kind="stable", *, iris_vt=False):
     if active.exists():
         active.rename(baseline)
     try:
-        rebuild.kernel(prepared=True)
-        report = rebuild.inspect_kernel()
+        rebuild.kernel(prepared=True, assertions=assertions)
+        report = rebuild.inspect_kernel(assertions=assertions)
         syms = read(LLVM / "llvm-nm", "-C", "--defined-only", rebuild.KERNEL)
+        if system_keychain:
+            for hook in ("_native_aks_call_detail", "_native_aks_per_user_not_found",
+                         "_native_aks_soft_screen_lock"):
+                require(any(line.endswith(" " + hook) for line in syms.splitlines()),
+                        "missing AKS board hook " + hook)
         if kind == "stable":
             for prefix in ("_Iris", "_ArmSmmu4K"):
                 for op in ("CheckFaultedStreams", "AttachStreams", "ObserveStreams", "FaultStreams"):
@@ -487,15 +517,21 @@ def build(kind="stable", *, iris_vt=False):
         "title"
     ]
     require(" - " + VARIANTS[kind] + " " in release, "build variant mismatch")
-    _promote_candidate(kind, dest.name)
+    _promote_candidate(kind, dest.name, bt_tty=bt_tty,
+                       system_keychain=system_keychain, assertions=assertions)
+    if bt_tty or system_keychain or assertions:
+        print("Development package", root)
 
 
-def _promote_candidate(kind, build_id):
+def _promote_candidate(kind, build_id, *, bt_tty=False, system_keychain=False, assertions=False):
     """Publish a verified fileset without changing other profiles' exports."""
-    if kind == "stable":
-        name = "candidate-bt" if os.environ.get("GK3_BT_TTY") == "1" else "candidate"
-    else:
-        name = "candidate-" + kind
+    name = "candidate" if kind == "stable" else "candidate-" + kind
+    if bt_tty:
+        name += "-bt"
+    if system_keychain:
+        name += "-system-keychain"
+    if assertions:
+        name += "-assertions"
     marker = OUT / name
     tmp = marker.with_suffix(".new")
     tmp.write_text(build_id + "\n")
@@ -506,5 +542,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--variant", choices=VARIANTS, default="stable")
     parser.add_argument("--iris-vt", action="store_true")
-    args=parser.parse_args()
-    build(args.variant, iris_vt=args.iris_vt)
+    parser.add_argument("--system-keychain", action="store_true")
+    parser.add_argument("--assertions", action="store_true")
+    args = parser.parse_args()
+    build(
+        args.variant,
+        iris_vt=args.iris_vt,
+        system_keychain=args.system_keychain,
+        assertions=args.assertions,
+    )

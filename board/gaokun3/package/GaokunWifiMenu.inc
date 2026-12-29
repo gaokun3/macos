@@ -15,6 +15,7 @@ static_assert(sizeof(IOEthernetInterface)==SHENG_ETHERNET_INTERFACE_SIZE);
 extern "C" int gkPostWifiEvent(struct kev_msg *) __asm__("_kev_post_msg");
 namespace gkwlan {
 static Cache cache;
+static PreReadyPower preReadyPower;
 static unsigned busy,attached,opens,uc,ioctlCount,scans,results,refused,last,heardCount;
 static void bump(unsigned &x){__atomic_fetch_add(&x,1U,__ATOMIC_RELAXED);}
 static unsigned load(unsigned &x){return __atomic_load_n(&x,__ATOMIC_RELAXED);}
@@ -83,6 +84,9 @@ extern "C" bool gaokun_wifi_menu_state(unsigned state,const uint8_t *mac,const c
     }
     return true;
 }
+extern "C" int gaokun_wifi_consume_preready_power(void) {
+    return gkwlan::preReadyPower.consume();
+}
 extern "C" void gaokun_wifi_menu_stats(char *row) {
     using namespace gkwlan;
     snprintf(row,96,"W6U if=%u l=%u n=%u open=%u uc=%u io=%u scan=%u out=%u no=%u last=%u",
@@ -128,8 +132,17 @@ public:
         if(gAth) {
             auto handle=__atomic_load_n(&gWifiKernelRequest,__ATOMIC_ACQUIRE);
             if(!rc && set && !administrator)rc=kIOReturnNotPrivileged;
-            if(!rc && !handle)rc=kIOReturnNotReady;
-            if(!rc) {
+            if(!rc && !handle) {
+                uint32_t sent=0;
+                memcpy(&sent,buf+4,4);
+                const unsigned inLen=q.len<sent?q.len:sent;
+                uint8_t pwrIn[24]{};
+                const unsigned copyLen=inLen<sizeof(pwrIn)?inLen:unsigned(sizeof(pwrIn));
+                if(set && copyLen)memcpy(pwrIn,buf+dataAt,copyLen);
+                bzero(buf,inputSize);
+                rc=preReadyRequest(q,set,copyLen?pwrIn:nullptr,inLen,
+                                   *reinterpret_cast<Reply *>(buf),len,&preReadyPower);
+            } else if(!rc) {
                 uint32_t sent;
                 memcpy(&sent,buf+4,4);
                 const unsigned cap=q.len;
@@ -188,7 +201,25 @@ public:
             if(q.len>dataMax)return EINVAL;
             if(cmd==setCode && !kauth_cred_issuser(kauth_cred_get()))return EPERM;
             auto handle=__atomic_load_n(&gWifiRequest,__ATOMIC_ACQUIRE);
-            return handle?handle(cmd,arg1):ENXIO;
+            if(handle)return handle(cmd,arg1);
+            auto *reply=static_cast<Reply *>(IOMallocData(sizeof(Reply)));
+            if(!reply)return ENOMEM;
+            uint8_t pwrIn[24]{};
+            unsigned inLen=0;
+            int rc=0;
+            if(cmd==setCode && q.type==Power) {
+                if(!q.data || q.len<12U)rc=EINVAL;
+                else {
+                    inLen=q.len<sizeof(pwrIn)?q.len:unsigned(sizeof(pwrIn));
+                    if(copyin(q.data,pwrIn,inLen))rc=EFAULT;
+                }
+            }
+            unsigned len=0;
+            if(!rc)rc=preReadyRequest(q,cmd==setCode,inLen?pwrIn:nullptr,inLen,
+                                      *reply,len,&preReadyPower);
+            if(!rc && len)rc=copyout(reply,q.data,len);
+            IOFreeData(reply,sizeof(Reply));
+            return rc;
         }
         auto *reply=static_cast<Reply *>(IOMallocData(sizeof(Reply)));
         if(!reply)return ENOMEM;

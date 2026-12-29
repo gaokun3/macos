@@ -119,13 +119,19 @@ def main() -> None:
     ap.add_argument("--tcblaunch", required=True, type=Path, help="legacy signed tcblaunch.exe (user supplied)")
     ap.add_argument("--boot-args", default="", help="board flags for the exported menu, e.g. --boot-args \"$(cat board/gaokun3/configs/rework-daily.args)\" for the 8-core Wi-Fi + cover desktop without the login keyboard")
     ap.add_argument("--esp-partuuid", default=None, help="PARTUUID of the target ESP (for the optional GK3LOG.BIN header)")
+    ap.add_argument("--serial", default=None, help="optional private system serial number (8-20 ASCII alphanumeric chars) written to /device-tree/serial-number")
+    ap.add_argument("--mlb-serial", default=None, help="optional private MLB serial number (12-24 ASCII alphanumeric chars, requires --serial)")
     ap.add_argument("--speaker-efi", type=Path,
                     help="AdspTrial.efi from build_adsp_efi.py for an internal RW2 speaker boot")
     ap.add_argument("--microphone", action="store_true",
                     help="enable the separate GaokunMic HAL endpoint on the internal speaker entry")
     args = ap.parse_args()
+    if args.package is not None and not args.package.strip():
+        ap.error("--package requires a non-empty digest or candidate name")
     if args.microphone and not args.speaker_efi:
         ap.error("--microphone requires --speaker-efi")
+    if args.mlb_serial and not args.serial:
+        ap.error("--mlb-serial requires --serial")
     if any(x.startswith("gk-mic=") for x in args.boot_args.split()):
         ap.error("use --microphone instead of adding gk-mic to the base arguments")
 
@@ -219,15 +225,25 @@ def main() -> None:
         (out / menu_path).write_bytes(body)
     if trust is not None:
         copy_file(trust, out / (device_package.D31 + ".trustcache"))
+    adt_out = out / (device_package.D31 + ".adt")
     if "gk8=2" in flags:
-        adt_out = out / (device_package.D31 + ".adt")
         import device_install
         adt_out.write_bytes(device_install._expand_cpu8_adt(adt_out.read_bytes()))
-    if trial:
+    kernel_bytes = (root / device_package.D31).read_bytes()
+    fullmem_ready = (
+        adt_out.is_file()
+        and b"darwinboot-memory-excluded\0" in darwinboot
+        and b"darwinboot-memory-outside\0" in darwinboot
+        and b"darwinboot-memory-excluded\0" in kernel_bytes
+        and b"darwinboot-memory-outside-kept\0" in kernel_bytes
+    )
+    if trial or fullmem_ready:
         sys.path.insert(0, str(device_package.U / "scripts"))
         from unixnu.devicetree import node
-        adt_out = out / (device_package.D31 + ".adt")
         adt_out.write_bytes(device_package.usb_memory_adt(adt_out.read_bytes(), node))
+    if args.serial:
+        require(adt_out.is_file(), "missing ADT for --serial injection")
+        adt_out.write_bytes(device_package.adt_set_serial(adt_out.read_bytes(), args.serial, mlb=args.mlb_serial))
     installed = device_package.D31
     if speaker_app:
         installed = installed.replace("kernel-d31.macho", "kernel-rw2.macho")

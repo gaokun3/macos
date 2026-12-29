@@ -1,0 +1,31 @@
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -1455,9 +1455,27 @@ IOPlatformExpert::publishPlatformUUIDAndSerial( void )
+ 	if (!gIOPlatformUUIDAndSerialDone) {
+ 		// Parse the serial-number data and publish a user-readable string
+ 		if (NULL == getProvider()->getProperty(kIOPlatformSerialNumberKey)) {
+-			OSData* mydata = (OSData*) (getProvider()->getProperty("serial-number"));
++			OSData* mydata = OSDynamicCast(OSData, getProvider()->getProperty("serial-number"));
+ 			if (mydata != NULL) {
+ 				OSString *serNoString = createSystemSerialNumberString(mydata);
++				if (serNoString == NULL && mydata->getLength() > 0) {
++					const unsigned char *raw = (const unsigned char *)mydata->getBytesNoCopy();
++					unsigned int len = mydata->getLength();
++					char sbuf[64] = {};
++					unsigned int copyLen = len < sizeof(sbuf) - 1 ? len : (unsigned int)(sizeof(sbuf) - 1);
++					unsigned int out = 0;
++					bool valid = true;
++					for (; out < copyLen && raw[out] != '\0'; out++) {
++						if (raw[out] < 0x20 || raw[out] > 0x7e) {
++							valid = false;
++							break;
++						}
++						sbuf[out] = (char)raw[out];
++					}
++					if (valid && out > 0) {
++						serNoString = OSString::withCString(sbuf);
++					}
++				}
+ 				if (serNoString != NULL) {
+ 					getProvider()->setProperty(kIOPlatformSerialNumberKey, serNoString);
+ 					serNoString->release();

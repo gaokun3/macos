@@ -1,0 +1,322 @@
+From: LordCasser <35390821+LordCasser@users.noreply.github.com>
+Subject: [PATCH] fix(metal): track real in-flight GPU use in MTLResource isComplete/waitUntilComplete
+
+Previously NMV2Buffer/NMV2Texture -isComplete and -isWriteComplete only
+checked pending IOSurface shadow writebacks, reporting YES for normal
+buffers and textures while committed command buffers were still executing
+on the GPU. Apple's OpenGL layer polls -isComplete before rewriting or
+recycling CPU-visible buffers, causing premature overwrites.
+
+Adapted from sqlsec/Snapdragon-Hackintosh PR #136 (MIT) with heap-view
+and unretired-fence hardening:
+- Hold an atomic in-flight use count on each retained NMV2Buffer/NMV2Texture/
+  NMV2Heap from -commit until fence retirement, resolving backing heaps via
+  root texture or parent buffer so heap-backed texture views and buffer-backed
+  textures see heap-only (useHeap:) retention without copying heap ownership.
+- Release counts on retired completions and pre-submit rejections (fenceRetired
+  == YES), while quarantining unretired GPU fence counts alongside
+  _timedOutRetained on NMV2DeviceState until teardown so timed-out resources
+  never falsely report complete.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -3748,6 +3748,8 @@ @implementation NMV2HostImportLeaseAnchor
+ };
+ 
+ static char kNMV2PresentQueueKey = 0;
++static char kNMV2CompletionQueueKey = 0;
++static void nm_v2_gpu_uses_end(std::vector<std::atomic<uint32_t> *> &uses);
+ 
+ static inline NSUInteger nm_v2_desc_rotation(MTLTextureDescriptor *desc) {
+     if (!desc) return 0;
+@@ -4166,6 +4168,7 @@ @interface NMV2DeviceState : NSObject {
+     NMV2TransientBO *_wavePvtMemBOs[8];
+     NMV2TransientBO *_fiberPvtMemBOs[8];
+     NSMutableArray *_timedOutRetained;
++    std::vector<std::atomic<uint32_t> *> _timedOutGpuUses;
+     NSMutableArray<NMV2TransientBO *> *_transientBoPool;
+     uint64_t _transientBoPoolBytes;
+     uint64_t _transientBoPoolEpoch;
+@@ -4744,6 +4747,9 @@ - (instancetype)initWithAcceleratorPort:(io_service_t)port {
+     if (_presentQueue) {
+         dispatch_queue_set_specific(_presentQueue, &kNMV2PresentQueueKey, (__bridge void *)self, nullptr);
+     }
++    if (_completionQueue) {
++        dispatch_queue_set_specific(_completionQueue, &kNMV2CompletionQueueKey, (__bridge void *)self, nullptr);
++    }
+     _deferredReleaseQueue = dispatch_queue_create("org.blu-sharky.NativeAdrenoMetalV2.deferred-release",
+                                                   DISPATCH_QUEUE_SERIAL);
+     _ioSurfaceMaintQueue = dispatch_queue_create("org.blu-sharky.NativeAdrenoMetalV2.iosurface-maint",
+@@ -11046,6 +11052,7 @@ - (void)dealloc {
+     // root/buffer whose `nm_v2_resource_destroy_ex` returns PENDING/FAILED automatically hands its
+     // back-pointer-FREE `IOSurfaceRef` / host deallocator to `_backendBox`, avoiding any retain cycle
+     // while guaranteeing unwire before release when `_backendBox` closes the kernel connection!
++    nm_v2_gpu_uses_end(_timedOutGpuUses);
+     droppedTimedOut = _timedOutRetained;
+     _timedOutRetained = nil;
+     remainingLive = nil;
+@@ -11777,6 +11784,7 @@ @interface NMV2Buffer : NMV2Object <MTLBuffer> {
+     uint64_t _ownedPoolEpoch;    // nm04a Pillar 3: non-zero when eligible for 64K..2M owned BO pool
+     uint64_t _ownedPoolBucketBytes;
+     NMV2PhysRange _physRange; // #510: populated for IOSurface / bytesNoCopy host buffers
++    std::atomic<uint32_t> _gpuUses; // uses by committed command buffers that have not completed
+     NMV2Lock _purgeLock;
+     MTLPurgeableState _purgeableState;
+     uint64_t _volatileSinceNs;
+@@ -11871,6 +11879,7 @@ @interface NMV2Texture : NMV2Object <MTLTexture> {
+     uint64_t _bufShadowSrcSliceStride;
+     uint64_t _bufShadowDstSliceStride;
+     uint32_t _cachedA740Descriptor[16];
++    std::atomic<uint32_t> _gpuUses; // uses by committed command buffers that have not completed
+     NMV2Lock _purgeLock;
+     MTLPurgeableState _purgeableState;
+     uint64_t _volatileSinceNs;
+@@ -11944,6 +11953,7 @@ @interface NMV2Heap : NMV2Object <MTLHeap> {
+     MTLHeapDescriptor *_desc;
+     std::vector<std::pair<uint64_t, uint64_t>> _freeRanges;
+     uint64_t _usedBytes;
++    std::atomic<uint32_t> _gpuUses; // uses by committed command buffers that have not completed
+     MTLPurgeableState _purgeableState;
+     uint64_t _volatileSinceNs;
+     uint64_t _purgedAllocBytes;
+@@ -13449,6 +13459,88 @@ - (void)copyFromTextureMemory:(const void *)textureMemory
+ static thread_local const void *tNMV2ActiveScheduledCB = nullptr;
+ static thread_local const void *tNMV2ActiveCompletedCB = nullptr;
+ 
++// ============================================================================
++// GPU use tracking behind -[MTLResource isComplete] / isWriteComplete / waitUntilComplete
++// ============================================================================
++// Apple's OpenGL layer queries these before rewriting or recycling a resource from the CPU,
++// so they must stay NO from -commit until the GPU has completed. Each committed command
++// buffer holds one count on every resource in _retainedObjects and drops it on fence
++// retirement (or transfers the count to NMV2DeviceState quarantine if unretired).
++static std::mutex gNMV2GpuUseMutex;
++static std::condition_variable gNMV2GpuUseCond;
++static std::atomic<uint32_t> gNMV2GpuUseWaiters{0u};
++
++static inline std::atomic<uint32_t> *nm_v2_gpu_use_counter(__unsafe_unretained id obj) {
++    static Class const sTexCls = [NMV2Texture class];
++    static Class const sBufCls = [NMV2Buffer class];
++    static Class const sHeapCls = [NMV2Heap class];
++    const Class cls = object_getClass(obj);
++    if (cls == sTexCls) {
++        __unsafe_unretained NMV2Texture *t = (NMV2Texture *)obj;
++        while (t->_parentTexture) t = t->_parentTexture;
++        return t->_parentBuffer ? &t->_parentBuffer->_gpuUses : &t->_gpuUses;
++    }
++    if (cls == sBufCls) return &((NMV2Buffer *)obj)->_gpuUses;
++    if (cls == sHeapCls) return &((NMV2Heap *)obj)->_gpuUses;
++    return nullptr;
++}
++
++// Resolve the backing heap's use counter from the root texture or parent buffer without
++// copying heap allocation ownership onto child texture views.
++static inline std::atomic<uint32_t> *nm_v2_gpu_use_heap_counter(__unsafe_unretained id obj) {
++    static Class const sTexCls = [NMV2Texture class];
++    static Class const sBufCls = [NMV2Buffer class];
++    const Class cls = object_getClass(obj);
++    if (cls == sTexCls) {
++        __unsafe_unretained NMV2Texture *t = (NMV2Texture *)obj;
++        while (t->_parentTexture) t = t->_parentTexture;
++        __unsafe_unretained NMV2Heap *h = (t->_parentBuffer && t->_parentBuffer->_heap)
++            ? t->_parentBuffer->_heap : t->_heap;
++        return h ? &h->_gpuUses : nullptr;
++    }
++    if (cls == sBufCls) {
++        __unsafe_unretained NMV2Heap *h = ((NMV2Buffer *)obj)->_heap;
++        return h ? &h->_gpuUses : nullptr;
++    }
++    return nullptr;
++}
++
++static inline bool nm_v2_gpu_use_pending(__unsafe_unretained id obj) {
++    std::atomic<uint32_t> *const uses = nm_v2_gpu_use_counter(obj);
++    std::atomic<uint32_t> *const heapUses = nm_v2_gpu_use_heap_counter(obj);
++    return (uses && uses->load(std::memory_order_seq_cst) != 0u) ||
++           (heapUses && heapUses->load(std::memory_order_seq_cst) != 0u);
++}
++
++static void nm_v2_gpu_uses_end(std::vector<std::atomic<uint32_t> *> &uses) {
++    bool drained = false;
++    for (std::atomic<uint32_t> *c : uses) {
++        if (c->fetch_sub(1u, std::memory_order_seq_cst) == 1u) drained = true;
++    }
++    uses.clear();
++    if (drained && gNMV2GpuUseWaiters.load(std::memory_order_seq_cst) != 0u) {
++        std::lock_guard<std::mutex> g(gNMV2GpuUseMutex);
++        gNMV2GpuUseCond.notify_all();
++    }
++}
++
++static void nm_v2_gpu_use_wait(__unsafe_unretained id obj, __unsafe_unretained NMV2DeviceState *st) {
++    if (!st || !nm_v2_gpu_use_pending(obj)) return;
++    void *const stPtr = (__bridge void *)st;
++    if (dispatch_get_specific(&kNMV2CompletionQueueKey) == stPtr ||
++        dispatch_get_specific(&kNMV2PresentQueueKey) == stPtr ||
++        dispatch_get_specific(&kNMV2SubmitQueueKey) != nullptr ||
++        tNMV2ActiveSubmitQueue != nullptr ||
++        (st->_rtCompletionExecutor && st->_rtCompletionExecutor->isCurrentThread())) {
++        return;
++    }
++    std::unique_lock<std::mutex> lk(gNMV2GpuUseMutex);
++    gNMV2GpuUseWaiters.fetch_add(1u, std::memory_order_seq_cst);
++    (void)gNMV2GpuUseCond.wait_for(lk, std::chrono::nanoseconds(nm_v2_fence_wait_timeout_ns()),
++                                   [&] { return !nm_v2_gpu_use_pending(obj); });
++    gNMV2GpuUseWaiters.fetch_sub(1u, std::memory_order_seq_cst);
++}
++
+ struct NMV2ThreadPtrScope {
+     const void **slot;
+     const void *prev;
+@@ -13840,6 +13928,8 @@ @interface NMV2CommandBuffer : NMV2Object <MTLCommandBuffer> {
+     uint64_t _cbDescLocalEnd;
+     uint32_t _cbDescLocalRefills;
+     std::vector<NmV2ResourceInfo> _sharedArenaDirtyBos;
++    std::vector<std::atomic<uint32_t> *> _gpuUsesHeld; // counters owned by objects in _retainedObjects
++    BOOL _gpuUsesBegun;
+     std::vector<NMV2CmdPhysAccess> _scratchPassAccesses;
+     NMV2BindlessRefStorage _cbBlRefs[2];
+     NSCondition *_waitCond;
+@@ -13951,6 +14041,7 @@ - (void)_recordLinearAnchorUse:(NMV2Texture *)tex;
+ - (NMV2LinearUseLease *)_detachLinearAnchorUseLease;
+ - (void)_releaseEncodedLinearTexUses;
+ - (void)_registerCommittedShadowWritesIfNeeded;
++- (void)_beginGpuUses;
+ - (BOOL)_hasAnyDirectShadowOverlapForDeviceState:(NMV2DeviceState *)st;
+ - (BOOL)_appendDeferredCpuBlit:(BOOL (^)(NMV2DeviceState *st, uint64_t selfLeaseId, NSError **outErr))block;
+ - (BOOL)_appendDeferredCpuBlitToRootToken:(uint64_t)dstRootToken
+@@ -16029,6 +16120,7 @@ - (BOOL)isPurgeable {
+     }
+ }
+ - (BOOL)isComplete {
++    if (nm_v2_gpu_use_pending(self)) return NO;
+     if (_physRange.byteExtent > 0ULL) {
+         NMV2DeviceState *st = nm_v2_state(_device);
+         if (st && [st _hasPendingShadowWritebackOverlappingRange:_physRange]) return NO;
+@@ -16040,6 +16132,7 @@ - (BOOL)isWriteComplete {
+ }
+ - (void)waitUntilComplete {
+     NMV2DeviceState *st = nm_v2_state(_device);
++    nm_v2_gpu_use_wait(self, st);
+     if (_physRange.byteExtent > 0ULL && st) {
+         [st _waitForPendingShadowWritebacksOverlappingRange:_physRange];
+     }
+@@ -17316,6 +17409,7 @@ - (BOOL)isPurgeable {
+     }
+ }
+ - (BOOL)isComplete {
++    if (nm_v2_gpu_use_pending(self)) return NO;
+     NMV2DeviceState *st = nm_v2_state(_device);
+     if (st && st->_shadowCond) {
+         if (_iosurfaceShadowRoot || _plane1ShadowRoot) {
+@@ -17355,6 +17449,7 @@ - (BOOL)isWriteComplete {
+ }
+ - (void)waitUntilComplete {
+     NMV2DeviceState *st = nm_v2_state(_device);
++    nm_v2_gpu_use_wait(self, st);
+     NMV2PhysRange pr{}, p1Pr{};
+     const BOOL hasPr = !_iosurfaceShadowRoot && nm_v2_texture_effective_phys_range(self, &pr);
+     const BOOL hasP1Pr = !_plane1ShadowRoot && nm_v2_texture_effective_plane1_phys_range(self, &p1Pr);
+@@ -26495,6 +26590,7 @@ - (void)_commitBuffer:(NMV2CommandBuffer *)cb preferInline:(BOOL)preferInline {
+     // #510 P1 #6: Register committed shadow write counts BEFORE returning from `commit`
+     // (and outside `_queueCond` to maintain strict lock hierarchy!).
+     [cb _registerCommittedShadowWritesIfNeeded];
++    [cb _beginGpuUses];
+     BOOL runInline = NO;
+     NMV2DeviceState *commitSt = cb->_deviceState ?: nm_v2_state(_device);
+     // #510 P2 #16: Only disable inline submit when this CB actually overlaps a live shadow root
+@@ -27109,6 +27205,19 @@ - (void)dealloc {
+ 
+ @implementation NMV2CommandBuffer
+ + (const char *)nmV2ReferenceIOGPUClassName { return "IOGPUMetalCommandBuffer"; }
++- (void)_beginGpuUses {
++    NMV2_LOCK(self) {
++        if (_gpuUsesBegun || _completing || _finished) return;
++        _gpuUsesBegun = YES;
++        _gpuUsesHeld.reserve(_retainedObjects.count);
++        for (__unsafe_unretained id obj in _retainedObjects) {
++            if (std::atomic<uint32_t> *c = nm_v2_gpu_use_counter(obj)) {
++                c->fetch_add(1u, std::memory_order_seq_cst);
++                _gpuUsesHeld.push_back(c);
++            }
++        }
++    }
++}
+ - (id<MTLDevice>)device { return _device; }
+ - (id<MTLCommandQueue>)commandQueue { return _queue; }
+ - (MTLCommandBufferStatus)status {
+@@ -28941,6 +29050,7 @@ - (void)_deliverPresentsAndFinishCompletion:(NSArray<NMV2PendingPresent *> *)pre
+     __attribute__((objc_precise_lifetime)) NSArray *retiredToRecycle = nil;
+     __attribute__((objc_precise_lifetime)) NSArray *droppedRetained = nil;
+     __attribute__((objc_precise_lifetime)) NSArray *toQuarantine = nil;
++    std::vector<std::atomic<uint32_t> *> timedOutGpuUses;
+     NMV2TransientBO *oqToReturn = nil;
+     BOOL shouldPurgeQueueOqIdle = NO;
+     NMV2_LOCK(self) {
+@@ -28980,12 +29090,20 @@ - (void)_deliverPresentsAndFinishCompletion:(NSArray<NMV2PendingPresent *> *)pre
+             if (_retainedObjects.count > 0) {
+                 toQuarantine = [_retainedObjects copy];
+             }
+-        } else if (wrc == NM_V2_OK && recycleSt && _retainedObjects.count > 0) {
+-            retiredToRecycle = [_retainedObjects copy];
+-        } else if (_retainedObjects.count > 0) {
+-            // Release strictly outside `@synchronized(self)` so wrapper dealloc -> `_releaseIoSurfaceRoot:`
+-            // never nests inside CB lock.
+-            droppedRetained = [_retainedObjects copy];
++            if (!_gpuUsesHeld.empty()) {
++                timedOutGpuUses.swap(_gpuUsesHeld);
++            }
++        } else {
++            // Fence retired cleanly or rejected pre-submit before reaching GPU: release counts
++            // while _retainedObjects still keeps the counters alive.
++            nm_v2_gpu_uses_end(_gpuUsesHeld);
++            if (wrc == NM_V2_OK && recycleSt && _retainedObjects.count > 0) {
++                retiredToRecycle = [_retainedObjects copy];
++            } else if (_retainedObjects.count > 0) {
++                // Release strictly outside `@synchronized(self)` so wrapper dealloc -> `_releaseIoSurfaceRoot:`
++                // never nests inside CB lock.
++                droppedRetained = [_retainedObjects copy];
++            }
+         }
+         [_retainedObjects removeAllObjects];
+         memset(_retainedRecent, 0, sizeof(_retainedRecent));
+@@ -28996,10 +29114,21 @@ - (void)_deliverPresentsAndFinishCompletion:(NSArray<NMV2PendingPresent *> *)pre
+         [_queue _returnQueueOqScratchBo:oqToReturn];
+     }
+     oqToReturn = nil;
+-    if (toQuarantine.count > 0 && recycleSt) {
++    if ((toQuarantine.count > 0 || !timedOutGpuUses.empty()) && recycleSt) {
+         NMV2_LOCK(recycleSt) {
+-            [recycleSt->_timedOutRetained addObjectsFromArray:toQuarantine];
++            if (toQuarantine.count > 0) {
++                [recycleSt->_timedOutRetained addObjectsFromArray:toQuarantine];
++            }
++            if (!timedOutGpuUses.empty()) {
++                recycleSt->_timedOutGpuUses.insert(recycleSt->_timedOutGpuUses.end(),
++                                                   timedOutGpuUses.begin(),
++                                                   timedOutGpuUses.end());
++                timedOutGpuUses.clear();
++            }
+         }
++    } else if (!timedOutGpuUses.empty()) {
++        // No device state to quarantine into: drop counts before releasing `toQuarantine`.
++        nm_v2_gpu_uses_end(timedOutGpuUses);
+     }
+     // `objc_precise_lifetime` guarantees ARC releases these snapshots strictly AFTER `@synchronized(self)`.
+     toQuarantine = nil;
+@@ -30722,6 +30851,7 @@ - (void)commit {
+     [self _emitPendingGpuRotPresents];
+     [self _runCommitTimeUboCopies];
+     [self _registerCommittedShadowWritesIfNeeded];
++    [self _beginGpuUses];
+     BOOL shouldRun = NO;
+     NMV2_LOCK(self) {
+         if (_status < MTLCommandBufferStatusCommitted) {
+@@ -33490,6 +33620,7 @@ static void nm_v2_copy_promoted_linear_to_ubwc(NMV2CommandBuffer *cb,
+     return enc;
+ }
+ - (void)dealloc {
++    nm_v2_gpu_uses_end(_gpuUsesHeld);
+     [self _releaseEncodedLinearTexUses];
+     if (_committedShadowWriteRoots.count > 0 || _committedDirectWriteId != 0ULL) {
+         NMV2DeviceState *st = nm_v2_state(_device);

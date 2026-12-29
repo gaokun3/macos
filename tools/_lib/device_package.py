@@ -154,6 +154,7 @@ USBC_SURVEY = "gaokun-usbc-survey"
 FRAME_TRACE = "gaokun-frame-trace"
 AUDIO_SURVEY = "gaokun-audio-survey"
 CPU8 = "gk8"
+CPUFREQ = "gkfq"
 WIFI_EARLY = "gw"
 # gk-pt=1: diagnostic, make the first framed submission switch the CP to the kernel table (M0).
 GK_PT = "gk-pt"
@@ -162,9 +163,10 @@ DPU_ROTATE = "gk-dpu-rot"
 VIDEO_FW = "gk-vfw"
 VIDEO_VT = "gk-vt"
 USB_STORE = "gaokun-usb-store"
+USB_SS_MASK = "gk-ssmask"
 GPU_TTBR = "gpu-ttbr"
 LIVE_COVER = "gk-live-cover"
-EXPERIMENTS = (VIDEO_VT, VIDEO_FW, USB_STORE, LIVE_COVER, UBWC_SCAN, DPU_ROTATE, GPU_TTBR, GK_PT, APP_METAL, PRESENT_KEEP, CPU8, WIFI_EARLY, SWAP_DISPATCH, DISPLAY_IRQ, ESP_RW, FLAT_RUNS, GPU_PREFLIGHT, TOUCH_SPI, TOUCH_GENI, TOUCH_SYNC, EC_INFO, TOUCH_FILTER, SE6_PROBE, DPU_PROBE, DPU_PAIR, MDSS_ROUTE, LIVE_DCVS, LIVE_BO, LIVE_COH, NM_SANDBOX, DPU_HZ, WIFI_PAGING, WIFI_TAIL, WIFI_IPCR, WIFI_QMI, WIFI_W5, WIFI_JOIN, BT_SURVEY, USBC_SURVEY, USBC_PORTS, USBC_RESET, FRAME_TRACE, AUDIO_SURVEY, WIFI_DP, WIFI_UI, WIFI_BURST, NM_PROBE, CA_8BIT, HANDOFF_RETRY, EPSS_RETRY, LIVE_WAKE)
+EXPERIMENTS = (VIDEO_VT, VIDEO_FW, USB_STORE, USB_SS_MASK, LIVE_COVER, UBWC_SCAN, DPU_ROTATE, GPU_TTBR, GK_PT, APP_METAL, PRESENT_KEEP, CPU8, WIFI_EARLY, SWAP_DISPATCH, DISPLAY_IRQ, ESP_RW, FLAT_RUNS, GPU_PREFLIGHT, TOUCH_SPI, TOUCH_GENI, TOUCH_SYNC, EC_INFO, TOUCH_FILTER, SE6_PROBE, DPU_PROBE, DPU_PAIR, MDSS_ROUTE, LIVE_DCVS, LIVE_BO, LIVE_COH, NM_SANDBOX, DPU_HZ, WIFI_PAGING, WIFI_TAIL, WIFI_IPCR, WIFI_QMI, WIFI_W5, WIFI_JOIN, BT_SURVEY, USBC_SURVEY, USBC_PORTS, USBC_RESET, FRAME_TRACE, AUDIO_SURVEY, WIFI_DP, WIFI_UI, WIFI_BURST, NM_PROBE, CA_8BIT, HANDOFF_RETRY, EPSS_RETRY, LIVE_WAKE)
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -206,8 +208,10 @@ def options(raw):
                 or token == "gaokun-cover=2"
                 or token == "gaokun-osk=2"
                 or token == CPU8 + "=2"
+                or (key == CPUFREQ and v in ("1", "2"))
                 or (key == HANDOFF_RETRY and v in ("2", "3", "4", "5", "6", "7", "8"))
                 or token == USB_STORE + "=2"
+                or (key == USB_SS_MASK and v in ("2", "3"))
                 or token == GPU_TTBR + "=2"
                 or token == GPU_CACHE + "=2"
                 or (key == LIVE_BO and v in FLEX_MODES)
@@ -249,6 +253,11 @@ def options(raw):
     if values.get(VIDEO_VT) == "1":
         require(values.get(VIDEO_FW) == "1", "gk-vt=1 requires gk-vfw=1")
     if values.get(USB_STORE, "0") != "0":
+        if USB_SS_MASK in implied:
+            implied.remove(USB_SS_MASK)
+            values[USB_SS_MASK] = "0"
+        require(values.get(USB_SS_MASK, "0") == "0",
+                "USB boot must keep the firmware USB path (gk-ssmask=0)")
         if ESP_RW in implied:
             implied.remove(ESP_RW)
             values[ESP_RW] = "0"
@@ -504,6 +513,7 @@ def options(raw):
             GPU_DCVS,
             GPU_CACHE,
             WIFI_PROBE,
+            CPUFREQ,
             *EXPERIMENTS,
         )
         if key in values and key not in implied
@@ -551,6 +561,59 @@ def usb_memory_adt(original, node):
     result = original.replace(old, new, 1)
     expected = {**before, chosen: {**attrs, **tables}}
     require(props(result) == expected, "USB ADT changed unrelated properties")
+    return result
+
+
+# Internal and USB Gaokun3 boots share the same 16 GiB loader memory tables.
+full_memory_adt = usb_memory_adt
+
+
+def adt_set_serial(original, serial, *, mlb=None):
+    """Inject or update plain ASCII /device-tree/serial-number (and optional
+    mlb-serial-number) in a flattened ADT without touching any child node."""
+    require(isinstance(serial, str) and re.fullmatch(r"[A-Za-z0-9]{8,20}", serial),
+            "serial must be 8-20 ASCII alphanumeric characters")
+    if mlb is not None:
+        require(isinstance(mlb, str) and re.fullmatch(r"[A-Za-z0-9]{12,24}", mlb),
+                "mlb-serial must be 12-24 ASCII alphanumeric characters")
+    before = props(original)
+    root_path = "/device-tree"
+    require(root_path in before, "missing /device-tree root node")
+    count, children = struct.unpack_from("<II", original, 0)
+    pos = 8
+    entries = []
+    for _ in range(count):
+        raw_name, raw_len = struct.unpack_from("<32sI", original, pos)
+        pos += 36
+        length = raw_len & 0x7FFFFFFF
+        flags = raw_len & 0x80000000
+        key = raw_name.rstrip(b"\0").decode()
+        value = original[pos : pos + length]
+        pos += (length + 3) & ~3
+        entries.append((key, flags, value))
+    updates = {"serial-number": serial.encode("ascii") + b"\0"}
+    if mlb is not None:
+        updates["mlb-serial-number"] = mlb.encode("ascii") + b"\0"
+    out_entries = []
+    seen = set()
+    for key, flags, value in entries:
+        if key in updates:
+            out_entries.append((key, 0, updates[key]))
+            seen.add(key)
+        else:
+            out_entries.append((key, flags, value))
+    for key, value in updates.items():
+        if key not in seen:
+            out_entries.append((key, 0, value))
+    header = bytearray(struct.pack("<II", len(out_entries), children))
+    for key, flags, value in out_entries:
+        name_bytes = key.encode("ascii")
+        require(len(name_bytes) < 32, "ADT property name too long")
+        header += struct.pack("<32sI", name_bytes, len(value) | flags)
+        header += value + bytes(-len(value) % 4)
+    result = bytes(header) + original[pos:]
+    expected = {**before, root_path: {**before[root_path], **updates}}
+    require(props(result) == expected, "serial ADT changed unrelated properties")
     return result
 
 
@@ -710,6 +773,8 @@ def menu(release=STABLE, *, single=False, flags=""):
                         args[args.index("cpus=7")] = "cpus=8"
                     if CPU8 not in selected:
                         board[CPU8] = "2"
+            if CPUFREQ in selected:
+                args = [a for a in args if a.partition("=")[0] not in ("gaokun3-cpufreq", CPUFREQ)]
             if selected.get(PMAP_SLICE) == "1" and selected.get(DPU_PAIR) in ("8", "9"):
                 # #94238 has one byte left including NUL. Only this release's
                 # retireSwap reader accepts the compact alias for the same flag.
@@ -725,6 +790,8 @@ def menu(release=STABLE, *, single=False, flags=""):
                     token = key + "=" + PROFILE[key]
                     if token in args:
                         args.remove(token)
+                    if board.get(key) == PROFILE[key]:
+                        del board[key]
             if selected.get(NM_PROBE) == "6" and selected.get(DISPLAY_IRQ) == "1":
                 # GaokunDesktop defaults adaptive to 1. Omit only that default
                 # on the IRQ trial so irq-off reproduces #39614 byte for byte.

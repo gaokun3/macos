@@ -1,0 +1,37 @@
+Gaokun3 (SC8280XP): allow unbinding VM compressor/pageout threads from cpu0.
+
+By default XNU's thread_vm_bind_group_add() pins the five pri 92-95 VM
+compressor, pageout, and memorystatus threads exclusively onto
+master_processor (cpu0), which also handles all GICv3 peripheral SPIs
+(GPU, touch, USB, NVMe, Wi-Fi). Under memory pressure those pri 92 threads
+collide directly with hard-IRQ handling on cpu0.
+
+Adds boot-arg `sched-vm-unbind=0|1` (default 1; pass `0` for stock binding):
+when non-zero, returns early in thread_vm_bind_group_add() identically to
+support_bootcpu_shutdown so the VM bind group remains empty and the five VM
+threads can schedule across cores without pegging cpu0.
+
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -1974,12 +1974,20 @@
+ static int sched_vm_group_thread_count;
+ static boolean_t sched_vm_group_temporarily_unbound = FALSE;
+ 
++static bool
++sched_vm_unbind_bootcpu(void)
++{
++	uint32_t unbind = 1;
++	(void)PE_parse_boot_argn("sched-vm-unbind", &unbind, sizeof(unbind));
++	return unbind != 0;
++}
++
+ void
+ thread_vm_bind_group_add(void)
+ {
+ 	thread_t self = current_thread();
+ 
+-	if (support_bootcpu_shutdown) {
++	if (support_bootcpu_shutdown || sched_vm_unbind_bootcpu()) {
+ 		/*
+ 		 * Bind group is not supported without an always-on
+ 		 * processor to bind to. If we need these to coexist,

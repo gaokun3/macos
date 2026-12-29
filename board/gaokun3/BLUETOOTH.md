@@ -11,12 +11,34 @@ the resident driver. Keep a known-good boot slot when testing this code.
    and the BSD serial transport. Review [NOTICE](../../NOTICE) before
    distributing any combined build.
 
-   After validation, the Bluetooth build writes its SHA-256 to
-   `.build/native/candidate-bt`. Pass the hash from this file as
-   `--package` to `tools/esp_export.py` with your usual ESP inputs.
-   The default export still uses `.build/native/candidate` and requires
-   a stable build. If an older Bluetooth build overwrote this marker,
-   rebuild D39 with `GK3_BT_TTY` unset before using the default export.
+   Each validated build writes a kernel SHA-256 under `.build/native/`.
+   Select one profile per build. Leave `GK3_BT_TTY` unset unless shown.
+
+   | Profile | Build command | Marker |
+   | --- | --- | --- |
+   | Daily | `make kernel` | `candidate` |
+   | System Keychain | `python3 tools/build_kernel.py --system-keychain` | `candidate-system-keychain` |
+   | Bluetooth | `GK3_BT_TTY=1 make kernel` | `candidate-bt` |
+   | Bluetooth and System Keychain | `GK3_BT_TTY=1 python3 tools/build_kernel.py --system-keychain` | `candidate-bt-system-keychain` |
+
+   The combined profile requires 26C62. Follow the
+   [System Keychain test precautions](SYSTEM_KEYCHAIN.md) and use a
+   disposable Data volume. Adding `--assertions` to `tools/build_kernel.py`
+   appends `-assertions` to the selected marker.
+
+   Default ESP export reads only `candidate`. To export a development
+   build, pass the digest explicitly and use a separate, empty directory.
+   For example, with your usual EFI inputs set in the shell, run
+
+   ```sh
+   python3 tools/esp_export.py --efi-dir "$EFI_DIR" --tcblaunch "$TCBLAUNCH" \
+       --package "$(cat .build/native/candidate-bt-system-keychain)" \
+       --output ./esp-bt-system-keychain
+   ```
+
+   If an earlier Bluetooth build overwrote `candidate`, rebuild daily D39
+   with `GK3_BT_TTY` unset before using the default export.
+
 2. Use a private copy of the generated D39 payload. Supply your own
    `wcnhpbtfw21.tlv` and `wcnhpnv21g.bin` under one directory. From the
    repository root, run the following command with three local paths.

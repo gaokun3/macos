@@ -3,6 +3,7 @@
 #include "GaokunWifiBoot.h"
 #include "GaokunWifiMsi.h"
 extern "C" void gaokun_wifi_power_ready(void);
+extern "C" void nw_wifi_rx_state(char *, int);
 extern "C" int gaokun_ath_file(const char *, const uint8_t **, size_t *);
 extern "C" bool gaokun_ath_healthy(void);
 extern "C" bool gaokun_ath_irq_link(void);

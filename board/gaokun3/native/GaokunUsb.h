@@ -77,6 +77,10 @@ struct Controller {
     bool clocked(const Port &port,unsigned &mask)const;
     bool snapshot(const Port &port,Snapshot &s);
 };
+// QMP USB3 combo-PHY bring-up for the two external Type-C controllers.  The
+// EC callback is owned by GaokunEcBattery and never creates another I2C bus.
+int prepareExternalUsbC(unsigned index,Window &core,char *diag=nullptr,size_t diagLen=0);
+void serviceExternalUsbC(unsigned index,Window &core,unsigned &attempted);
 }
 // Cross-driver external USB-C port (index 0 = usb0-c0, index 1 = usb1-c1)
 // atomic ownership table defined in GaokunNvme.cpp. Both GaokunUsbStore and

@@ -30,11 +30,15 @@ struct Channels { uint32_t version,count; Channel list[401]; uint32_t unused; };
 static_assert(sizeof(Channels)==4824);
 union Reply { Result scan; Channels bands; uint32_t word[16]; uint8_t bytes[256]; };
 enum Type {
-    Ssid=1, Auth=2, Chan=4, Bssid=9, Scan=10, Next=11, Caps=12, State=13,
-    Phy=14, Op=15, Rssi=16, Power=19, Assoc=20, AssocResult=21, Disconnect=22,
-    Supported=27, Driver=43, Hardware=44, Multi=86, Current=103, ChannelInfo=207,
-    HwSupported=254, DhcpAllow=552, Connection=563
+    Ssid=1, Auth=2, CipherKey=3, Chan=4, PowerSave=5, TxPower=7, Rate=8, Bssid=9,
+    Scan=10, Next=11, Caps=12, State=13, Phy=14, Op=15, Rssi=16, Noise=17,
+    Power=19, Assoc=20, AssocResult=21, Disconnect=22, Supported=27, Locale=28,
+    Deauth=29, Driver=43, Hardware=44, CountryCode=51, Multi=86,
+    ScanCacheClear=90, Current=103, ChannelInfo=207, HwSupported=254,
+    AbortScan=382, DhcpAllow=552, Connection=563
 };
+// Matches Ath12kWifi@61c3fac src/nw_sta.c negotiated capabilities (11a/b/g/n/ac; no HE yet).
+constexpr uint32_t kPhySupported=0x1U|0x2U|0x4U|0x8U|0x10U|0x80U;
 constexpr unsigned dataMax=0x3c00, dataAt=8, requestAt=dataAt+dataMax, inputSize=requestAt+sizeof(Request);
 static_assert(inputSize==0x3c30);
 // Like the sheng type-0 client, ignore all user pointers and reserved bits.
@@ -54,12 +58,99 @@ inline int decode(const uint8_t *p,size_t size,size_t room,Request &r,bool &set)
     }
     return 0;
 }
-constexpr uint32_t frequencies[]={5745,2412,2417,2422,2427,2432,2437,2442,2447,2452,2457,2462,5180,5200,5220,5240};
+constexpr uint32_t frequencies[]={2412,2417,2422,2427,2432,2437,2442,2447,2452,2457,2462,5180,5200,5220,5240,5745,5765,5785,5805,5825};
 inline Channel channel(unsigned mhz) {
     // sheng WifiLink.h, restricted to 20 MHz and the audited passive list.
     for(auto f:frequencies)if(f==mhz)
         return {1U,(f-(f>=5000?5000U:2407U))/5U,2U|(f>=5000?0x10U:8U)};
     return {};
+}
+// Tracks the last valid kPower SET received while WCN6855 firmware is still
+// booting so a boot-time power-off request is never silently dropped before
+// sheng_wifi_net_start installs the live handler.
+// pending: 0 = none, 1 = power off requested, 2 = power on requested.
+struct PreReadyPower {
+    uint32_t pending=0U;
+    int record(const uint8_t *in,unsigned inLen) {
+        if(!in || inLen<12U)return EINVAL;
+        uint32_t w[3]{};
+        memcpy(w,in,sizeof(w));
+        __atomic_store_n(&pending,w[2]?2U:1U,__ATOMIC_RELEASE);
+        return 0;
+    }
+    int consume() {
+        const uint32_t v=__atomic_exchange_n(&pending,0U,__ATOMIC_ACQ_REL);
+        return v==0U?-1:(v==2U?1:0);
+    }
+};
+// Answer airportd's early bind/probe requests cleanly while WCN6855 firmware is
+// still booting (before sheng_ethernet_wifi_attach installs the live handler).
+// Keeps the radio reported as powered off until the live stack attaches, while
+// validating and retaining any pre-ready Power SET for handover before auto-join.
+inline int preReadyRequest(Request &q,bool set,const uint8_t *in,unsigned inLen,
+                           Reply &out,unsigned &size,PreReadyPower *pwr=nullptr) {
+    size=0;
+    if(q.len>dataMax)return EINVAL;
+    if(set) {
+        switch(q.type) {
+        case Scan:case Multi:case Assoc:return ENETDOWN;
+        case Power:
+            if(!in || inLen<12U)return EINVAL;
+            return pwr?pwr->record(in,inLen):0;
+        case PowerSave:case Locale:case CountryCode:
+        case ScanCacheClear:case AbortScan:case Disconnect:case Deauth:
+        case Auth:case CipherKey:return 0;
+        default:return EOPNOTSUPP;
+        }
+    }
+    memset(&out,0,sizeof(out));
+    auto *w=out.word;
+    auto emit=[&](unsigned len){size=q.len<len?q.len:len;return size?0:EINVAL;};
+    auto value=[&](unsigned x){
+        if(!q.len){q.value=int32_t(x);return 0;}
+        w[0]=1;w[1]=x;return emit(8);
+    };
+    auto raw=[&](const void *src,unsigned n){
+        if(n>sizeof(out.bytes))return EINVAL;
+        memcpy(out.bytes,src,n);int rc=emit(n);q.len=n;return rc;
+    };
+    switch(q.type) {
+    case Power:w[0]=1;w[1]=1;w[2]=0;return emit(24);
+    case State:return value(0);
+    case Op:return value(1);
+    case Auth:w[0]=1;w[1]=1;w[2]=0;return emit(16);
+    case PowerSave:return value(0);
+    case TxPower:return value(15);
+    case Rate:return value(0);
+    case Caps:
+        sheng_wifi_caps_fill(out.bytes);
+        {int rc=emit(SHENG_WIFI_CAPS_BYTES);q.len=SHENG_WIFI_CAPS_BYTES;return rc;}
+    case Phy:w[0]=1;w[1]=kPhySupported;w[2]=0;return emit(12);
+    case Driver:case Hardware:{
+        const char *name=q.type==Driver?"nativewifi 1":"WCN6855";
+        memcpy(out.bytes,name,strlen(name));return emit(256);}
+    case CountryCode:return raw("00",3);
+    case Noise:
+        w[0]=1;w[1]=1;w[2]=0;
+        for(unsigned i=3;i<13;++i)w[i]=uint32_t(int32_t(-95));
+        return emit(52);
+    case AssocResult:return value(0);
+    case Supported:case HwSupported:
+        out.bands.version=1;
+        for(auto f:frequencies){
+            Channel ch=channel(f);
+            ch.flags|=0x80U;
+            out.bands.list[out.bands.count++]=ch;
+        }
+        return emit(sizeof(Channels));
+    case ChannelInfo:w[0]=1;return emit(16);
+    case Connection:case DhcpAllow:
+        if(!q.len)return value(0);
+        w[0]=0;return emit(4);
+    case Ssid:case Bssid:case Chan:case Rssi:case Current:return ENOENT;
+    case Next:return EIO;
+    default:return EOPNOTSUPP;
+    }
 }
 struct Record {
     Result result;

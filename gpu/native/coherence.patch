@@ -60,11 +60,11 @@
 +        ((native_adreno_written_imports_owned && (permissions&ArmSmmu4KWrite)) ||
           (native_adreno_readonly_imports_owned && !(permissions&ArmSmmu4KWrite)));
  }
-@@ -309,5 +307,5 @@
+@@ -312,5 +310,5 @@
  }
- bool NativeAdrenoVm::cacheIsolated() const {
--    return cacheOrder_ && !cacheAliases_ && !native_adreno_io_coherent &&
-+    return cacheOrder_ && !cacheAliases_ &&
+ bool NativeAdrenoVm::cacheScopedReady() const {
+-    return cacheOrder_ && !cacheOverflow_ && !native_adreno_io_coherent &&
++    return cacheOrder_ && !cacheOverflow_ &&
          !native_adreno_written_imports_owned && !native_adreno_readonly_imports_owned;
  }
 @@ -345,4 +343,10 @@
@@ -113,8 +113,8 @@
          }
          if(mode && m.memory->imported()) {
              total+=m.memory->bytes();
--            if(plan && gkcache::mayOmit(plan->handles,plan->count,m.handle,m.memory->bytes(),m.jobs,gkcache::stats.liveInputBytes)) {
-+            const bool omit=plan && gkcache::mayOmit(plan->handles,plan->count,m.handle,
+-            if(plan && mappingIsolated(i) && gkcache::mayOmit(plan->handles,plan->count,m.handle,m.memory->bytes(),m.jobs,gkcache::stats.liveInputBytes)) {
++            const bool omit=plan && mappingIsolated(i) && gkcache::mayOmit(plan->handles,plan->count,m.handle,
 +                m.memory->bytes(),m.jobs,gkcache::stats.liveInputBytes,mixed);
 +            if(mixed && m.memory->bytes()==gkcache::stats.liveInputBytes) {
 +                gkcache::stats.add(omit?gkcache::FullOmit:gkcache::FullKeep);
@@ -142,8 +142,8 @@
 +        if(coherentMapping(m.coherent) || importedUntouched(m.memory,m.permissions)) {__atomic_fetch_add(&native_adreno_coherent_skips[3],1u,__ATOMIC_RELAXED);continue;}
          if(mode) {
              total+=m.memory->bytes();
--            if(mode==gkcache::scoped && gkcache::mayOmit(references,count,m.handle,m.memory->bytes(),m.jobs,gkcache::stats.liveInputBytes)) {
-+            if(mode==gkcache::scoped && gkcache::mayOmit(references,count,m.handle,m.memory->bytes(),m.jobs,
+-            if(mode==gkcache::scoped && mappingIsolated(i) && gkcache::mayOmit(references,count,m.handle,m.memory->bytes(),m.jobs,gkcache::stats.liveInputBytes)) {
++            if(mode==gkcache::scoped && mappingIsolated(i) && gkcache::mayOmit(references,count,m.handle,m.memory->bytes(),m.jobs,
 +                    gkcache::stats.liveInputBytes,coherentMapping(true) && gaokun_defer_surface_flush())) {
                  skip+=m.memory->bytes();
                  continue;
