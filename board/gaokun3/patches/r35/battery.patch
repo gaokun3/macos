@@ -498,10 +498,37 @@
  
    // Bitwise decode matching huawei-gaokun-battery.c (discharging overrides stale charging bit)
    s.discharging = (bst & 1U) != 0;
-@@ -509,11 +803,250 @@ static bool readEcStatus(EcSnapshot &s) {
+@@ -509,11 +803,279 @@ static bool readEcStatus(EcSnapshot &s) {
    return true;
  }
  
++// Observe the same D3 response before the existing D2 ACK. Do not
++// change the USB orientation cache or claim a connector for DisplayPort.
++extern "C" void gaokun_dp_ec_update(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned) __attribute__((weak_import));
++struct GkDpMonitor {
++  unsigned last[2], valid, events[2], irqEdges[2];
++  void sample(unsigned port, unsigned dcc, unsigned ddi, bool event) {
++    const unsigned bit = 1U << port;
++    const unsigned cc = dcc & 3U, mux = (dcc >> 2) & 3U;
++    const unsigned pin = ddi & 15U;
++    const unsigned hpd = (ddi >> 4) & 1U, irq = (ddi >> 5) & 1U;
++    const unsigned value = (dcc & 15U) | ((ddi & 63U) << 4);
++    const bool known = (valid & bit) != 0;
++    const bool changed = !known || last[port] != value;
++    if (event) ++events[port];
++    if (irq && (!known || !(last[port] & 512U))) ++irqEdges[port];
++    last[port] = value;
++    valid |= bit;
++    // A latched IRQ may remain set. Periodic repeats are diagnostics,
++    // not an accurate count of physical pulses.
++    if (changed || (event && (events[port] <= 3 || !(events[port] & 63U))))
++      printf("GK3DP c%u cc=%u mux=%u pin=%u hpd=%u irq=%u event=%u seen=%u rises=%u\n",
++             port, cc, mux, pin, hpd, irq, unsigned(event), events[port], irqEdges[port]);
++    if (gaokun_dp_ec_update) gaokun_dp_ec_update(port, cc, mux, pin, hpd, irq);
++  }
++};
++static GkDpMonitor gDpMonitor{};
++
 +static void refreshUsbOrientation(unsigned mask) {
 +  uint8_t req[3] = {0x03, 0xd3, 0};
 +  uint8_t resp[9] = {};
@@ -512,6 +539,7 @@
 +  if (rc || resp[2] != 2 || (pending & ~3U)) {
 +    for (unsigned port = 0; port < 2; ++port)
 +      __atomic_store_n(&g_usbOrientation[port], UINT32_MAX, __ATOMIC_RELEASE);
++    gDpMonitor.valid = 0;
 +    seen = 0;
 +    if (lastError != (rc ? rc : -1))
 +      printf("GK3USBC-EC invalid rc=%d num=%u pending=%x\n", rc, unsigned(resp[2]), pending);
@@ -528,6 +556,8 @@
 +  const unsigned event = owned & (0U - owned);
 +  for (unsigned port = 0; port < 2; ++port) {
 +    const unsigned bit = 1U << port;
++    if ((mask & bit) && (!pending || event == bit))
++      gDpMonitor.sample(port, resp[4 + 2 * port], resp[5 + 2 * port], event == bit);
 +    if (!(mask & bit) || (event ? event != bit : (seen & bit) != 0)) continue;
 +    const uint8_t dcc = resp[4 + 2 * port];
 +    const unsigned cc = dcc & 3U, mux = (dcc >> 2) & 3U;

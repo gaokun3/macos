@@ -6,6 +6,15 @@
 #include "GaokunUsb.h"
 extern "C" int gaokun_cover_supply(void);
 extern "C" void gaokun_usb_checkpoint(void);
+#if GK3_MAIN
+namespace {
+static bool dpBeginUsb();
+static void dpEndUsbPrepare(int rc);
+static bool dpUsbCommitted();
+static bool dpRouteMatches(unsigned);
+static bool dpWatchUsb(void *, bool (*)(void *), int (*)(void *,bool,unsigned,unsigned), unsigned &);
+}
+#endif
 extern "C" int gaokun_ec_usb_orientation(unsigned,unsigned *) __attribute__((weak_import));
 namespace gkusb {
 namespace {
@@ -375,7 +384,7 @@ bool selectPipe(Window &scratch,unsigned value) {
 }
 }
 
-int prepareExternalUsbC(unsigned index,Window &core,char *diag,size_t diagLen) {
+static int prepareExternalUsbCImpl(unsigned index,Window &core,char *diag,size_t diagLen) {
     if(index>=2 || !usbHost(core) || (core.read(cmd)&3u) || !(core.read(sts)&1u))return -1;
     Window gcc,qmp,scratch;
     if(!gcc.open(kGccBase,kGccSpan,false) ||
@@ -508,9 +517,64 @@ int prepareExternalUsbC(unsigned index,Window &core,char *diag,size_t diagLen) {
     return rc;
 }
 
+// Claim before clock votes or resets. Covers both inherited and cold PHY success.
+int prepareExternalUsbC(unsigned index,Window &core,char *diag,size_t diagLen) {
+#if GK3_MAIN
+    if(index==0u && !dpBeginUsb()) return -6;
+#endif
+    const int rc=prepareExternalUsbCImpl(index,core,diag,diagLen);
+#if GK3_MAIN
+    if(index==0u) dpEndUsbPrepare(rc);
+#endif
+    return rc;
+}
+
+#if GK3_MAIN
+// The C0 watcher is the sole user of these callbacks. Don't halt xHCI or
+// touch PORTSC, DMA routing, or the USB2 PHY when handing off the SS lanes.
+static bool dpUsbIdle(void *ctx) {
+    auto &core=*static_cast<Window *>(ctx);
+    return usbHost(core) && (core.read(cmd)&3u)==1u &&
+           !(core.read(sts)&(1u|fatal|(1u<<11))) &&
+           idleCompanion(core.read(portsc(1))) && freeSsLane(core);
+}
+// 0: completed, 1: no write / restored USB, -1: quarantine.
+static int dpUsbTransition(void *ctx,bool park,unsigned state,unsigned route) {
+    Window gcc,qmp;
+    if(!gcc.open(kGccBase,kGccSpan,false) || !qmpMap(qmp,0,false) ||
+       (gcc.read(kGccBcrPhy[0])&1u) || (gcc.read(kGccBcrCom[0])&1u) ||
+       (qmp.read(kPhyMode)&7u)!=kUsb3Mode)return 1;
+    const unsigned ctl=qmp.read(kTypec);
+    if(ctl==UINT32_MAX || !dpUsbIdle(ctx))return 1;
+    constexpr unsigned reset=0x1400+kPcsReset, start=0x1400+kPcsStart;
+    if(park) {
+        const unsigned rst=qmp.read(reset),run=qmp.read(start);
+        if((rst&1u) || run==UINT32_MAX || (run&3u)!=3u)return 1;
+        if(!dpRouteMatches(route))return 1;
+        if(qset(qmp,reset,1u) && qclear(qmp,start,3u) &&
+           qwait(qmp,reset,1u,1u) && qwait(qmp,start,3u,0u))return 0;
+        // Abort a partial park without retuning the lanes.
+        if(!qwrite(qmp,reset,rst) || !qwrite(qmp,start,run) ||
+           !qwait(qmp,0x1400+kPcsStatus,kPhystatus,0u,3000))return -1;
+        return 1;
+    }
+    unsigned fresh=0,step=0;
+    if(!state)state=1u|((ctl&1u)<<1);
+    else if(!ecOrientation(0,fresh) || fresh!=state)return 1;
+    if(!dpUsbIdle(ctx) || !dpRouteMatches(route))return 1;
+    if(!qmpReinitOrientation(gcc,0,qmp,state,&step))return -1;
+    const unsigned actual=qmp.read(kTypec);
+    return actual!=UINT32_MAX && (actual&3u)==(kSwPortselectMux|(state>>1)) &&
+           (qmp.read(kPhyMode)&7u)==kUsb3Mode ? 0 : -1;
+}
+#endif
+
 // Each external nub owns one watcher. Never infer a failed USB3 link
 // from USB2 traffic (a mouse or a HS disk may be working normally).
 void serviceExternalUsbC(unsigned index,Window &core,unsigned &attempted) {
+#if GK3_MAIN
+    if(index==0u && !dpWatchUsb(&core,dpUsbIdle,dpUsbTransition,attempted)) return;
+#endif
     if(index>=2 || !usbHost(core) || (core.read(cmd)&3u)!=1u || (core.read(sts)&1u))return;
     unsigned state=0;
     if(!ecOrientation(index,state)) {
@@ -546,3 +610,7 @@ void serviceExternalUsbC(unsigned index,Window &core,unsigned &attempted) {
                    index,step,unsigned(restored));
 }
 }
+
+#if GK3_MAIN
+#include "GaokunDpKernel.inc"
+#endif

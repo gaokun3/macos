@@ -23,6 +23,9 @@
 #include <IOKit/usb/IOUSBHostDevice.h>
 #include "OriginalUsbXhciABI.h"
 #include "GaokunUsb.h"
+#if GK3_MAIN
+extern "C" bool gaokun_dp_usb_aborted(unsigned,unsigned) __attribute__((weak_import));
+#endif
 #include "GaokunBootArgs.h"
 #include "GaokunThreadPrio.h"
 #include "GaokunPowerPolicy.h"
@@ -1336,6 +1339,10 @@ static void publishExternalUsbC() {
         const int rrc=gkusb::externalRoute(idx,extActive,true,extPortIdle,&rw);
         if(rrc!=0) {
             pos+=size_t(snprintf(summary+pos,sizeof(summary)-pos,"%s=smmu(%d) ",pt.name,rrc));
+#if GK3_MAIN
+            if(idx==0u && ssReady && gaokun_dp_usb_aborted && clkView.clocked(pt,cmask) && extPortIdle(&rw))
+                (void)gaokun_dp_usb_aborted(idx,1u);
+#endif
             releaseClaim();
             continue;
         }
@@ -1401,6 +1408,10 @@ static void publishExternalUsbC() {
                 OSSafeReleaseNULL(hc);
                 if(nubAttached)nub->detach(IOService::getPlatform());
                 OSSafeReleaseNULL(nub);
+#if GK3_MAIN
+                if(idx==0u && ssReady && gaokun_dp_usb_aborted && clkView.clocked(pt,cmask) && extPortIdle(&rw))
+                    (void)gaokun_dp_usb_aborted(idx,1u);
+#endif
                 releaseClaim();
             }
             IOLog("GK3USBC-HOST %s start-failed(%s)\n",names[idx],failTag);
