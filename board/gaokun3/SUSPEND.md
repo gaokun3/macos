@@ -36,7 +36,7 @@ This leaves `kern.gaokun_rsc` available for the RPMh voter in #155.
 
 ## 实验范围
 
-范围为 SC8280XP 内存保持待机，比较 Linux s2idle 和 XNU CI130 至 CI147。当前优先补齐设备挂起、失败撤销和恢复。
+范围为 SC8280XP 内存保持待机，比较 Linux s2idle 和 XNU CI130 至 CI154。当前优先补齐设备挂起、失败撤销和恢复。
 
 平板运行 `7.4.0-rc6-gaokun3-desktop`。下文 Linux 链接固定在 [Gaokun3 桌面分支 7.4](https://github.com/gaokun3-dev/linux/tree/1d156293b9c73ad10f3e6d6c0ab0fbb600243266)，另核对 [v7.4-rc6 基线](https://github.com/gaokun3-dev/linux/tree/292ac9b693fa0ccb541abb54c60a8507507ce364) 和 [板级补丁](https://github.com/gaokun3-dev/linux-patches/tree/e09f2dc34de4fe919b18777a0f6f5660cb9321ad)。两棵源码各核对了 40 个文件。桌面分支的十处 PCI/MHI 动态调试点与平板记录的行号吻合。没有平板内核的完整构建提交，不能据此认定二进制一致。XNU 的 [Wi-Fi 模块](https://github.com/UniXNU/Ath12kWifi/blob/61c3fac122ccfdc54c4adc70eae93c545918928c/tools/source-lock.json#L3-L8) 另取 Linux **7.0.14**。
 
@@ -177,6 +177,23 @@ Linux 的正常关闭等待上限为 5 秒，本机控制器的 RTD3E 也为 5 �
 CI149 在本地 CI148B 基础上加入管理队列观察。两次接电 RTC 唤醒分别为 10.244 和 85.318 秒，后一次触发了电源键测试的兜底闹钟。两次均记录 `clean=1 interrupted=0 admin=0`，唤醒后 SMART、Q1 和 Q2 都继续前进。长测前通过 `F_FULLFSYNC` 写入 16 MiB 独立文件，醒后用 `F_NOCACHE` 逐字节读回，SHA-256 一致。系统盘仍为 D0，DDR 驻留增量为零。以上仅覆盖本地增量内核。
 
 第三次由电源键在 9.300 秒唤醒。按下和释放各一次，RTC 报告取消兜底，测试文件跨重启和唤醒后的哈希均一致。此次不能计为完整脚本通过。启动初次 RTC 采样无效，上电自检前的复查正常。唤醒后的最后一次闹钟检查未匹配，脚本提前退出。该检查未保存原值，无法定位原因。同次启动另行核验了中断恢复、存储计数、无线网络和默认路由，后续连续 64 次只读采样均显示闹钟空闲。
+
+### 根卷挂载前的 PCI 电源对照
+
+以下结果来自独立的本地实验内核。这个 PR 在待机时仍让系统盘保持 D0。每次实验都在发布块设备之前进行，使用同一批固定的 DMA 页面。
+
+| 实验 | 操作与观测 |
+| --- | --- |
+| CI150 | 读回 LBA 0 起始的 4 KiB，依次删除 SQ2、SQ1、CQ2、CQ1，正常关闭并重建控制器。核对身份、命名空间、容量和读回数据后才继续 GPT 校验。 |
+| CI151、CI152 | 加入 PCI 电源切换后启动停滞。只关闭再恢复 Bus Master Enable、保持 D0 的对照版成功启动。 |
+| CI153 | 实测 PMCSR 从 `0x0008` 到 `0x000b` 再回到 `0x0008`。BAR 和 Device Control 一致，Link Control 不一致，驱动在重新启用总线主控前停止。 |
+| CI154 | 读到 Link Control 从 `0x0040` 变成 `0x0140`，差异为 CLKREQ_EN。恢复本次启动保存的值并核验，再开启总线主控。控制器和队列重建成功，旧测试文件读回一致。 |
+
+Linux [早期恢复](https://github.com/gaokun3-dev/linux/blob/1d156293b9c73ad10f3e6d6c0ab0fbb600243266/drivers/pci/pci-driver.c#L612-L617) 先上电再恢复配置。[pci_restore_pcie_state](https://github.com/gaokun3-dev/linux/blob/1d156293b9c73ad10f3e6d6c0ab0fbb600243266/drivers/pci/pci.c#L1712-L1740) 写回保存的 Link Control，[普通配置空间恢复](https://github.com/gaokun3-dev/linux/blob/1d156293b9c73ad10f3e6d6c0ab0fbb600243266/drivers/pci/pci.c#L1858-L1900) 先处理 BAR 再恢复 Command。板上的观测值仅用于回归对照，不能固定写入其他设备。恢复时应避免回写 Link Status 中写一清零的位。
+
+CI154 另做了一次电池供电的 RTC 唤醒，停留 10.122 秒。八核计时器、SMART、Q1 和 Q2 继续前进，16 MiB 测试文件强制落盘后跨睡眠逐字节校验通过，默认路由自行恢复。DDR、AOSD 和 CXSD 均无新增驻留。睡前和唤醒脚本内的 RTC 核验通过，稍后两次单独采样无效。两组重复读取共 128 次，有 3 次无效，其余 125 次均为空闲。无效读数不能作为闹钟已清除的证据。
+
+### 运行中系统盘的停机顺序
 
 | 阶段 | Linux 在这块板上的源码路径 | XNU 需要满足的条件 |
 | --- | --- | --- |
