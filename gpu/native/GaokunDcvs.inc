@@ -3,6 +3,7 @@
 // UniXNU-sheng 969ce47b GpuPowerProbe.cpp, not its A740 levels or OOB.
 #include "GaokunDcvs.h"
 #include "GaokunGpuPerfStats.h"
+#include "GaokunGmuBw.h"
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <kern/cpu_data.h>
@@ -99,6 +100,29 @@ static void sleepOrWake(unsigned ms, unsigned wakeMask, uint32_t expectedSubmit,
         put(st.wakes, get(st.wakes) + 1);
 }
 
+// GMU HFI_H2F_MSG_BW_TABLE runtime vote state (kept separate from State to stay
+// cleanly composable with DCVS policy extensions). gBwRows == 0 until published
+// via release-store after gBwSh0Ticks/gBwMc0Ticks/gBwAcvBits are populated.
+static unsigned gBwRows = 0u, gBwCurrent = 0u, gBwHigh = 0u, gBwVotes = 0u, gBwIdleDrops = 0u;
+static uint32_t gBwSh0Ticks[3]{}, gBwMc0Ticks[3]{}, gBwAcvBits = 0u;
+
+static void initBwTelemetry(const Platform &p) {
+    if(get(gBwRows)!=0u || !p.device)return;
+    const auto &hfi=p.device->hfi;
+    const unsigned rows=hfi.bandwidth_count ? hfi.bandwidth_count : 1u;
+    const unsigned bootBw=(rows>1u)?1u:0u;
+    if(rows==gaokun::gmu_bw::kTableRows) {
+        for(unsigned r=0u;r<3u;++r) {
+            gBwSh0Ticks[r]=hfi.ddr_data[r+1u][0] & gaokun::gmu_bw::kBcmVoteMask;
+            gBwMc0Ticks[r]=hfi.ddr_data[r+1u][1] & gaokun::gmu_bw::kBcmVoteMask;
+        }
+        gBwAcvBits=hfi.ddr_data[1][2] & gaokun::gmu_bw::kBcmVoteMask;
+    }
+    put(gBwCurrent,bootBw);
+    put(gBwHigh,bootBw);
+    put(gBwRows,rows); // release-last so acquire-load in gaokun_gmu_bw_read sees ticks
+}
+
 // Only the worker owns the live HFI queue, including the last floor vote.
 // A timeout/uncertain notify poisons it. Never recreate or resend a command.
 static uint64_t deadline;
@@ -108,7 +132,7 @@ static int waitAck(void *cookie) {
     IOSleep(1);
     return nowUs()>=deadline ? -1 : 0;
 }
-static bool send(Platform &p,unsigned level) {
+static bool send(Platform &p,unsigned level,unsigned bwIndex) {
     auto &d=*p.device;
     auto &gmu=d.gmu;
     auto &h=gmu.hfi;
@@ -127,10 +151,12 @@ static bool send(Platform &p,unsigned level) {
         put(st.error,102);
         return false;
     }
-    if(level!=floorLevel && get(st.stop))return true;
-    // Linux a6xx_hfi_set_freq: blocking command 30. The A690 HFI table
-    // contains only DDR index 0. The HLOS interconnect votes stay intact.
-    const uint32_t request[3]={1,level,0};
+    if((level!=floorLevel || bwIndex!=0u) && get(st.stop))return true;
+    const unsigned effBw=gaokun::gmu_bw::clampBwIndex(bwIndex,d.hfi.bandwidth_count);
+    // Linux a6xx_hfi_set_freq: blocking command 30 {ack=1, perf_index, bw_index}.
+    // With multi-row BW table (gk-gmu-bw=1), effBw scales DRV0 {SH0,MC0,ACV} per OPP
+    // and drops to 0 (OFF) on quiet idle / panel-off. With gk-gmu-bw=0, effBw stays 0.
+    const uint32_t request[3]={1,level,effBw};
     uint32_t reply[16]{},error=0;
     size_t count=0;
     deadline=nowUs()+100000;
@@ -140,8 +166,15 @@ static bool send(Platform &p,unsigned level) {
         put(st.error,rc ? unsigned(rc) : 103);
         return false;
     }
+    const unsigned prevBw=get(gBwCurrent);
     put(st.current,level);
+    put(gBwCurrent,effBw);
     if(level>get(st.high))put(st.high,level);
+    if(effBw>get(gBwHigh))put(gBwHigh,effBw);
+    if(effBw!=prevBw) {
+        put(gBwVotes,get(gBwVotes)+1u);
+        if(effBw==0u && d.hfi.bandwidth_count>1u)put(gBwIdleDrops,get(gBwIdleDrops)+1u);
+    }
     put(st.changes,get(st.changes)+1);
     return true;
 }
@@ -161,6 +194,7 @@ static auto dispatchPerfStats(long,const Iv &,Busy busy,bool valid,uint32_t rec,
 
 static void run(void *cookie,wait_result_t) {
     auto &p=*static_cast<Platform *>(cookie);
+    initBwTelemetry(p);
     thread_set_thread_name(current_thread(),"gaokun-gpu-dcvs");
     Policy policy{};
     ReadingWindow window{};
@@ -269,7 +303,13 @@ static void run(void *cookie,wait_result_t) {
             put(st.invalidReason,rc ? rc : !ok ? 5u : !valid ? 6u : 7u);
             if(++misses>=3)recheck=true;
         } else misses=0;
-        if(decision.level!=cur && !send(p,decision.level))break;
+        const unsigned bwRows=p.device->hfi.bandwidth_count;
+        const bool bwIdleDrop=gaokun::gmu_bw::shouldDropBwToZero(
+            decision.level,floorLevel,decision.reason,Quiet,
+            demand && !recheck,valid,busy,curPanelOff!=0u,recheck);
+        const unsigned targetBw=gaokun::gmu_bw::bwIndexForLevel(decision.level,bwRows,bwIdleDrop);
+        const unsigned curBw=get(gBwCurrent);
+        if((decision.level!=cur || targetBw!=curBw) && !send(p,decision.level,targetBw))break;
         if(faults>=3) {put(st.error,104);break;}
         if(get(st.stop))break;
         const bool quietIdle=(decision.reason==Quiet);
@@ -299,8 +339,8 @@ static void run(void *cookie,wait_result_t) {
     // No new request after a failed HFI transaction. Report the last ACK
     // and uncertainty explicitly. A failed budget check sent no command.
     if(get(st.stop))put(st.reason,Shutdown);
-    if(get(st.current)!=floorLevel && (!get(st.error) || get(st.error)==102))
-        (void)send(p,floorLevel);
+    if((get(st.current)!=floorLevel || get(gBwCurrent)!=0u) && (!get(st.error) || get(st.error)==102))
+        (void)send(p,floorLevel,0u);
     put(st.stage,get(st.error)?Failed:Retired);
     thread_terminate(current_thread());
 }
@@ -311,6 +351,7 @@ static unsigned sample(Platform &p,char (*rows)[96],unsigned rc,unsigned mask,
                        int peak,const telemetry::Counters &v,uint64_t us) {
     static Reading last{};
     static Qualification start;
+    initBwTelemetry(p);
     put(st.enabled,1);
     if(get(st.stage)==Sampling && !get(st.stop)) {
         unsigned busy=0;
@@ -430,3 +471,37 @@ extern "C" void gaokun_dcvs_retire(char *text,size_t bytes) {
     snprintf(text,bytes,"DCVS retire=%u ack=%u err=%u votes=%u\n",
         get(st.stage),get(st.current),get(st.error),get(st.changes));
 }
+
+extern "C" int gaokun_gmu_bw_read(char *text,size_t bytes) {
+    using namespace gaokun::dcvs;
+    if(!text || !bytes)return 0;
+    const unsigned rows=get(gBwRows);
+    const int n=(rows==gaokun::gmu_bw::kTableRows)
+        ? snprintf(text,bytes,
+                   "rows=%u cur=%u high=%u votes=%u drops=%u sh0=%x/%x/%x mc0=%x/%x/%x acv=%x",
+                   rows,get(gBwCurrent),get(gBwHigh),get(gBwVotes),get(gBwIdleDrops),
+                   gBwSh0Ticks[0],gBwSh0Ticks[1],gBwSh0Ticks[2],
+                   gBwMc0Ticks[0],gBwMc0Ticks[1],gBwMc0Ticks[2],gBwAcvBits)
+        : snprintf(text,bytes,
+                   "rows=%u cur=%u high=%u votes=%u drops=%u",
+                   rows,get(gBwCurrent),get(gBwHigh),get(gBwVotes),get(gBwIdleDrops));
+    return n>0 && size_t(n)<bytes?n+1:0;
+}
+#if defined(GK3_DEVICE) && GK3_DEVICE && defined(GK3_MAIN) && GK3_MAIN
+extern "C" {
+#include <sys/errno.h>
+#include <sys/sysctl.h>
+}
+namespace {
+int gaokun_gmu_bw_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req) {
+    char buf[160]{};
+    const int n = gaokun_gmu_bw_read(buf, sizeof(buf));
+    if (n <= 0) return ENOENT;
+    return SYSCTL_OUT(req, buf, size_t(n));
+}
+} // namespace
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_gmu_bw,
+            CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            nullptr, 0, gaokun_gmu_bw_sysctl, "A",
+            "Adreno 690 GMU HFI_H2F_MSG_BW_TABLE state and runtime DRV0 bw_index telemetry");
+#endif

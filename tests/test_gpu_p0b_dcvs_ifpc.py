@@ -81,7 +81,7 @@ struct A690GmuStartup { bool completed = true; };
 struct A690GmuDevice { bool poisoned = false; A690GmuHfi hfi{}; A690GmuStartup startup{}; };
 struct GxState { bool gx_on = true; uint32_t vote_status = 0, vote_error = 0; };
 struct HfiGpuEntry { uint64_t hz = 0; };
-struct HfiTable { unsigned gpu_count = 9; HfiGpuEntry gpu[9]{}; };
+struct HfiTable { unsigned gpu_count = 9; unsigned bandwidth_count = 1; HfiGpuEntry gpu[9]{}; uint32_t ddr_data[16][8]{}; };
 struct Device { A690GmuDevice gmu{}; GxState gx{}; HfiTable hfi{}; };
 struct Rsc {};
 struct Platform { Device *device = nullptr; Rsc rsc{}; unsigned io[8]{}; };

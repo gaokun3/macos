@@ -123,7 +123,12 @@ struct Rsc {};
 struct Device {
     A690GmuDevice gmu{};
     struct { unsigned gx_on = 1, vote_status = 0, vote_error = 0; } gx{};
-    struct { unsigned gpu_count = 9; struct { uint64_t hz = 270000000ULL; } gpu[10]; } hfi{};
+    struct {
+        unsigned gpu_count = 9;
+        unsigned bandwidth_count = 1;
+        struct { uint64_t hz = 270000000ULL; } gpu[10];
+        uint32_t ddr_data[16][8]{};
+    } hfi{};
 };
 struct Platform { Rsc rsc{}; Device *device = nullptr; unsigned io[4]{}; };
 struct LivePanel { bool orderedScan = false; bool timed = false; };

@@ -30,7 +30,10 @@
 #include "GaokunUbwcProbe.h"
 #include "GaokunUbwcTrial.h"
 #include "../../board/gaokun3/native/GaokunReadBus.h"
+#include "../../board/gaokun3/native/GaokunRscVoter.h"
+#include "../../board/gaokun3/native/GaokunOrphanGdsc.h"
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLocks.h>
 #include <pexpert/pexpert.h>
 #include "../../board/gaokun3/display/GaokunDpuPacked.h"
 #include "../../board/gaokun3/display/GaokunPanelMode.h"
@@ -87,6 +90,9 @@ extern uint32_t gk_fast_query[5], gk_fast_enabled;
 unsigned gaokun_gpu_cost_sample(char (*)[96]);
 unsigned gaokun_idle_frames_sample(char (*)[96],bool,bool);
 void gaokun_acquire_sample(unsigned *,unsigned *);
+bool gaokun_perf_power_telemetry(uint32_t *,uint32_t *,uint32_t *,uint32_t *,uint32_t *);
+void gaokun_dcvs_thermal_state(unsigned *,unsigned *);
+unsigned gaokun_runtime_hz(void);
 #endif
 void gaokun_gpu_sample(char (*)[96]);
 void gaokun_client_sample(char *,size_t);
@@ -117,7 +123,100 @@ Desktop *desktop;
 Desktop *published;
 IOService *publishedAcc;
 perfstats::Tracker perfTracker{};
+#if GK3_MAIN
+IOLock *gGdscLock = nullptr;
+gdsc::SweepReport gGdscReport{};
+
+void sweepOrphanGdscs(bool allowCollapse) {
+    IOLock *lock = __atomic_load_n(&gGdscLock, __ATOMIC_ACQUIRE);
+    if (!lock) {
+        IOLock *fresh = IOLockAlloc();
+        if (!fresh) return;
+        IOLock *expected = nullptr;
+        if (!__atomic_compare_exchange_n(&gGdscLock, &expected, fresh, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            IOLockFree(fresh);
+            lock = expected;
+        } else {
+            lock = fresh;
+        }
+    }
+    IOLockLock(lock);
+    if (allowCollapse && gGdscReport.collapsedRun) {
+        IOLockUnlock(lock);
+        return;
+    }
+    if (!allowCollapse && gGdscReport.probed) {
+        IOLockUnlock(lock);
+        return;
+    }
+    for (unsigned i = 0; i < gdsc::kCandidateCount; ++i) {
+        const auto &c = gdsc::kCandidates[i];
+        IODeviceMemory *mem = IODeviceMemory::withRange(c.pagePa, gdsc::kGccPageSize);
+        const IOOptionBits opts = kIOMapAnywhere | kIOMapInhibitCache |
+                                  (allowCollapse ? 0u : kIOMapReadOnly);
+        IOMemoryMap *map = mem ? mem->map(opts) : nullptr;
+        if (mem) mem->release();
+        const bool ok = map && map->getVirtualAddress() &&
+                        map->getPhysicalAddress() == c.pagePa &&
+                        map->getLength() == gdsc::kGccPageSize &&
+                        (map->getMapOptions() & kIOMapCacheMask) == kIOMapInhibitCache &&
+                        (allowCollapse || (map->getMapOptions() & kIOMapReadOnly));
+        if (!ok) {
+            if (map) map->release();
+            gGdscReport.items[i] = {};
+            gGdscReport.items[i].status = gdsc::Status::IoError;
+            continue;
+        }
+        auto *regs = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+        auto rd = [&](uint32_t off) -> uint32_t {
+            if ((off & 3u) || off >= gdsc::kGccPageSize) return UINT32_MAX;
+            const uint32_t v = regs[off / 4u];
+            __asm__ volatile("dsb ld" ::: "memory");
+            return v;
+        };
+        auto wr = [&](uint32_t off, uint32_t val) {
+            if (!allowCollapse || (off & 3u) || off >= gdsc::kGccPageSize) return;
+            regs[off / 4u] = val;
+            __asm__ volatile("dsb sy" ::: "memory");
+        };
+        auto delay = [](unsigned us) { IODelay(us); };
+        gGdscReport.items[i] = gdsc::processCandidate(c, allowCollapse, rd, wr, delay);
+        map->release();
+    }
+    gGdscReport.probed = true;
+    if (allowCollapse) gGdscReport.collapsedRun = true;
+    IOLockUnlock(lock);
+}
+
+rsc::UncoreDemand sampleUncoreDemand(uint64_t nowUs) {
+    rsc::UncoreDemand d{};
+    d.nowUs = nowUs;
+    d.panelHz = ::gaokun_runtime_hz();
+    d.perfValid = gaokun_perf_power_telemetry(&d.eKHz, &d.pKHz, &d.l3KHz,
+                                              &d.eBusyPermille, &d.pBusyPermille);
+    unsigned gpuLv = 0u, gpuTemp = 0u;
+    gaokun_dcvs_thermal_state(&gpuLv, &gpuTemp);
+    d.gpuLevel = gpuLv;
+    ifpc::BurstLeaseStats ifpcStats{};
+    gaokun_ifpc_stats(&ifpcStats);
+    d.gpuIfpcActive = (ifpcStats.active != 0u);
+    d.gpuOobHeld = (ifpcStats.oobHeld != 0u);
+    return d;
+}
+
+void tickUncoreDemand(uint64_t nowUs) {
+    auto *s = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
+    if (!s || !s->platform || !s->device || s->device->poisoned) return;
+    const uint32_t mask = getUncoreStepMask();
+    if (!(mask & (rsc::kStepMc0Sh0 | rsc::kStepCxSn | rsc::kStepMx))) return;
+    (void)updateUncoreDemand(s->platform->rsc, *s->device, sampleUncoreDemand(nowUs));
+}
+#endif
 void publishPerfStats(const perfstats::Interval &interval, bool busyValid, uint32_t recoveries, uint64_t nowUs, bool force) {
+#if GK3_MAIN
+    if (nowUs) tickUncoreDemand(nowUs);
+#endif
     auto *acc = __atomic_load_n(&publishedAcc, __ATOMIC_ACQUIRE);
     if (!acc) return;
     const uint32_t usedMiB = __atomic_load_n(&native_adreno_pool_stats[3], __ATOMIC_RELAXED);
@@ -640,6 +739,17 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
     __atomic_store_n(&publishedAcc,acc,__ATOMIC_RELEASE);
     publishPerfStats({},false,0u,0ULL,true);
     acc->registerService(kIOServiceAsynchronous);
+#if GK3_MAIN
+    {
+        uint32_t gkpw = 0u;
+        uint32_t bootMask = 0u;
+        if (PE_parse_boot_argn("gkpw", &gkpw, sizeof(gkpw)))
+            bootMask = rsc::stepMaskFromGkpw(gkpw);
+        const int vrc = initRscVoter(p.rsc, *p.device, bootMask, ::gaokun_runtime_hz());
+        gaokun_gpu_log("RscVoter init rc=%d mask=%x", vrc, bootMask);
+        sweepOrphanGdscs((bootMask & rsc::kStepGdsc) != 0u);
+    }
+#endif
     __atomic_store_n(&published,&s,__ATOMIC_RELEASE);
 #if GK3_MAIN
     gkpreflight::gate.publishReady();
@@ -768,16 +878,86 @@ extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
 }
 
 #if GK3_MAIN
-extern "C" int gaokun_video_supply(void);
-extern "C" int gaokun_video_supply(void) {
-    static unsigned ready;
+extern "C" int gaokun_video_supply_acquire(void);
+extern "C" int gaokun_video_supply_acquire(void) {
     auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
     if(!s || !s->platform || !s->device || s->device->poisoned ||
        !gaokun::dcvsBudget(s->platform->rsc,*s->device,1))return -90;
-    if(__atomic_load_n(&ready,__ATOMIC_ACQUIRE))return 0;
-    const int rc=gaokun::voteVideoRails(s->platform->rsc,s->device->lease.cmdDb);
-    if(!rc)__atomic_store_n(&ready,1u,__ATOMIC_RELEASE);
-    return rc;
+    return gaokun::acquireVideoRails(s->platform->rsc,*s->device);
+}
+extern "C" int gaokun_video_supply_release(void);
+extern "C" int gaokun_video_supply_release(void) {
+    auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
+    if(!s || !s->platform || !s->device || s->device->poisoned)return -90;
+    return gaokun::releaseVideoRails(s->platform->rsc,*s->device);
+}
+extern "C" int gaokun_video_supply(void);
+extern "C" int gaokun_video_supply(void) {
+    return gaokun_video_supply_acquire();
+}
+extern "C" int gaokun_scm_pas_acquire(void);
+extern "C" int gaokun_scm_pas_acquire(void) {
+    auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
+    if(!s || !s->platform || !s->device || s->device->poisoned)return -90;
+    return gaokun::acquireScmPasRails(s->platform->rsc,*s->device);
+}
+extern "C" int gaokun_scm_pas_release(void);
+extern "C" int gaokun_scm_pas_release(void) {
+    auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
+    if(!s || !s->platform || !s->device || s->device->poisoned)return -90;
+    return gaokun::releaseScmPasRails(s->platform->rsc,*s->device);
+}
+extern "C" int gaokun_rsc_notify_panel_hz(unsigned hz);
+extern "C" int gaokun_rsc_notify_panel_hz(unsigned hz) {
+    auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
+    if(!s || !s->platform || !s->device)return 0;
+    if(s->device->poisoned)
+        return (hz==120u && (gaokun::getUncoreStepMask() & gaokun::rsc::kStepMc0Sh0)) ? -90 : 0;
+    return gaokun::notifyPanelHz(s->platform->rsc,*s->device,hz);
+}
+extern "C" int gaokun_rsc_read(char *text,size_t capacity);
+extern "C" int gaokun_rsc_read(char *text,size_t capacity) {
+    return gaokun::formatRscStatus(text,capacity);
+}
+extern "C" unsigned gaokun_uncore_mask_get(void);
+extern "C" unsigned gaokun_uncore_mask_get(void) {
+    return gaokun::getUncoreStepMask();
+}
+extern "C" int gaokun_uncore_mask_set(unsigned mask);
+extern "C" int gaokun_uncore_mask_set(unsigned mask) {
+    auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
+    if(!s || !s->platform || !s->device || s->device->poisoned)return -ENODEV;
+    if(mask & ~gaokun::rsc::kStepAll)return -EINVAL;
+    if(mask & gaokun::rsc::kStepGdsc)gaokun::sweepOrphanGdscs(true);
+    // Refresh live software demand atomically with the step-mask update inside
+    // one DRV2 lock + sync pass (nowUs=0 bypasses down-hysteresis on explicit step).
+    const auto demand = gaokun::sampleUncoreDemand(0ULL);
+    return gaokun::setUncoreStepMask(s->platform->rsc,*s->device,mask,&demand);
+}
+extern "C" int gaokun_gdsc_read(char *text,size_t capacity);
+extern "C" int gaokun_gdsc_read(char *text,size_t capacity) {
+    if(!text || !capacity)return 0;
+    IOLock *lock=__atomic_load_n(&gaokun::gGdscLock,__ATOMIC_ACQUIRE);
+    if(!lock) {
+        const int n=snprintf(text,capacity,"probed=0");
+        return n>0 && size_t(n)<capacity ? n+1 : 0;
+    }
+    IOLockLock(lock);
+    const auto rep=gaokun::gGdscReport;
+    IOLockUnlock(lock);
+    int n=snprintf(text,capacity,"probed=%u collapsed=%u",
+                   rep.probed?1u:0u,rep.collapsedRun?1u:0u);
+    if(n<=0 || size_t(n)>=capacity)return 0;
+    for(unsigned i=0;i<gaokun::gdsc::kCandidateCount;++i) {
+        const auto &c=gaokun::gdsc::kCandidates[i];
+        const auto &r=rep.items[i];
+        const int add=snprintf(text+n,capacity-size_t(n)," %s=%s(%x/%x->%x)",
+                               c.name,gaokun::gdsc::statusName(r.status),
+                               r.initialCbcr,r.initialGdscr,r.finalGdscr);
+        if(add<=0 || size_t(n+add)>=capacity)return 0;
+        n+=add;
+    }
+    return n+1;
 }
 extern "C" int gaokun_cover_supply(void);
 extern "C" int gaokun_cover_supply(void) {

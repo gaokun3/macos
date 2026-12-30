@@ -79,6 +79,7 @@
             sheng_wifi_net_start(status.mac);
             net = true;
         }
+        if (net) gaokun_wifi_ps_sync_property();
         const uint64_t now = nowMs();
         if (now >= next) {
             next = now + 500;

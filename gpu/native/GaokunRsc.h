@@ -36,9 +36,23 @@ struct Rsc {
     int error;
 };
 #if GK3_MAIN
+namespace rsc {
+struct UncoreDemand;
+}
 bool dcvsBudget(const Rsc &, const Device &, unsigned);
-int voteCoverRails(const Rsc &,const Image &);
-int voteVideoRails(const Rsc &,const Image &);
+int initRscVoter(const Rsc &, const Device &, uint32_t initialStepMask, uint32_t panelHz);
+int voteCoverRails(const Rsc &, const Image &);
+int voteVideoRails(const Rsc &, const Image &);
+int acquireVideoRails(const Rsc &, const Device &);
+int releaseVideoRails(const Rsc &, const Device &);
+int acquireScmPasRails(const Rsc &, const Device &);
+int releaseScmPasRails(const Rsc &, const Device &);
+int updateUncoreDemand(const Rsc &, const Device &, const rsc::UncoreDemand &);
+int notifyPanelHz(const Rsc &, const Device &, uint32_t panelHz);
+int setUncoreStepMask(const Rsc &, const Device &, uint32_t mask,
+                      const rsc::UncoreDemand *demand = nullptr);
+uint32_t getUncoreStepMask();
+int formatRscStatus(char *out, size_t cap);
 #endif
 int voteRsc(Rsc &, Vote, const Power &, Grant &);
 } // namespace gaokun

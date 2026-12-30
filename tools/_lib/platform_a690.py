@@ -249,6 +249,7 @@ def port(t):
             txt = txt.replace(
                 "A690GmuStatus A690GmuPowerGx(",
                 "extern unsigned A690GmuEnableIfpc;\n"
+                "extern unsigned A690GmuBootBwIndex;\n"
                 "A690GmuStatus A690GmuOobGpuSet(A690GmuDevice *d, uint32_t *was_off, uint32_t *polls_out);\n"
                 "A690GmuStatus A690GmuOobGpuClear(A690GmuDevice *d);\n"
                 "A690GmuStatus A690GmuPowerGx(",
@@ -300,9 +301,17 @@ def port(t):
                 1,
             )
             require("A690GmuStatus A690GmuPowerGx(" in txt, "A690GmuPowerGx not found in .c")
+            require("const uint32_t vote[3] = {1, perf_index, 0u};" in txt,
+                    "A690GmuPowerGx vote anchor missing in .c")
+            txt = txt.replace(
+                "const uint32_t vote[3] = {1, perf_index, 0u};",
+                "const uint32_t vote[3] = {1, perf_index, A690GmuBootBwIndex};",
+                1,
+            )
             txt = txt.replace(
                 "A690GmuStatus A690GmuPowerGx(",
                 "unsigned A690GmuEnableIfpc = 0;\n"
+                "unsigned A690GmuBootBwIndex = 0;\n"
                 "#define OOB_GPU_CLEAR_REQUEST 31\n"
                 "A690GmuStatus A690GmuOobGpuSet(A690GmuDevice *d, uint32_t *was_off, uint32_t *polls_out) {\n"
                 "    if (was_off) *was_off = 0;\n"
@@ -479,6 +488,7 @@ def build(compile_only=False):
         sdk_out.mkdir(exist_ok=True)
         for f in [
             GPU / "GaokunA690.h",
+            GPU / "GaokunGmuBw.h",
             GPU / "GaokunKit.h",
             GPU / "GaokunRsc.h",
             GPU / "GaokunIrq.h",

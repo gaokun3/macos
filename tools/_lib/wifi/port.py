@@ -385,6 +385,268 @@ def adapt_net(src):
     )
 
 
+def adapt_net_ps(src):
+    """Wire opt-in WCN6855 WMI STA BMPS (default-OFF when gk-wifi-ps is omitted,
+    opt-in via gk-wifi-ps=1 or kern.gaokun_wifi_ps_enable=1, hard kill-switch
+    via gk-wifi-ps=0) into the already-adapted Gts8WifiNet.cpp:
+    1. Parse gk-wifi-ps boot-arg (omitted = opt-in OFF, 1 = opt-in ON, 0 = hard
+       kill-switch) on sheng_wifi_net_start() and queue initial nw_wifi_set_power_save().
+    2. Wire Apple80211 kPowerSave (type 5) SET & GET using GaokunWifiPs.h (gated
+       on opt-in so airportd cannot silently enable BMPS when gk-wifi-ps is omitted).
+    3. Publish live BMPS status via single-publisher worker-thread IORegistry
+       (GaokunWifiPs) and sysctls kern.gaokun_wifi_ps (RD summary),
+       kern.gaokun_wifi_ps_enable (root RW), and kern.gaokun_wifi_ps_timeout_ms
+       (root RW, strictly clamped [100..10000], rejecting 0 with EINVAL; ENODEV
+       when kill-switched).
+    """
+    hdr_old = '#include "WifiScanPolicy.h"\n'
+    hdr_new = (
+        '#include "WifiScanPolicy.h"\n'
+        '#include <libkern/c++/OSString.h>\n'
+        '#include <sys/sysctl.h>\n'
+        '#include <sys/kauth.h>\n'
+        '#include <pexpert/pexpert.h>\n'
+        '#include "GaokunWifiPs.h"\n'
+    )
+    require(src.count(hdr_old) == 1, "Tab S8 wifi-net ps header drift")
+
+    glob_old = 'bool gScanDelivered = false, gLivePowerSet = false;'
+    glob_new = (
+        'bool gScanDelivered = false, gLivePowerSet = false;\n'
+        'uint32_t gPsReady = 0;\n'
+        'uint32_t gPsUiSeq = 1;\n'
+        'gaokun_wifi_ps::Policy gPsPolicy{};\n'
+        'gaokun_wifi_ps::PropertySync gPsPropSync{};\n'
+        'void mark_ps_ui_dirty() {\n'
+        '  __atomic_add_fetch(&gPsUiSeq, 1u, __ATOMIC_RELEASE);\n'
+        '}\n'
+        'extern "C" void gaokun_wifi_ps_sync_property(void);\n'
+        'extern "C" void gaokun_wifi_ps_sync_property(void) {\n'
+        '  if (!__atomic_load_n(&gPsReady, __ATOMIC_ACQUIRE)) return;\n'
+        '  // Read both monotonic sequence tokens BEFORE snapshotting state so\n'
+        '  // any concurrent producer update cannot be missed or overwritten.\n'
+        '  const uint32_t hwSeq = nw_wifi_ps_seq();\n'
+        '  const uint32_t uiSeq = __atomic_load_n(&gPsUiSeq, __ATOMIC_ACQUIRE);\n'
+        '  if (!gPsPropSync.needsCheck(hwSeq, uiSeq)) return;\n'
+        '  gaokun_wifi_ps::Policy pol{};\n'
+        '  bool radioOn = false;\n'
+        '  lck_mtx_lock(gLock);\n'
+        '  pol = gPsPolicy;\n'
+        '  radioOn = gPower;\n'
+        '  lck_mtx_unlock(gLock);\n'
+        '  nw_wifi_ps_status hw{};\n'
+        '  nw_wifi_ps_status_get(&hw);\n'
+        '  nw_wifi_status st{};\n'
+        '  nw_wifi_status_get(&st);\n'
+        '  char summary[gaokun_wifi_ps::kSummaryBufferBytes]{};\n'
+        '  if (pol.formatSummary(summary, sizeof(summary), hw, radioOn && st.state != NW_STA_OFF, st.state == NW_STA_UP) <= 0) return;\n'
+        '  if (!gPsPropSync.differs(summary)) {\n'
+        '    gPsPropSync.commit(hwSeq, uiSeq, summary);\n'
+        '    return;\n'
+        '  }\n'
+        '  if (auto *plat = IOService::getPlatform()) {\n'
+        '    if (auto *s = OSString::withCString(summary)) {\n'
+        '      plat->setProperty("GaokunWifiPs", s);\n'
+        '      s->release();\n'
+        '      gPsPropSync.commit(hwSeq, uiSeq, summary);\n'
+        '    }\n'
+        '  }\n'
+        '}'
+    )
+    require(src.count(glob_old) == 1, "Tab S8 wifi-net ps globals drift")
+
+    conn_old = '    update_link_quality(true, st.signal_dbm);\n  }\n}'
+    conn_new = '    update_link_quality(true, st.signal_dbm);\n  }\n  mark_ps_ui_dirty();\n}'
+    require(src.count(conn_old) == 1, "Tab S8 wifi-net ps on_connect_done drift")
+
+    lost_old = 'void on_link_lost(int reason) {\n  log(6, "wifi-net: link lost: reason %d", reason);\n  gAssocResult = kAssocFailed;\n  post_link_down(true, reason);\n}'
+    lost_new = 'void on_link_lost(int reason) {\n  log(6, "wifi-net: link lost: reason %d", reason);\n  gAssocResult = kAssocFailed;\n  post_link_down(true, reason);\n  mark_ps_ui_dirty();\n}'
+    require(src.count(lost_old) == 1, "Tab S8 wifi-net ps on_link_lost drift")
+
+    set_old = '    case kLocale: case kCountryCode: case kPowerSave: case kAuthType: case kCipherKey: return 0;'
+    set_new = (
+        '    case kPowerSave: {\n'
+        '      uint32_t rawIn[2] = {};\n'
+        '      const void *payload = nullptr;\n'
+        '      if (rq.req_len > 0u) {\n'
+        '        if (!rq.req_data) return EINVAL;\n'
+        '        const size_t copyBytes = rq.req_len < sizeof(rawIn) ? rq.req_len : sizeof(rawIn);\n'
+        '        if (copy_in(rq, rawIn, copyBytes)) return EFAULT;\n'
+        '        payload = rawIn;\n'
+        '      }\n'
+        '      uint32_t mode = 0;\n'
+        '      if (!gaokun_wifi_ps::decodeApple80211Mode(rq.req_len, payload, rq.req_val, &mode)) return EINVAL;\n'
+        '      bool changed = false, modeChanged = false;\n'
+        '      bool wantEn = false, ks = false;\n'
+        '      uint32_t toMs = gaokun_wifi_ps::kDefaultInactivityMs;\n'
+        '      lck_mtx_lock(gLock);\n'
+        '      const uint32_t prevMode = gPsPolicy.effectiveAppleMode();\n'
+        '      const int rc = gPsPolicy.applyAppleMode(mode, &changed);\n'
+        '      modeChanged = (gPsPolicy.effectiveAppleMode() != prevMode);\n'
+        '      wantEn = gPsPolicy.enabled; toMs = gPsPolicy.timeoutMs; ks = gPsPolicy.killSwitched;\n'
+        '      if (!rc && changed) {\n'
+        '        nw_wifi_set_power_save(wantEn ? 1 : 0, static_cast<int>(toMs));\n'
+        '      }\n'
+        '      lck_mtx_unlock(gLock);\n'
+        '      if (!rc) {\n'
+        '        if (changed || modeChanged) {\n'
+        '          mark_ps_ui_dirty();\n'
+        '          sheng_wifi_wake();\n'
+        '        }\n'
+        '        log(6, "wifi-net: powersave set %u (en=%u to=%u ks=%u)", mode, unsigned(wantEn), toMs, unsigned(ks));\n'
+        '      }\n'
+        '      return rc;\n'
+        '    }\n'
+        '    case kLocale: case kCountryCode: case kAuthType: case kCipherKey: return 0;'
+    )
+    require(src.count(set_old) == 1, "Tab S8 wifi-net kPowerSave SET drift")
+
+    get_old = '  case kPowerSave: return answer_value(rq, 0);'
+    get_new = (
+        '  case kPowerSave: {\n'
+        '    lck_mtx_lock(gLock);\n'
+        '    const uint32_t mode = gPsPolicy.effectiveAppleMode();\n'
+        '    lck_mtx_unlock(gLock);\n'
+        '    return answer_value(rq, mode);\n'
+        '  }'
+    )
+    require(src.count(get_old) == 1, "Tab S8 wifi-net kPowerSave GET drift")
+
+    start_old = '  gGrp = lck_grp_alloc_init("wifi-net", LCK_GRP_ATTR_NULL); gLock = lck_mtx_alloc_init(gGrp, LCK_ATTR_NULL);\n'
+    start_new = (
+        '  gGrp = lck_grp_alloc_init("wifi-net", LCK_GRP_ATTR_NULL); gLock = lck_mtx_alloc_init(gGrp, LCK_ATTR_NULL);\n'
+        '  {\n'
+        '    uint32_t psArg = 0;\n'
+        '    const bool hasPsArg = PE_parse_boot_argn("gk-wifi-ps", &psArg, sizeof psArg);\n'
+        '    lck_mtx_lock(gLock);\n'
+        '    gPsPolicy.init(hasPsArg, psArg);\n'
+        '    const bool wantEn = gPsPolicy.enabled;\n'
+        '    const uint32_t toMs = gPsPolicy.timeoutMs;\n'
+        '    const bool ks = gPsPolicy.killSwitched;\n'
+        '    nw_wifi_set_power_save(wantEn ? 1 : 0, static_cast<int>(toMs));\n'
+        '    lck_mtx_unlock(gLock);\n'
+        '    mark_ps_ui_dirty();\n'
+        '    __atomic_store_n(&gPsReady, 1u, __ATOMIC_RELEASE);\n'
+        '    sheng_wifi_wake();\n'
+        '    log(6, "wifi-net: sta ps boot policy en=%u to=%u ks=%u", unsigned(wantEn), toMs, unsigned(ks));\n'
+        '  }\n'
+    )
+    require(src.count(start_old) == 1, "Tab S8 wifi-net ps start init drift")
+
+    sysctls = (
+        '\nnamespace {\n'
+        'int gaokun_wifi_ps_int_rw(struct sysctl_req *req, int cur, int *outNew, bool *outChanged) {\n'
+        '  *outChanged = false;\n'
+        '  int err = SYSCTL_OUT(req, &cur, sizeof(cur));\n'
+        '  if (err || !req->newptr) return err;\n'
+        '  if (!kauth_cred_issuser(kauth_cred_get())) return EPERM;\n'
+        '  if (req->newlen != sizeof(cur)) return EINVAL;\n'
+        '  int next = 0;\n'
+        '  err = SYSCTL_IN(req, &next, sizeof(next));\n'
+        '  if (err) return err;\n'
+        '  *outNew = next;\n'
+        '  *outChanged = true;\n'
+        '  return 0;\n'
+        '}\n'
+        'int gaokun_wifi_ps_sysctl SYSCTL_HANDLER_ARGS {\n'
+        '#pragma unused(oidp, arg1, arg2)\n'
+        '  if (req->newptr) return EPERM;\n'
+        '  gaokun_wifi_ps::Policy pol{};\n'
+        '  nw_wifi_ps_status hw{};\n'
+        '  bool radioOn = false, assoc = false;\n'
+        '  if (__atomic_load_n(&gPsReady, __ATOMIC_ACQUIRE)) {\n'
+        '    lck_mtx_lock(gLock);\n'
+        '    pol = gPsPolicy;\n'
+        '    radioOn = gPower;\n'
+        '    lck_mtx_unlock(gLock);\n'
+        '    nw_wifi_ps_status_get(&hw);\n'
+        '    nw_wifi_status st{};\n'
+        '    nw_wifi_status_get(&st);\n'
+        '    radioOn = radioOn && st.state != NW_STA_OFF;\n'
+        '    assoc = st.state == NW_STA_UP;\n'
+        '  } else {\n'
+        '    pol.enabled = false; pol.appleMode = gaokun_wifi_ps::kAppleModeOff;\n'
+        '  }\n'
+        '  char text[gaokun_wifi_ps::kSummaryBufferBytes]{};\n'
+        '  const int n = pol.formatSummary(text, sizeof(text), hw, radioOn, assoc);\n'
+        '  if (n <= 0) return EOVERFLOW;\n'
+        '  return SYSCTL_OUT(req, text, static_cast<size_t>(n));\n'
+        '}\n'
+        'int gaokun_wifi_ps_enable_sysctl SYSCTL_HANDLER_ARGS {\n'
+        '#pragma unused(oidp, arg1, arg2)\n'
+        '  const bool ready = __atomic_load_n(&gPsReady, __ATOMIC_ACQUIRE) != 0;\n'
+        '  int cur = 0;\n'
+        '  if (ready) {\n'
+        '    lck_mtx_lock(gLock);\n'
+        '    cur = (!gPsPolicy.killSwitched && gPsPolicy.enabled) ? 1 : 0;\n'
+        '    lck_mtx_unlock(gLock);\n'
+        '  }\n'
+        '  int next = 0; bool changed = false;\n'
+        '  const int err = gaokun_wifi_ps_int_rw(req, cur, &next, &changed);\n'
+        '  if (err || !changed) return err;\n'
+        '  if (!ready) return ENODEV;\n'
+        '  bool polChanged = false;\n'
+        '  lck_mtx_lock(gLock);\n'
+        '  const int rc = gPsPolicy.applySysctlEnable(next, &polChanged);\n'
+        '  if (!rc && polChanged) {\n'
+        '    nw_wifi_set_power_save(gPsPolicy.enabled ? 1 : 0, static_cast<int>(gPsPolicy.timeoutMs));\n'
+        '  }\n'
+        '  lck_mtx_unlock(gLock);\n'
+        '  if (!rc && polChanged) {\n'
+        '    mark_ps_ui_dirty();\n'
+        '    sheng_wifi_wake();\n'
+        '  }\n'
+        '  return rc;\n'
+        '}\n'
+        'int gaokun_wifi_ps_timeout_sysctl SYSCTL_HANDLER_ARGS {\n'
+        '#pragma unused(oidp, arg1, arg2)\n'
+        '  const bool ready = __atomic_load_n(&gPsReady, __ATOMIC_ACQUIRE) != 0;\n'
+        '  int cur = 0;\n'
+        '  if (ready) {\n'
+        '    lck_mtx_lock(gLock);\n'
+        '    cur = gPsPolicy.killSwitched ? 0 : static_cast<int>(gPsPolicy.timeoutMs);\n'
+        '    lck_mtx_unlock(gLock);\n'
+        '  }\n'
+        '  int next = 0; bool changed = false;\n'
+        '  const int err = gaokun_wifi_ps_int_rw(req, cur, &next, &changed);\n'
+        '  if (err || !changed) return err;\n'
+        '  if (!ready) return ENODEV;\n'
+        '  bool polChanged = false;\n'
+        '  lck_mtx_lock(gLock);\n'
+        '  const int rc = gPsPolicy.applySysctlTimeoutMs(next, &polChanged);\n'
+        '  if (!rc && polChanged) {\n'
+        '    nw_wifi_set_power_save(gPsPolicy.enabled ? 1 : 0, static_cast<int>(gPsPolicy.timeoutMs));\n'
+        '  }\n'
+        '  lck_mtx_unlock(gLock);\n'
+        '  if (!rc && polChanged) {\n'
+        '    mark_ps_ui_dirty();\n'
+        '    sheng_wifi_wake();\n'
+        '  }\n'
+        '  return rc;\n'
+        '}\n'
+        '}  // namespace\n'
+        'SYSCTL_PROC(_kern, OID_AUTO, gaokun_wifi_ps, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,\n'
+        '            nullptr, 0, gaokun_wifi_ps_sysctl, "A",\n'
+        '            "WCN6855 WMI STA BMPS policy and firmware status");\n'
+        'SYSCTL_PROC(_kern, OID_AUTO, gaokun_wifi_ps_enable, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,\n'
+        '            nullptr, 0, gaokun_wifi_ps_enable_sysctl, "I",\n'
+        '            "Enable (1) or disable (0) WCN6855 WMI STA BMPS (ENODEV if gk-wifi-ps=0)");\n'
+        'SYSCTL_PROC(_kern, OID_AUTO, gaokun_wifi_ps_timeout_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,\n'
+        '            nullptr, 0, gaokun_wifi_ps_timeout_sysctl, "I",\n'
+        '            "WCN6855 WMI STA BMPS inactivity timeout in ms [100..10000]");\n'
+    )
+    return (
+        src.replace(hdr_old, hdr_new, 1)
+           .replace(glob_old, glob_new, 1)
+           .replace(conn_old, conn_new, 1)
+           .replace(lost_old, lost_new, 1)
+           .replace(set_old, set_new, 1)
+           .replace(get_old, get_new, 1)
+           .replace(start_old, start_new, 1)
+        + sysctls
+    )
+
+
 def objects(tree, out, cc, includes):
     archive = OUT / "libAth11kCore.a"
     report = json.loads((OUT / "ath11k.json").read_text())
@@ -423,7 +685,7 @@ def objects(tree, out, cc, includes):
         flags = "#define GAOKUN_WIFI_D3 1\n" if os.environ.get("GAOKUN_WIFI_D3") == "1" else ""
         stack.write_text(flags + adapt(stack.read_text()))
         net = pkg / "Gts8WifiNet.cpp"
-        net.write_text(adapt_net(adapt_producers(net.read_text())))
+        net.write_text(adapt_net_ps(adapt_net(adapt_producers(net.read_text()))))
         for src in [stack, net]:
             obj = out / (src.stem + ".o")
             cc(tree, src, obj, [*includes, f"-I{tmp}/linux/include", f"-ffile-prefix-map={tmp}=.",

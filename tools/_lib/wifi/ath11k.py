@@ -377,25 +377,390 @@ def adapt_netdev(src):
     return src
 
 
+def adapt_control_hdr_ps(src):
+    """Declare worker-only STA power-save control helper."""
+    old = "int nw_cfg80211_set_power(int enabled);\n"
+    new = (
+        "int nw_cfg80211_set_power(int enabled);\n"
+        "int nw_cfg80211_set_power_save(int enabled, int timeout_ms);\n"
+    )
+    require(src.count(old) == 1, "Ath12kWifi nw_cfg80211_control.h drift")
+    return src.replace(old, new, 1)
+
+
+def adapt_control_ps(src):
+    """Expose worker-only STA power-save application under rtnl_lock + wiphy_lock.
+    Always clamps inactivity timeout to [100, 10000] ms (never 0) and updates
+    wdev->ps / wdev->ps_timeout so NETDEV_UP across reconnects/radio toggles
+    preserves the active STA BMPS policy."""
+    old = (
+        "  int result = enabled ? dev_open(primary, NULL) : 0;\n"
+        "  if (enabled) radio_enabled = result == 0;\n"
+        "  rtnl_unlock(); return result;\n"
+        "}\n"
+    )
+    new = (
+        "  int result = enabled ? dev_open(primary, NULL) : 0;\n"
+        "  if (enabled) radio_enabled = result == 0;\n"
+        "  rtnl_unlock(); return result;\n"
+        "}\n"
+        "int nw_cfg80211_set_power_save(int enabled, int timeout_ms) {\n"
+        "  if (!primary || !primary->registered || !primary->ieee80211_ptr || !primary->ieee80211_ptr->wiphy)\n"
+        "    return -ENODEV;\n"
+        "  if (timeout_ms < 100) timeout_ms = 100;\n"
+        "  else if (timeout_ms > 10000) timeout_ms = 10000;\n"
+        "  rtnl_lock();\n"
+        "  if (!primary || !primary->registered || !primary->ieee80211_ptr || !primary->ieee80211_ptr->wiphy) {\n"
+        "    rtnl_unlock(); return -ENODEV;\n"
+        "  }\n"
+        "  struct wireless_dev *wdev = primary->ieee80211_ptr;\n"
+        "  struct cfg80211_registered_device *rdev = wiphy_to_rdev(wdev->wiphy);\n"
+        "  if (!rdev->ops || !rdev->ops->set_power_mgmt) { rtnl_unlock(); return -EOPNOTSUPP; }\n"
+        "  wiphy_lock(&rdev->wiphy);\n"
+        "  bool want = !!enabled;\n"
+        "  int result = 0;\n"
+        "  if (netif_running(primary))\n"
+        "    result = rdev->ops->set_power_mgmt(&rdev->wiphy, primary, want, timeout_ms);\n"
+        "  if (!result) {\n"
+        "    wdev->ps = want;\n"
+        "    wdev->ps_timeout = timeout_ms;\n"
+        "  }\n"
+        "  wiphy_unlock(&rdev->wiphy);\n"
+        "  rtnl_unlock();\n"
+        "  return result;\n"
+        "}\n"
+    )
+    require(src.count(old) == 1, "Ath12kWifi nw_cfg80211_control.c ps drift")
+    return src.replace(old, new, 1)
+
+
+def adapt_mainline_ps(src):
+    """Queue STA BMPS policy updates onto the wireless worker thread and expose
+    lock-guarded WCN6855 firmware PS status snapshots (nw_wifi_set_power_save,
+    nw_wifi_ps_status_get, and internal nw_mainline_ps_applied callback)."""
+    edits = (
+        (
+            "static struct { bool pending, enabled; unsigned revision; } radio;\n",
+            "static struct { bool pending, enabled; unsigned revision; } radio;\n"
+            "struct nw_wifi_ps_status {\n"
+            "  u8 want_enabled, hw_enabled, pending, reserved;\n"
+            "  u32 want_timeout_ms, hw_timeout_ms;\n"
+            "  u32 enable_count, disable_count, error_count;\n"
+            "  s32 last_err;\n"
+            "};\n"
+            "static struct {\n"
+            "  bool pending, enabled, hw_enabled;\n"
+            "  u32 timeout_ms, hw_timeout_ms, revision;\n"
+            "  u32 enable_count, disable_count, error_count;\n"
+            "  s32 last_err;\n"
+            "} ps_state;\n"
+            "static u32 ps_change_seq;\n",
+        ),
+        (
+            "  memset(&radio, 0, sizeof(radio)); radio.enabled = true; scan_waiting = false; scan_deadline = 0;\n",
+            "  memset(&radio, 0, sizeof(radio)); radio.enabled = true; scan_waiting = false; scan_deadline = 0;\n"
+            "  memset(&ps_state, 0, sizeof(ps_state)); ps_state.timeout_ms = 1500u;\n"
+            "  __atomic_store_n(&ps_change_seq, 1u, __ATOMIC_RELEASE);\n",
+        ),
+        (
+            "void nw_wifi_power(int enabled) {\n"
+            "  lx_shared_spin_lock(&boundary_lock); memzero_explicit(&ui, sizeof(ui));\n"
+            "  radio.pending = true; radio.enabled = !!enabled; radio.revision++;\n"
+            "  join_waiting = false;\n"
+            "  if (scan_waiting) { scan_waiting = false; scan_ack_pending = true; }\n"
+            "  clear_connection(enabled ? NW_STA_IDLE : NW_STA_OFF); epoch++; lx_shared_spin_unlock(&boundary_lock);\n"
+            "}\n",
+            "void nw_wifi_power(int enabled) {\n"
+            "  lx_shared_spin_lock(&boundary_lock); memzero_explicit(&ui, sizeof(ui));\n"
+            "  radio.pending = true; radio.enabled = !!enabled; radio.revision++;\n"
+            "  join_waiting = false;\n"
+            "  if (scan_waiting) { scan_waiting = false; scan_ack_pending = true; }\n"
+            "  clear_connection(enabled ? NW_STA_IDLE : NW_STA_OFF); epoch++; lx_shared_spin_unlock(&boundary_lock);\n"
+            "  __atomic_add_fetch(&ps_change_seq, 1u, __ATOMIC_RELEASE);\n"
+            "}\n"
+            "u32 nw_wifi_ps_seq(void) {\n"
+            "  return __atomic_load_n(&ps_change_seq, __ATOMIC_ACQUIRE);\n"
+            "}\n"
+            "int nw_wifi_set_power_save(int enabled, int timeout_ms) {\n"
+            "  if (timeout_ms < 100) timeout_ms = 100;\n"
+            "  else if (timeout_ms > 10000) timeout_ms = 10000;\n"
+            "  lx_shared_spin_lock(&boundary_lock);\n"
+            "  if (stopping) { lx_shared_spin_unlock(&boundary_lock); return -ENODEV; }\n"
+            "  ps_state.enabled = !!enabled;\n"
+            "  ps_state.timeout_ms = (u32)timeout_ms;\n"
+            "  ps_state.pending = true;\n"
+            "  ps_state.revision++;\n"
+            "  lx_shared_spin_unlock(&boundary_lock);\n"
+            "  __atomic_add_fetch(&ps_change_seq, 1u, __ATOMIC_RELEASE);\n"
+            "  return 0;\n"
+            "}\n"
+            "void nw_wifi_ps_status_get(struct nw_wifi_ps_status *out) {\n"
+            "  if (!out) return;\n"
+            "  lx_shared_spin_lock(&boundary_lock);\n"
+            "  out->want_enabled = ps_state.enabled ? 1u : 0u;\n"
+            "  out->hw_enabled = ps_state.hw_enabled ? 1u : 0u;\n"
+            "  out->pending = ps_state.pending ? 1u : 0u;\n"
+            "  out->reserved = 0u;\n"
+            "  out->want_timeout_ms = ps_state.timeout_ms;\n"
+            "  out->hw_timeout_ms = ps_state.hw_timeout_ms;\n"
+            "  out->enable_count = ps_state.enable_count;\n"
+            "  out->disable_count = ps_state.disable_count;\n"
+            "  out->error_count = ps_state.error_count;\n"
+            "  out->last_err = ps_state.last_err;\n"
+            "  lx_shared_spin_unlock(&boundary_lock);\n"
+            "}\n"
+            "void nw_mainline_ps_applied(int enabled, unsigned timeout_ms, int err) {\n"
+            "  lx_shared_spin_lock(&boundary_lock);\n"
+            "  if (!err) {\n"
+            "    ps_state.hw_enabled = !!enabled;\n"
+            "    ps_state.hw_timeout_ms = enabled ? timeout_ms : 0u;\n"
+            "    if (enabled) ps_state.enable_count++;\n"
+            "    else ps_state.disable_count++;\n"
+            "    ps_state.last_err = 0;\n"
+            "  } else {\n"
+            "    ps_state.error_count++;\n"
+            "    ps_state.last_err = err;\n"
+            "  }\n"
+            "  lx_shared_spin_unlock(&boundary_lock);\n"
+            "  __atomic_add_fetch(&ps_change_seq, 1u, __ATOMIC_RELEASE);\n"
+            "}\n",
+        ),
+        (
+            "      lx_shared_spin_lock(&boundary_lock); if (radio.revision == power_revision) radio.pending = false; lx_shared_spin_unlock(&boundary_lock);\n",
+            "      lx_shared_spin_lock(&boundary_lock);\n"
+            "      if (radio.revision == power_revision) radio.pending = false;\n"
+            "      if (!power_enabled) { ps_state.hw_enabled = false; ps_state.hw_timeout_ms = 0u; }\n"
+            "      lx_shared_spin_unlock(&boundary_lock);\n"
+            "      if (!power_enabled) __atomic_add_fetch(&ps_change_seq, 1u, __ATOMIC_RELEASE);\n",
+        ),
+        (
+            "  struct ui_request pending;\n",
+            "  bool ps_pending, ps_enabled, ps_radio_busy; u32 ps_timeout_ms, ps_revision, ps_err_before;\n"
+            "  lx_shared_spin_lock(&boundary_lock);\n"
+            "  ps_pending = ps_state.pending; ps_enabled = ps_state.enabled;\n"
+            "  ps_timeout_ms = ps_state.timeout_ms; ps_revision = ps_state.revision;\n"
+            "  ps_err_before = ps_state.error_count;\n"
+            "  ps_radio_busy = radio.pending;\n"
+            "  lx_shared_spin_unlock(&boundary_lock);\n"
+            "  if (ps_pending && !ps_radio_busy) {\n"
+            "    int ps_res = nw_cfg80211_set_power_save(ps_enabled ? 1 : 0, (int)ps_timeout_ms);\n"
+            "    bool ps_wmi_err = false, ps_seq_bump = false; s32 ps_wmi_rc = 0;\n"
+            "    lx_shared_spin_lock(&boundary_lock);\n"
+            "    if (!ps_res) {\n"
+            "      if (ps_state.revision == ps_revision) ps_state.pending = false;\n"
+            "      if (ps_state.error_count == ps_err_before) {\n"
+            "        ps_state.last_err = 0;\n"
+            "      } else {\n"
+            "        ps_wmi_err = true;\n"
+            "        ps_wmi_rc = ps_state.last_err;\n"
+            "      }\n"
+            "      ps_seq_bump = true;\n"
+            "    } else if (ps_res != -ENODEV && ps_res != -EBUSY) {\n"
+            "      if (ps_state.revision == ps_revision) ps_state.pending = false;\n"
+            "      ps_state.error_count++;\n"
+            "      ps_state.last_err = ps_res;\n"
+            "      ps_seq_bump = true;\n"
+            "    }\n"
+            "    lx_shared_spin_unlock(&boundary_lock);\n"
+            "    if (ps_seq_bump) __atomic_add_fetch(&ps_change_seq, 1u, __ATOMIC_RELEASE);\n"
+            "    if (!ps_res && !ps_wmi_err)\n"
+            "      lx_log(6, \"wifi: sta ps %s (%u ms)\", ps_enabled ? \"enabled\" : \"disabled\", ps_timeout_ms);\n"
+            "    else if (ps_wmi_err)\n"
+            "      lx_log(4, \"wifi: sta ps wmi error: %d\", ps_wmi_rc);\n"
+            "    else if (ps_res != -ENODEV && ps_res != -EBUSY)\n"
+            "      lx_log(4, \"wifi: sta ps request failed: %d\", ps_res);\n"
+            "  }\n"
+            "  struct ui_request pending;\n",
+        ),
+    )
+    for old, new in edits:
+        require(src.count(old) == 1, "Ath12kWifi nw_mainline.c ps drift: " + old[:48])
+        src = src.replace(old, new, 1)
+    return src
+
+
+def adapt_mac80211_ps(src):
+    """Propagate dynamic_ps_forced_timeout into hw.conf.dynamic_ps_timeout for
+    SUPPORTS_DYNAMIC_PS drivers (ath11k), and notify BSS_CHANGED_PS when the
+    inactivity timeout changes while STA PS is already active."""
+    old = (
+        "\tsdata->u.mgd.powersave = enabled;\n"
+        "\tlocal->dynamic_ps_forced_timeout = timeout;\n"
+        "\n"
+        "\t/* no change, but if automatic follow powersave */\n"
+        "\tfor (link_id = 0; link_id < ARRAY_SIZE(sdata->link); link_id++) {\n"
+        "\t\tstruct ieee80211_link_data *link;\n"
+        "\n"
+        "\t\tlink = sdata_dereference(sdata->link[link_id], sdata);\n"
+        "\n"
+        "\t\tif (!link)\n"
+        "\t\t\tcontinue;\n"
+        "\t\t__ieee80211_request_smps_mgd(sdata, link,\n"
+        "\t\t\t\t\t     link->u.mgd.req_smps);\n"
+        "\t}\n"
+        "\n"
+        "\tif (ieee80211_hw_check(&local->hw, SUPPORTS_DYNAMIC_PS))\n"
+        "\t\tieee80211_hw_config(local, -1, IEEE80211_CONF_CHANGE_PS);\n"
+        "\n"
+        "\tieee80211_recalc_ps(local);\n"
+        "\tieee80211_recalc_ps_vif(sdata);\n"
+    )
+    new = (
+        "\tbool timeout_changed = (timeout != local->dynamic_ps_forced_timeout);\n"
+        "\tbool was_ps = sdata->vif.cfg.ps;\n"
+        "\n"
+        "\tsdata->u.mgd.powersave = enabled;\n"
+        "\tlocal->dynamic_ps_forced_timeout = timeout;\n"
+        "\n"
+        "\t/* no change, but if automatic follow powersave */\n"
+        "\tfor (link_id = 0; link_id < ARRAY_SIZE(sdata->link); link_id++) {\n"
+        "\t\tstruct ieee80211_link_data *link;\n"
+        "\n"
+        "\t\tlink = sdata_dereference(sdata->link[link_id], sdata);\n"
+        "\n"
+        "\t\tif (!link)\n"
+        "\t\t\tcontinue;\n"
+        "\t\t__ieee80211_request_smps_mgd(sdata, link,\n"
+        "\t\t\t\t\t     link->u.mgd.req_smps);\n"
+        "\t}\n"
+        "\n"
+        "\tif (ieee80211_hw_check(&local->hw, SUPPORTS_DYNAMIC_PS)) {\n"
+        "\t\tlocal->hw.conf.dynamic_ps_timeout = timeout > 0 ? timeout : 0;\n"
+        "\t\tieee80211_hw_config(local, -1, IEEE80211_CONF_CHANGE_PS);\n"
+        "\t}\n"
+        "\n"
+        "\tieee80211_recalc_ps(local);\n"
+        "\tieee80211_recalc_ps_vif(sdata);\n"
+        "\tif (timeout_changed && was_ps && sdata->vif.cfg.ps &&\n"
+        "\t    ieee80211_hw_check(&local->hw, SUPPORTS_DYNAMIC_PS))\n"
+        "\t\tieee80211_vif_cfg_change_notify(sdata, BSS_CHANGED_PS);\n"
+    )
+    require(src.count(old) == 1, "Linux mac80211/cfg.c ieee80211_set_power_mgmt drift")
+    return src.replace(old, new, 1)
+
+
+def adapt_ath11k_ps(src):
+    """Enforce WCN6855/QCA6390 WMI_STA_PS_PARAM_INACTIVITY_TIME >= 100 ms (never 0)
+    even when dynamic_ps_timeout or AP beacon_int is 0/short, and report real WMI
+    PS enable/disable outcomes to nw_mainline_ps_applied()."""
+    old = (
+        "\tif (enable_ps) {\n"
+        "\t\tpsmode = WMI_STA_PS_MODE_ENABLED;\n"
+        "\t\tparam = WMI_STA_PS_PARAM_INACTIVITY_TIME;\n"
+        "\n"
+        "\t\ttimeout = conf->dynamic_ps_timeout;\n"
+        "\t\tif (timeout == 0) {\n"
+        "\t\t\t/* firmware doesn't like 0 */\n"
+        "\t\t\ttimeout = ieee80211_tu_to_usec(vif->bss_conf.beacon_int) / 1000;\n"
+        "\t\t}\n"
+        "\n"
+        "\t\tret = ath11k_wmi_set_sta_ps_param(ar, arvif->vdev_id, param,\n"
+        "\t\t\t\t\t\t  timeout);\n"
+        "\t\tif (ret) {\n"
+        "\t\t\tath11k_warn(ar->ab, \"failed to set inactivity time for vdev %d: %i\\n\",\n"
+        "\t\t\t\t    arvif->vdev_id, ret);\n"
+        "\t\t\treturn ret;\n"
+        "\t\t}\n"
+        "\t} else {\n"
+        "\t\tpsmode = WMI_STA_PS_MODE_DISABLED;\n"
+        "\t}\n"
+        "\n"
+        "\tath11k_dbg(ar->ab, ATH11K_DBG_MAC, \"vdev %d psmode %s\\n\",\n"
+        "\t\t   arvif->vdev_id, psmode ? \"enable\" : \"disable\");\n"
+        "\n"
+        "\tret = ath11k_wmi_pdev_set_ps_mode(ar, arvif->vdev_id, psmode);\n"
+        "\tif (ret) {\n"
+        "\t\tath11k_warn(ar->ab, \"failed to set sta power save mode %d for vdev %d: %d\\n\",\n"
+        "\t\t\t    psmode, arvif->vdev_id, ret);\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\n"
+        "\treturn 0;\n"
+    )
+    new = (
+        "\textern void nw_mainline_ps_applied(int enabled, unsigned timeout_ms, int err);\n"
+        "\ttimeout = 0;\n"
+        "\tif (enable_ps) {\n"
+        "\t\tpsmode = WMI_STA_PS_MODE_ENABLED;\n"
+        "\t\tparam = WMI_STA_PS_PARAM_INACTIVITY_TIME;\n"
+        "\n"
+        "\t\ttimeout = conf->dynamic_ps_timeout;\n"
+        "\t\tif (timeout <= 0) {\n"
+        "\t\t\t/* firmware doesn't like 0 */\n"
+        "\t\t\ttimeout = ieee80211_tu_to_usec(vif->bss_conf.beacon_int) / 1000;\n"
+        "\t\t}\n"
+        "\t\tif (timeout < 100)\n"
+        "\t\t\ttimeout = 100;\n"
+        "\t\telse if (timeout > 10000)\n"
+        "\t\t\ttimeout = 10000;\n"
+        "\n"
+        "\t\tret = ath11k_wmi_set_sta_ps_param(ar, arvif->vdev_id, param,\n"
+        "\t\t\t\t\t\t  timeout);\n"
+        "\t\tif (ret) {\n"
+        "\t\t\tnw_mainline_ps_applied(1, (unsigned)timeout, ret);\n"
+        "\t\t\tath11k_warn(ar->ab, \"failed to set inactivity time for vdev %d: %i\\n\",\n"
+        "\t\t\t\t    arvif->vdev_id, ret);\n"
+        "\t\t\treturn ret;\n"
+        "\t\t}\n"
+        "\t} else {\n"
+        "\t\tpsmode = WMI_STA_PS_MODE_DISABLED;\n"
+        "\t}\n"
+        "\n"
+        "\tath11k_dbg(ar->ab, ATH11K_DBG_MAC, \"vdev %d psmode %s\\n\",\n"
+        "\t\t   arvif->vdev_id, psmode ? \"enable\" : \"disable\");\n"
+        "\n"
+        "\tret = ath11k_wmi_pdev_set_ps_mode(ar, arvif->vdev_id, psmode);\n"
+        "\tnw_mainline_ps_applied(enable_ps ? 1 : 0, enable_ps ? (unsigned)timeout : 0u, ret);\n"
+        "\tif (ret) {\n"
+        "\t\tath11k_warn(ar->ab, \"failed to set sta power save mode %d for vdev %d: %d\\n\",\n"
+        "\t\t\t    psmode, arvif->vdev_id, ret);\n"
+        "\t\treturn ret;\n"
+        "\t}\n"
+        "\n"
+        "\treturn 0;\n"
+    )
+    require(src.count(old) == 1, "Linux ath11k/mac.c ath11k_mac_vif_setup_ps drift")
+    return src.replace(old, new, 1)
+
+
 def adapt_digest():
     import inspect
     h = hashlib.sha256()
     h.update((ROOT / "board/gaokun3/native/GaokunAthState.c").read_bytes())
     h.update(bytes([os.environ.get("GAOKUN_WLFW_RELOAD") == "1"]))
-    for fn in (adapt_control, adapt_mainline, adapt_netdev,
-               prepare_shadow_timer, prepare_wlfw, prepare_mhi_reload):
+    for fn in (
+        adapt_control,
+        adapt_control_hdr_ps,
+        adapt_control_ps,
+        adapt_mainline,
+        adapt_mainline_ps,
+        adapt_netdev,
+        adapt_mac80211_ps,
+        adapt_ath11k_ps,
+        prepare_shadow_timer,
+        prepare_wlfw,
+        prepare_mhi_reload,
+    ):
         h.update(inspect.getsource(fn).encode())
     return h.hexdigest()
 
 
 def adapt_core(mod):
     for rel, fn in (
+        ("src/nw_cfg80211_control.h", adapt_control_hdr_ps),
         ("src/nw_cfg80211_control.c", adapt_control),
+        ("src/nw_cfg80211_control.c", adapt_control_ps),
         ("src/nw_mainline.c", adapt_mainline),
+        ("src/nw_mainline.c", adapt_mainline_ps),
         ("src/nw_netdev.c", adapt_netdev),
+        ("out/mac80211/cfg.c", adapt_mac80211_ps),
+        ("out/ath11k-src/mac.c", adapt_ath11k_ps),
     ):
         path = mod / rel
-        path.write_text(fn(path.read_text()))
+        content = path.read_text()
+        if path.is_symlink():
+            path.unlink()
+        path.write_text(fn(content))
 
 
 def output(*cmd):

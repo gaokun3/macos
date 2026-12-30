@@ -45,6 +45,7 @@ GaokunScanout gkScanout{};
 GaokunPanelHandoff gPanelHandoff{};
 GaokunRuntimeRate gRuntimeRate{};
 extern "C" void gaokun_display_rate_changed(void);
+extern "C" __attribute__((weak)) int gaokun_rsc_notify_panel_hz(unsigned hz) { (void)hz; return 0; }
 extern "C" bool gaokun_scan_gate(bool,bool);
 extern "C" unsigned gaokun_runtime_hz(void);
 extern "C" unsigned gaokun_runtime_hz(void) {return gRuntimeRate.hz();}
@@ -1134,12 +1135,25 @@ static bool applyRuntimeRate(bool loss,bool (*postScan)(void *),void *context) {
     const auto next=gRuntimeRate.claim(loss);
     bool restored=false;
     if(next) {
+        // Raise MC0 display scanout floor BEFORE switching DPU/DSI clocks up to 120 Hz
+        // (zero locks held; no-op when Step 2 MC0/SH0 unlock is inactive).
+        // Abort before any panel lease or DPU/DSI write if the bandwidth raise fails.
+        if(next==120) {
+            const int rscRc = gaokun_rsc_notify_panel_hz(120u);
+            if(rscRc != 0) {
+                gRuntimeRate.complete(60u,7u);
+                gaokun_display_rate_changed();
+                IOLog("GK3Rate: target=120 hz=60 result=rsc-floor-err rc=%d\n",rscRc);
+                return false;
+            }
+        }
         // Serialize R35 backlight packets against both directions of a
         // bonded modeset. This is a sleeping lock, separate from CTL0.
         if(gAdoptPanel && (!gShortenLock || !gaokun_panel_lease(true))) {
             // Separate a missing DSI lease from DPU geometry rejection.
             gRuntimeRate.complete(180-next,6);
             gaokun_display_rate_changed();
+            if(next==120)(void)gaokun_rsc_notify_panel_hz(60u);
             return false;
         }
         auto timingGate=[](bool acquire,void *)->bool {
@@ -1227,6 +1241,9 @@ static bool applyRuntimeRate(bool loss,bool (*postScan)(void *),void *context) {
         }
         gRuntimeRate.complete(applied,code);
         gaokun_display_rate_changed();
+        // Lower MC0 display scanout floor strictly AFTER DPU/DSI clocks are confirmed at 60 Hz
+        // (covers both 120->60 downscale and failed 60->120 rollback; retains 120 floor if unknown).
+        if(applied==60)(void)gaokun_rsc_notify_panel_hz(60u);
         IOLog("GK3Rate: target=%u hz=%u result=%s rc=%u w=%x %s\n",
               next,applied,result?result:"no-receipt",code,unsigned(rep.writesMask),fetchLog);
     }
@@ -1239,11 +1256,21 @@ void gaokun_refresh_idle(bool (*postScan)(void *),void *context) {
         (void)applyRuntimeRate(false,postScan,context);
         return;
     }
+    const int rscRc = gaokun_rsc_notify_panel_hz(120u);
+    if(rscRc != 0) {
+        snprintf(gPanelHandoff.result,sizeof(gPanelHandoff.result),
+                 "DPU3 end=rsc-floor rc=%d hz=60",rscRc);
+        IOLog("GK3Touch: %s\n",gPanelHandoff.result);
+        gPanelHandoff.finish(true);
+        return;
+    }
     gaokun::ReadBus mdss;
     DpuRwBus dpu,dsi0,dsi1;
     GaokunDpuProbe::Survey s{};
     GaokunDpuRefresh::SwitchReport rep{};
     const char *sw=GaokunDpuRefresh::switchTo120Hz(mdss,dpu,dsi0,dsi1,s,rep,postScan,context,&gPanelTiming);
+    if(!gPanelTiming.armed && (rep.writesMask==0 || (rep.rolledBack && rep.rollbackVerified)))
+        (void)gaokun_rsc_notify_panel_hz(60u);
     GaokunDpuRefresh::formatRow(sw,rep,gPanelHandoff.result,sizeof(gPanelHandoff.result));
     IOLog("GK3Touch: %s\n",gPanelHandoff.result);
     gPanelHandoff.finish(!rep.rolledBack || rep.rollbackVerified);

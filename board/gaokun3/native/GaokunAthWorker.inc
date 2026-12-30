@@ -12,6 +12,7 @@ extern "C" unsigned nw_wifi_gaokun_ipcr(unsigned);
 #include "GaokunWifiMsi.h"
 #include "GaokunPowerPolicy.h"
 extern "C" void gaokun_wifi_power_ready(void);
+extern "C" void gaokun_wifi_ps_sync_property(void);
 extern "C" void nw_wifi_rx_state(char *, int);
 extern "C" bool gaokun_wifi_pm_allowed(void);
 extern "C" void gaokun_wifi_pm_lost(void);

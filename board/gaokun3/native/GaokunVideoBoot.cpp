@@ -15,6 +15,8 @@
 #include <kern/clock.h>
 extern "C" int armcpu_spi_attach(uint32_t,bool,void (*)(void *),void *,uint32_t *,uint64_t *);
 extern "C" int armcpu_spi_mask(uint32_t,bool);
+extern "C" __attribute__((weak)) int gaokun_scm_pas_acquire(void) { return 0; }
+extern "C" __attribute__((weak)) int gaokun_scm_pas_release(void) { return 0; }
 #include "GaokunVideoDomain.h"
 #include "GaokunVideoPower.h"
 #include "QcomScm.h"
@@ -294,10 +296,23 @@ int testBoot(unsigned stage, void *uc, uint32_t iova, BootReport &r, FirmwareDom
     PinnedDma meta;
     bool preset = false;
     Wrapper hw{dev};
+    struct ScmPasGuard {
+        bool held = false;
+        int acquire() {
+            const int rc = gaokun_scm_pas_acquire();
+            if (!rc) held = true;
+            return rc;
+        }
+        ~ScmPasGuard() {
+            if (held) (void)gaokun_scm_pas_release();
+        }
+    };
     const auto startPas = [&]() -> int {
         // Match the authenticated A690 cold boot and Linux DMA-coherent
         // metadata lifetime. Do not map the same page as both WB and WC.
         if ((r.caps & 0x3f)!=0x3f) return -159;
+        ScmPasGuard pasGuard;
+        if (pasGuard.acquire()) return -149;
         const auto support = scm(QCOM_SCM_SVC_PIL,QCOM_SCM_PAS_IS_SUPPORTED,1,kPasId,0,0,0);
         r.support0 = uint32_t(support.x0);
         r.support1 = uint32_t(support.x1);
@@ -394,6 +409,11 @@ int testBoot(unsigned stage, void *uc, uint32_t iova, BootReport &r, FirmwareDom
         if (child) {
             if (!child->stop(hw)) r.retained=true;
         } else {
+            ScmPasGuard stopPas;
+            if (stopPas.acquire()) {
+                meta.retainForReboot();
+                return rc ? rc : -155;
+            }
             const auto stop = scm(QCOM_SCM_SVC_PIL,QCOM_SCM_PAS_SHUTDOWN,1,kPasId,0,0,0);
             r.stop0 = uint32_t(stop.x0);
             r.stop1 = uint32_t(stop.x1);

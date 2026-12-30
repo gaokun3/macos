@@ -8,6 +8,7 @@ extern "C" bool PE_parse_boot_argn(const char *, void *, int);
 #endif
 #include "NativeAdrenoSha256.h"
 #include "AdrenoHfiVotes.h"
+#include "GaokunGmuBw.h"
 #include "Profile.inc"
 #include "RawDb.inc"
 
@@ -87,16 +88,20 @@ static bool powerPlan(Device &d) {
     t.gmu_count = 3;
     for (unsigned i = 0; i < 3; i++)
         t.gmu[i] = {gmu_hz[i], votes[i]};
-    // Linux a690_build_bw_table. SH0 precedes MC0 on SC8280XP.
-    // The actual DDR request belongs to the board interconnect provider.
-    t.bandwidth_count = 1;
-    t.ddr_count = 3;
-    t.ddr_wait_mask = 1;
-    t.ddr_addresses[0] = SH0;
-    t.ddr_addresses[1] = MC0;
-    t.ddr_addresses[2] = ACV;
-    for (unsigned i = 0; i < 3; i++)
-        t.ddr_data[0][i] = 0x40000000;
+    // Linux a690_build_bw_table / a6xx_gmu_rpmh_bw_votes_init.
+    // SH0 precedes MC0 on SC8280XP; row 0 is OFF (0x40000000 for IFPC/idle),
+    // rows 1..3 map GPU OPP peak bandwidth tiers to {SH0, MC0, ACV}.
+    bool bwTableOn = false;
+#if GK3_DEVICE && GK3_MAIN
+    {
+        unsigned bwArg = 1u;
+        PE_parse_boot_argn("gk-gmu-bw", &bwArg, sizeof(bwArg));
+        bwTableOn = (bwArg != 0u);
+    }
+#endif
+    if (!gmu_bw::buildTable(t, SH0, aux_SH0, MC0, aux_MC0, ACV, gpu_peak, bwTableOn))
+        return false;
+    A690GmuBootBwIndex = (t.bandwidth_count > 1u) ? 1u : 0u;
     t.cnoc_count = t.cnoc_wait_mask = 1;
     t.cnoc_addresses[0] = CN0;
     t.cnoc_data[0][0] = 0x40000000;

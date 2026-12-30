@@ -2,6 +2,7 @@
 // Linux rpmh-rsc.c and bcm-voter.c, SC8280XP DRV2. Active requests only.
 // The platform owns interrupt routing and cleanup after any uncertain command.
 #include "GaokunRsc.h"
+#include "GaokunGmuBw.h"
 #include "Profile.inc"
 #if GK3_MAIN
 #include "GaokunBcmPlan.h"
@@ -176,119 +177,383 @@ int voteRsc(Rsc &r, Vote phase, const Power &p, Grant &g) {
 
 #if GK3_MAIN
 #include "RawDb.inc"
+#include "../../board/gaokun3/native/GaokunRscVoter.h"
+#include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+
 namespace gaokun {
-// GaokunCold holds the shared HLOS MX/CX and MC0/SH0 envelope until
-// reboot. Verify it rather than reprogramming another client's BCM vote.
-// The GMU owns the per-OPP ARC vote uploaded at cold start.
+namespace {
+// Serialize all post-boot DRV2 TCS submissions with a sleeping IOLock and RAII
+// guard. Replaces the old non-blocking __atomic_exchange_n (-62 contention loss
+// and error-path locked=1 leak). Strict leaf lock: never nests other driver locks.
+IOLock *gDrv2Lock = nullptr;
+rsc::RscVoterCore gVoter{};
+
+IOLock *ensureDrv2Lock() {
+    IOLock *l = __atomic_load_n(&gDrv2Lock, __ATOMIC_ACQUIRE);
+    if (l) return l;
+    IOLock *fresh = IOLockAlloc();
+    if (!fresh) return nullptr;
+    IOLock *expected = nullptr;
+    if (!__atomic_compare_exchange_n(&gDrv2Lock, &expected, fresh, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        IOLockFree(fresh);
+        return expected;
+    }
+    return fresh;
+}
+
+struct Drv2LockGuard {
+    IOLock *lock = nullptr;
+    explicit Drv2LockGuard(IOLock *l) : lock(l) {
+        if (lock) IOLockLock(lock);
+    }
+    ~Drv2LockGuard() {
+        if (lock) IOLockUnlock(lock);
+    }
+    Drv2LockGuard(const Drv2LockGuard &) = delete;
+    Drv2LockGuard &operator=(const Drv2LockGuard &) = delete;
+};
+
+struct RscBatch {
+    uint32_t address[3], value[3];
+};
+
+// Caller MUST hold gDrv2Lock.
+int applyVotesLocked(const Rsc &owner, const RscBatch *requests, unsigned count) {
+    if (!requests || !count || !owner.healthy || owner.healthy(owner.cookie)) return -60;
+    Rsc batch = owner;
+    const auto layout = qcom_rsc_layout(owner.drvId);
+    const size_t slot = tcsBase + owner.lease.tcs * layout.tcs_stride;
+    auto read = [&](size_t off, uint32_t &out) {
+        return !owner.healthy(owner.cookie) && !owner.io.read32(owner.io.cookie, off, &out) &&
+               !owner.io.barrier(owner.io.cookie) && out != UINT32_MAX;
+    };
+    uint32_t saved = 0, seen = 0;
+    if (!read(tcsBase, saved) || !read(slot + layout.wait_for_cmpl, seen) || seen) return -60;
+    for (unsigned i = 0; i < count; ++i)
+        if (int rc = send(batch, requests[i].address, requests[i].value)) return rc;
+    if (!read(tcsBase, seen) || seen != saved ||
+        !read(slot + layout.wait_for_cmpl, seen) || seen ||
+        !read(slot + layout.cmd_enable, seen) || seen ||
+        !read(slot + layout.control, seen) || seen ||
+        !read(slot + layout.status, seen) || !(seen & 1u) ||
+        batch.confirmed - owner.confirmed != 3 * count)
+        return -61;
+    return 0;
+}
+
+int applyVotes(const Rsc &owner, const RscBatch *requests, unsigned count) {
+    IOLock *lock = ensureDrv2Lock();
+    if (!lock) return -62;
+    Drv2LockGuard guard(lock);
+    return applyVotesLocked(owner, requests, count);
+}
+
+bool activeLease(const Rsc &owner, const Image &db) {
+    return owner.stage == Rsc::Ready && owner.lease.exclusive && owner.lease.known &&
+           owner.lease.tcs <= 1 && owner.drvId == 0x20400 && !owner.error &&
+           owner.confirmed >= 9 && owner.healthy && !owner.healthy(owner.cookie) &&
+           verifyCmdDb(db.data, db.bytes);
+}
+
+// Discover mmcx.lvl, CN1, and MM1 from the verified cmd-db copy, checking slave
+// IDs, alignment, reserved-address disjointness, distinct VCDs, and ARC corners.
+int discoverMediaResources(const Image &db, rsc::VoterConfig &cfg) {
+    QcomRpmhResource mmcx{};
+    uint32_t turboIdx = 0, displayIdx = 0;
+    if (qcom_cmd_db_find(db.data, db.bytes, "mmcx.lvl", &mmcx) ||
+        qcom_rpmh_level_index(&mmcx, UINT32_MAX, &turboIdx) || !turboIdx ||
+        mmcx.levels[turboIdx] < 256 || mmcx.levels[turboIdx] > 512)
+        return -2;
+    if (qcom_rpmh_level_index(&mmcx, rsc::kCornerSvsL1, &displayIdx) || !displayIdx ||
+        displayIdx > turboIdx || mmcx.levels[displayIdx] < rsc::kCornerSvsL1)
+        return -3;
+    const char *names[] = {"mmcx.lvl", "CN1", "MM1"};
+    uint32_t addrs[3]{};
+    uint8_t vcds[2]{};
+    for (unsigned i = 0; i < 3; ++i) {
+        gpb_cmd_db_entry v{};
+        if (gpb_cmd_db_find(db.data, db.bytes, names[i], &v) || v.slave != (i ? 5u : 3u) ||
+            (v.address >> 16) != v.slave || (v.address & 3) || (i && v.aux_bytes != 8) ||
+            (!i && v.address != mmcx.address))
+            return -10 - int(i);
+        constexpr uint32_t reserved[] = {MC0, SH0, ACV, SN0, SN4, CE0, CN0,
+                                         gfxAddress, cxAddress, mxAddress};
+        for (auto address : reserved)
+            if (address == v.address) return -20 - int(i);
+        for (unsigned j = 0; j < i; ++j)
+            if (addrs[j] == v.address) return -30 - int(i);
+        addrs[i] = v.address;
+        if (i) vcds[i - 1u] = v.aux[6];
+    }
+    // CN1 and MM1 are each committed with BIT(30)=1 and must reside in distinct VCDs.
+    if (vcds[0] == vcds[1]) return -35;
+    cfg.mmcxAddr = addrs[0];
+    cfg.cn1Addr = addrs[1];
+    cfg.mm1Addr = addrs[2];
+    cfg.mmcxDisplayIdx = displayIdx;
+    cfg.mmcxTurboIdx = turboIdx;
+    cfg.mediaValid = true;
+    return 0;
+}
+
+int syncVoterLocked(const Rsc &owner) {
+    return gVoter.sync([&](const rsc::PlannedBatch &b) -> int {
+        const RscBatch req{{b.address[0], b.address[1], b.address[2]},
+                           {b.value[0], b.value[1], b.value[2]}};
+        return applyVotesLocked(owner, &req, 1);
+    });
+}
+} // namespace
+
+// Relaxed DCVS budget verification: requires committed rails >= requiredFloor
+// (never hard-asserts == max) so stepped Uncore unlock works cleanly while
+// failing closed on DRV2 faults, poison, or .keepalive violations.
 bool dcvsBudget(const Rsc &r, const Device &d, unsigned level) {
     if (level < 1 || level > 6) return false;
     const auto &l = r.lease;
     const auto &g = d.grant;
-    if (!valid(l,d.request) || r.stage != Rsc::Ready || r.error ||
-        r.drvId != 0x20400 || r.confirmed != 9 || !r.healthy || r.healthy(r.cookie) ||
-        g.cx != cxCount-1 || g.mx != mxCount-1 || g.gfx != d.request.gfx_index ||
-        g.mc0 != bcmMax || g.sh0 != bcmMax || !(g.acv & 8u) ||
-        l.average[0] != bcmMax || l.average[1] != bcmMax ||
-        l.peak[0] != bcmMax || l.peak[1] != bcmMax || !(l.peak[2] & 8u) ||
-        d.hfi.gpu_count != 9 || d.hfi.bandwidth_count != 1 ||
+    if (!valid(l, d.request) || r.stage != Rsc::Ready || r.error ||
+        r.drvId != 0x20400 || r.confirmed < 9 || !r.healthy || r.healthy(r.cookie) ||
+        l.peak[0] < 1u || l.peak[0] > bcmMax || l.peak[1] < 1u || l.peak[1] > bcmMax ||
+        !(l.peak[2] & 8u) ||
+        d.hfi.gpu_count != 9 || !gmu_bw::tableValid(d.hfi, SH0, MC0, ACV) ||
         !d.gmu.startup.completed || d.start.protocol.acknowledged_stages != 0xc6 ||
-        d.hfi.gpu[level].hz != gpu_hz[level] || !gpu_peak[level]) return false;
+        d.hfi.gpu[level].hz != gpu_hz[level] || !gpu_peak[level])
+        return false;
+
     const uint32_t vote = d.hfi.gpu[level].vote;
     const unsigned primary = vote & 255u, secondary = (vote >> 8) & 255u;
     auto corner = [](const uint8_t *table, unsigned index) {
-        return unsigned(table[2*index]) | (unsigned(table[2*index+1]) << 8);
+        return unsigned(table[2 * index]) | (unsigned(table[2 * index + 1]) << 8);
     };
-    return primary && primary < gfxCount && secondary && secondary <= g.mx &&
-           (vote >> 16) == gpu_level[level] && corner(gfx,primary) == gpu_level[level] &&
-           corner(mx,secondary) >= gpu_level[level];
-}
+    if (!primary || primary >= gfxCount || !secondary || secondary >= mxCount ||
+        (vote >> 16) != gpu_level[level] || corner(gfx, primary) != gpu_level[level] ||
+        corner(mx, secondary) < gpu_level[level])
+        return false;
 
-// Share the post-boot DRV2 lease. Do not overlap the MP and video clients
-// or reuse an active slot whose completion is unknown.
-struct RscBatch {
-    uint32_t address[3], value[3];
-};
-static int applyVotes(const Rsc &owner,const RscBatch *requests,unsigned count) {
-    static unsigned locked;
-    if(__atomic_exchange_n(&locked,1u,__ATOMIC_ACQUIRE))return -62;
-    Rsc batch=owner;
-    const auto layout=qcom_rsc_layout(owner.drvId);
-    const size_t slot=tcsBase+owner.lease.tcs*layout.tcs_stride;
-    auto read=[&](size_t off,uint32_t &out) {
-        return !owner.healthy(owner.cookie) && !owner.io.read32(owner.io.cookie,off,&out) &&
-               !owner.io.barrier(owner.io.cookie) && out!=UINT32_MAX;
-    };
-    uint32_t saved=0,seen=0;
-    if(!read(tcsBase,saved) || !read(slot+layout.wait_for_cmpl,seen) || seen)return -60;
-    for(unsigned i=0;i<count;++i)
-        if(int rc=send(batch,requests[i].address,requests[i].value))return rc;
-    if(!read(tcsBase,seen) || seen!=saved ||
-       !read(slot+layout.wait_for_cmpl,seen) || seen ||
-       !read(slot+layout.cmd_enable,seen) || seen ||
-       !read(slot+layout.control,seen) || seen ||
-       !read(slot+layout.status,seen) || !(seen&1u) ||
-       batch.confirmed-owner.confirmed!=3*count)return -61;
-    __atomic_store_n(&locked,0u,__ATOMIC_RELEASE);
-    return 0;
-}
-
-static bool activeLease(const Rsc &owner,const Image &db) {
-    return owner.stage==Rsc::Ready && owner.lease.exclusive && owner.lease.known &&
-           owner.lease.tcs<=1 && owner.drvId==0x20400 && !owner.error &&
-           owner.confirmed==9 && !owner.healthy(owner.cookie) && verifyCmdDb(db.data,db.bytes);
-}
-
-// SC8280XP iris_opp_table and interconnect/qcom/sc8280xp.c. MX, MC0,
-// SH0 and ACV are already held by the GPU owner. Unlike SM8550, MM1 is
-// a bandwidth resource here. CN1 includes the Venus configuration slave.
-int voteVideoRails(const Rsc &owner,const Image &db) {
-    if(!activeLease(owner,db) || owner.lease.mx!=mxCount-1)return -1;
-    QcomRpmhResource mmcx{};
-    uint32_t corner=0;
-    if(qcom_cmd_db_find(db.data,db.bytes,"mmcx.lvl",&mmcx) ||
-       qcom_rpmh_level_index(&mmcx,UINT32_MAX,&corner) || !corner ||
-       mmcx.levels[corner]<256 || mmcx.levels[corner]>512)return -2;
-    RscBatch request{};
-    const char *names[]={"mmcx.lvl","CN1","MM1"};
-    for(unsigned i=0;i<3;++i) {
-        gpb_cmd_db_entry v{};
-        if(gpb_cmd_db_find(db.data,db.bytes,names[i],&v) || v.slave!=(i?5u:3u) ||
-           (v.address>>16)!=v.slave || (v.address&3) || (i && v.aux_bytes!=8) ||
-           (!i && v.address!=mmcx.address))return -10-int(i);
-        constexpr uint32_t reserved[]={MC0,SH0,ACV,SN0,SN4,CE0,CN0,gfxAddress,cxAddress,mxAddress};
-        for(auto address:reserved)if(address==v.address)return -20-int(i);
-        for(unsigned j=0;j<i;++j)if(request.address[j]==v.address)return -30-int(i);
-        request.address[i]=v.address;
-        // Match the boot-time shared HLOS envelope. Do not lower display votes.
-        request.value[i]=i?0x6fffffffu:corner;
+    // Check live committed voter state once initialized; before init, fall back
+    // to the cold-boot Grant using the same relaxed >= requiredFloor contract.
+    if (IOLock *lock = __atomic_load_n(&gDrv2Lock, __ATOMIC_ACQUIRE)) {
+        Drv2LockGuard guard(lock);
+        if (gVoter.initialized) {
+            return gVoter.budgetSatisfies(d.request.cx_index, d.request.mx_index,
+                                          d.request.gfx_index);
+        }
     }
-    return applyVotes(owner,&request,1);
+    return g.cx >= d.request.cx_index && g.cx < cxCount &&
+           g.mx >= d.request.mx_index && g.mx < mxCount &&
+           g.gfx >= d.request.gfx_index && g.gfx < gfxCount &&
+           g.mc0 >= 1u && g.mc0 <= bcmMax &&
+           g.sh0 >= 1u && g.sh0 <= bcmMax &&
+           (g.acv & 8u) != 0u;
 }
 
-int voteCoverRails(const Rsc &owner,const Image &db) {
-    if(!activeLease(owner,db))return -1;
-    constexpr struct {const char *name; uint32_t mv;} rails[]={
-        {"ldod10",912},{"ldoc8",1800},{"ldod2",3072},
-        {"ldob1",912},{"ldod8",912},{"ldoc1",1800},{"ldod7",3072}
+int initRscVoter(const Rsc &owner, const Device &d, uint32_t initialStepMask, uint32_t panelHz) {
+    if (!activeLease(owner, d.lease.cmdDb)) return -1;
+    IOLock *lock = ensureDrv2Lock();
+    if (!lock) return -62;
+    Drv2LockGuard guard(lock);
+    if (gVoter.initialized) return 0;
+
+    rsc::VoterConfig cfg{};
+    cfg.cxAddr = cxAddress;
+    cfg.mxAddr = mxAddress;
+    cfg.gfxAddr = gfxAddress;
+    cfg.mc0Addr = MC0;
+    cfg.sh0Addr = SH0;
+    cfg.acvAddr = ACV;
+    cfg.sn0Addr = SN0;
+    cfg.sn4Addr = SN4;
+    cfg.ce0Addr = CE0;
+    cfg.cxCount = cxCount;
+    cfg.mxCount = mxCount;
+    cfg.gfxCount = gfxCount;
+    cfg.gfxBootIdx = d.request.gfx_index;
+    cfg.cxMinFloor = d.request.cx_index;
+    cfg.mxMinFloor = d.request.mx_index;
+
+    const int mediaRc = discoverMediaResources(d.lease.cmdDb, cfg);
+    if (mediaRc) return mediaRc;
+
+    const rsc::BcmPair bootMc0{owner.lease.average[0], d.grant.mc0};
+    const rsc::BcmPair bootSh0{owner.lease.average[1], d.grant.sh0};
+    gVoter.init(cfg, d.grant.cx, d.grant.mx, d.grant.gfx, bootMc0, bootSh0, d.grant.acv,
+                initialStepMask, panelHz);
+    return syncVoterLocked(owner);
+}
+
+int acquireVideoRails(const Rsc &owner, const Device &d) {
+    if (!activeLease(owner, d.lease.cmdDb)) return -1;
+    IOLock *lock = ensureDrv2Lock();
+    if (!lock) return -62;
+    Drv2LockGuard guard(lock);
+    if (!gVoter.initialized) return -4;
+    if (!gVoter.acquireIris()) return -5;
+    const int rc = syncVoterLocked(owner);
+    if (rc) (void)gVoter.releaseIris();
+    return rc;
+}
+
+int releaseVideoRails(const Rsc &owner, const Device &d) {
+    if (!activeLease(owner, d.lease.cmdDb)) return -1;
+    IOLock *lock = ensureDrv2Lock();
+    if (!lock) return -62;
+    Drv2LockGuard guard(lock);
+    if (!gVoter.initialized || !gVoter.releaseIris()) return -4;
+    return syncVoterLocked(owner);
+}
+
+int acquireScmPasRails(const Rsc &owner, const Device &d) {
+    if (!activeLease(owner, d.lease.cmdDb)) return -1;
+    IOLock *lock = ensureDrv2Lock();
+    if (!lock) return -62;
+    Drv2LockGuard guard(lock);
+    if (!gVoter.initialized) return 0; // Pre-voter boot envelope already holds SN0/SN4/CE0 at max.
+    if (!gVoter.acquireScmPas()) return -5;
+    const int rc = syncVoterLocked(owner);
+    if (rc) (void)gVoter.releaseScmPas();
+    return rc;
+}
+
+int releaseScmPasRails(const Rsc &owner, const Device &d) {
+    if (!activeLease(owner, d.lease.cmdDb)) return -1;
+    IOLock *lock = ensureDrv2Lock();
+    if (!lock) return -62;
+    Drv2LockGuard guard(lock);
+    if (!gVoter.initialized) return 0;
+    if (!gVoter.releaseScmPas()) return -4;
+    return syncVoterLocked(owner);
+}
+
+int updateUncoreDemand(const Rsc &owner, const Device &d, const rsc::UncoreDemand &demand) {
+    if (!activeLease(owner, d.lease.cmdDb)) return -1;
+    IOLock *lock = ensureDrv2Lock();
+    if (!lock) return -62;
+    Drv2LockGuard guard(lock);
+    if (!gVoter.initialized) return -4;
+    gVoter.updateDemand(demand);
+    return syncVoterLocked(owner);
+}
+
+int notifyPanelHz(const Rsc &owner, const Device &d, uint32_t panelHz) {
+    if (!activeLease(owner, d.lease.cmdDb)) return -1;
+    IOLock *lock = ensureDrv2Lock();
+    if (!lock) return -62;
+    Drv2LockGuard guard(lock);
+    if (!gVoter.initialized) return 0; // Pre-voter cold-boot envelope already holds MC0 at max.
+    const uint32_t prevHz = gVoter.lastPanelHz;
+    const bool prevPin = gVoter.panelSwitchPin120;
+    gVoter.notifyPanelHz(panelHz);
+    if (!(gVoter.stepMask & rsc::kStepMc0Sh0)) return 0;
+    const int rc = syncVoterLocked(owner);
+    if (rc && panelHz == 120u) {
+        // Upshift failed before DPU/DSI writes: clear pre-upshift pin and restore
+        // prior display floor (retaining faulted=true / lastError=rc for diagnostics).
+        gVoter.panelSwitchPin120 = (prevHz == 120u) ? prevPin : false;
+        gVoter.refreshDisplay(prevHz);
+    }
+    return rc;
+}
+
+int setUncoreStepMask(const Rsc &owner, const Device &d, uint32_t mask,
+                      const rsc::UncoreDemand *demand) {
+    if (!activeLease(owner, d.lease.cmdDb)) return -1;
+    IOLock *lock = ensureDrv2Lock();
+    if (!lock) return -62;
+    Drv2LockGuard guard(lock);
+    if (!gVoter.initialized) return -4;
+    if (demand) gVoter.updateDemand(*demand);
+    gVoter.setStepMask(mask);
+    return syncVoterLocked(owner);
+}
+
+uint32_t getUncoreStepMask() {
+    IOLock *lock = __atomic_load_n(&gDrv2Lock, __ATOMIC_ACQUIRE);
+    if (!lock) return 0u;
+    Drv2LockGuard guard(lock);
+    return gVoter.initialized ? gVoter.stepMask : 0u;
+}
+
+int formatRscStatus(char *out, size_t cap) {
+    if (!out || !cap) return 0;
+    IOLock *lock = __atomic_load_n(&gDrv2Lock, __ATOMIC_ACQUIRE);
+    if (!lock) {
+        const int n = snprintf(out, cap, "ok=0");
+        return n > 0 && size_t(n) < cap ? n + 1 : 0;
+    }
+    Drv2LockGuard guard(lock);
+    if (!gVoter.initialized) {
+        const int n = snprintf(out, cap, "ok=0");
+        return n > 0 && size_t(n) < cap ? n + 1 : 0;
+    }
+    const auto &c = gVoter.committed;
+    const auto &s = gVoter.stats;
+    const int n = snprintf(
+        out, cap,
+        "ok=%u fault=%u mask=%x cx=%u mx=%u gfx=%u mmcx=%u mc0=%u/%u sh0=%u/%u "
+        "sn0=%u/%u sn4=%u/%u ce0=%u/%u cn1=%u/%u mm1=%u/%u "
+        "iris=%u pas=%u hz=%u tier=%u commits=%u skips=%u tx=%u err=%u last=%d",
+        1u, gVoter.faulted ? 1u : 0u, gVoter.stepMask,
+        c.cx, c.mx, c.gfx, c.mmcx,
+        c.mc0.avg, c.mc0.peak, c.sh0.avg, c.sh0.peak,
+        c.sn0.avg, c.sn0.peak, c.sn4.avg, c.sn4.peak, c.ce0.avg, c.ce0.peak,
+        c.cn1.avg, c.cn1.peak, c.mm1.avg, c.mm1.peak,
+        gVoter.irisRefCount, gVoter.scmPasRefCount, gVoter.lastPanelHz, gVoter.uncoreTier,
+        s.commits, s.noopSkips, s.batchesSent, s.errors, s.lastError);
+    return n > 0 && size_t(n) < cap ? n + 1 : 0;
+}
+
+// Legacy single-shot video rail helper preserved for compatibility; routes
+// through the IOLock-serialized voter once initialized.
+int voteVideoRails(const Rsc &owner, const Image &db) {
+    if (!activeLease(owner, db)) return -1;
+    IOLock *lock = ensureDrv2Lock();
+    if (!lock) return -62;
+    Drv2LockGuard guard(lock);
+    if (gVoter.initialized) {
+        if (!gVoter.acquireIris()) return -5;
+        const int rc = syncVoterLocked(owner);
+        if (rc) (void)gVoter.releaseIris();
+        return rc;
+    }
+    rsc::VoterConfig cfg{};
+    const int mediaRc = discoverMediaResources(db, cfg);
+    if (mediaRc) return mediaRc;
+    const RscBatch request{{cfg.mmcxAddr, cfg.cn1Addr, cfg.mm1Addr},
+                           {cfg.mmcxTurboIdx, 0x6fffffffu, 0x6fffffffu}};
+    return applyVotesLocked(owner, &request, 1);
+}
+
+int voteCoverRails(const Rsc &owner, const Image &db) {
+    if (!activeLease(owner, db)) return -1;
+    constexpr struct {
+        const char *name;
+        uint32_t mv;
+    } rails[] = {
+        {"ldod10", 912}, {"ldoc8", 1800}, {"ldod2", 3072},
+        {"ldob1", 912},  {"ldod8", 912},  {"ldoc1", 1800}, {"ldod7", 3072},
     };
     uint32_t base[7]{};
-    for(unsigned i=0;i<7;++i) {
+    for (unsigned i = 0; i < 7; ++i) {
         gpb_cmd_db_entry v{};
-        if(gpb_cmd_db_find(db.data,db.bytes,rails[i].name,&v) || v.slave!=4 ||
-           !v.address || v.address>UINT32_MAX-8 || (v.address&3))return -10-int(i);
+        if (gpb_cmd_db_find(db.data, db.bytes, rails[i].name, &v) || v.slave != 4 ||
+            !v.address || v.address > UINT32_MAX - 8 || (v.address & 3))
+            return -10 - int(i);
         // Check all three VRM words against the other DRV2 clients.
-        constexpr uint32_t reserved[]={MC0,SH0,ACV,SN0,SN4,CE0,CN0,
-                                       gfxAddress,cxAddress,mxAddress};
-        for(auto address:reserved)
-            if(address>=v.address && address<=v.address+8)return -30-int(i);
-        for(unsigned j=0;j<i;++j)
-            if(base[j]<=v.address+8 && v.address<=base[j]+8)return -20-int(i);
-        base[i]=v.address;
+        constexpr uint32_t reserved[] = {MC0, SH0, ACV, SN0, SN4, CE0, CN0,
+                                         gfxAddress, cxAddress, mxAddress};
+        for (auto address : reserved)
+            if (address >= v.address && address <= v.address + 8) return -30 - int(i);
+        for (unsigned j = 0; j < i; ++j)
+            if (base[j] <= v.address + 8 && v.address <= base[j] + 8) return -20 - int(i);
+        base[i] = v.address;
     }
     RscBatch requests[7]{};
-    for(unsigned i=0;i<7;++i)
-        requests[i]={{base[i],base[i]+8,base[i]+4},{rails[i].mv,7,1}};
-    return applyVotes(owner,requests,7);
+    for (unsigned i = 0; i < 7; ++i)
+        requests[i] = {{base[i], base[i] + 8, base[i] + 4}, {rails[i].mv, 7, 1}};
+    return applyVotes(owner, requests, 7);
 }
-}
+} // namespace gaokun
 #endif

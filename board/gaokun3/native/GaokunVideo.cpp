@@ -45,7 +45,9 @@ bool gVideoProbed = false;
 } // namespace
 
 
-extern "C" int gaokun_video_supply(void);
+extern "C" int gaokun_video_supply_acquire(void);
+extern "C" int gaokun_video_supply_release(void);
+extern "C" int gaokun_rsc_sysctl_anchor(void);
 extern "C" unsigned gaokun_gpuss_temperature(int *);
 extern "C" int gaokun_video_power_now(unsigned);
 
@@ -107,6 +109,7 @@ int testClocks(unsigned stage, bool startup=false, bool *prePowerHold=nullptr
     VideoWindows win;
     sm8550_video_cc_io io{&win,VideoWindows::read,VideoWindows::write,VideoWindows::delay};
     ClockRun trial{};
+    bool supplyHeld = false;
     gaokun::ReadBus smmuBus;
     SmmuAudit smmu{};
     Snapshot snap{};
@@ -152,9 +155,10 @@ int testClocks(unsigned stage, bool startup=false, bool *prePowerHold=nullptr
         if (stage>=5 && PE_parse_boot_argn("gk-vfw",&child,sizeof(child)) && child>1) return -195;
         if ((startup || stage>=7) && child!=1) return -224;
         if (const int rc = preflightBoot(stage,dma.boot,child==1)) return rc;
-        auto supply = gaokun_video_supply();
+        auto supply = gaokun_video_supply_acquire();
         if (supply==kVideoBudgetHold && prePowerHold) *prePowerHold=true;
         if (supply) return supply;
+        supplyHeld = true;
         if (!win.gcc.open(kGccVideoPagePa,kGccVideoPageSize)) return -103;
         if (!trial.prepare(io) || win.failed) return -104;
         if (!win.vcc.open(kVideoccBasePa,kVideoccSize,stage == 2)) return -105;
@@ -188,6 +192,9 @@ int testClocks(unsigned stage, bool startup=false, bool *prePowerHold=nullptr
         }});
     }();
     if (!dma.boot.canRelease() || !trial.finish(io) || win.failed || dma.pinned) uncertain = true;
+    // Release refcounted Iris MMCX/CN1/MM1 rail lease strictly AFTER MVS0/MVS0C
+    // teardown is confirmed clean; keep rails latched on uncertain shutdown.
+    if (supplyHeld && !uncertain) (void)gaokun_video_supply_release();
     if (uncertain && prePowerHold) *prePowerHold=false;
     if (!result && uncertain) result = -110;
 #if GK3_IRIS_VT
@@ -442,6 +449,7 @@ extern "C" int gaokun_video_probe_now(unsigned stage) {
 }
 
 extern "C" void gaokun_video_probe(void) {
+    (void)gaokun_rsc_sysctl_anchor();
     if (__atomic_exchange_n(&gVideoProbed, true, __ATOMIC_RELAXED)) return;
 
     uint32_t stage = 0u;

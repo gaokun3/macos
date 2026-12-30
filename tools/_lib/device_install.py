@@ -22,7 +22,7 @@ from device_package import (
     validate_gpu_options,
     validate_video_options,
     BACKUP,
-    CA_PACE, APP_METAL, DISP_REP, NVME_APST, GK_PT, PRESENT_KEEP, PROFILE, PROFILE_BASE, PROFILE_KEY, compact, effective, expand, SWAP_DISPATCH, FLEX_MODES, CPU8, CPUFREQ, WIFI_EARLY,
+    CA_PACE, APP_METAL, DISP_REP, NVME_APST, WIFI_PS, GMU_BW, UNCORE_POWER, GK_PT, PRESENT_KEEP, PROFILE, PROFILE_BASE, PROFILE_KEY, compact, effective, expand, SWAP_DISPATCH, FLEX_MODES, CPU8, CPUFREQ, WIFI_EARLY,
     D31,
     DISPLAY_IRQ,
     GPU_FENCE,
@@ -937,6 +937,15 @@ def macos_plan(nm_test=None, *, controls=None, identity_hash=None):
     if NVME_APST in effective(flags):
         require(all(m in paths[newslot].read_bytes() for m in (b"gk-nvme-apst\0", b"GaokunNvmeApst\0")),
                 "kernel lacks NVMe APST support")
+    if UNCORE_POWER in effective(flags):
+        require(all(m in paths[newslot].read_bytes() for m in (b"gkpw\0", b"RscVoter init rc=%d mask=%x")),
+                "kernel lacks GaokunRscVoter uncore power support")
+    if GMU_BW in effective(flags):
+        require(all(m in paths[newslot].read_bytes() for m in (b"gk-gmu-bw\0", b"gaokun_gmu_bw\0")),
+                "kernel lacks A690 GMU BW-table support")
+    if WIFI_PS in effective(flags):
+        require(all(m in paths[newslot].read_bytes() for m in (b"gk-wifi-ps\0", b"GaokunWifiPs\0")),
+                "kernel lacks Wi-Fi WMI STA BMPS support")
     if PRESENT_KEEP in effective(flags):
         require(all(m in paths[newslot].read_bytes() for m in (b"gkp\0", b" keep=%u parks=%u")),
                 "kernel lacks the persistent post-submit handoff")
