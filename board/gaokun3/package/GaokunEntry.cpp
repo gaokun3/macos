@@ -107,7 +107,15 @@ struct Resident {
     gaokun::Failure prepareMemory(bool dma) {
         using namespace gaokun;
         Inputs input = {{gmu,sizeof(gmu)}, {sqe,sizeof(sqe)}, {zap,sizeof(zap)}, {}, {}, {}};
-        if (!heap.take(input.heap, heapBytes, dma) || !cmd.take(input.command, commandBytes, dma) ||
+        size_t commandSize = commandBytes;
+#if GK3_MAIN
+        unsigned preempt=0, ttbr=0, ifpc=1;
+        PE_parse_boot_argn("gk-preempt",&preempt,sizeof(preempt));
+        PE_parse_boot_argn("gpu-ttbr",&ttbr,sizeof(ttbr));
+        const bool hasIfpc = PE_parse_boot_argn("gk-ifpc",&ifpc,sizeof(ifpc));
+        if (dma && preempt==1 && ttbr==2 && hasIfpc && ifpc==0) commandSize=priority::bytes;
+#endif
+        if (!heap.take(input.heap, heapBytes, dma) || !cmd.take(input.command, commandSize, dma) ||
             !pt0.take(input.pt[0], tableBytes, false) || !pt1.take(input.pt[1], tableBytes, false) ||
             (dma && !validate(input, 1))) return Failure::InvalidMemory;
         Failure status = prepare(device, input);

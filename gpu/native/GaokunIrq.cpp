@@ -46,6 +46,12 @@ void primary(void *ctx) {
     auto &route = *static_cast<Route *>(ctx);
     auto &e = *route.owner;
     __atomic_fetch_add(&route.count, 1u, __ATOMIC_RELAXED);
+    struct Active {
+        Events &events;
+        ~Active() { __atomic_fetch_sub(&events.handlers,1u,__ATOMIC_RELEASE); }
+    } active{e};
+    __atomic_fetch_add(&e.handlers,1u,__ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&e.paused,__ATOMIC_SEQ_CST)) return;
     if (faulted(e)) { maskOne(route); return; }
     // SMMU IRQs are all faults. GMU/HFI enable only the fatal AO and CM3
     // sources during this polling bring-up. Do not consume an OOB/HFI ACK,
@@ -74,8 +80,11 @@ void primary(void *ctx) {
     } else if (ok) {
         __atomic_store_n(&e.emptyStreak,0u,__ATOMIC_RELAXED);
         mark(e.seen, status);
-        const uint32_t asserted = status & enabled;
-        ok = asserted && write(e.gpu, 0x37, asserted) && !(asserted & ~normal);
+        const uint32_t cpSw = load(e.preemptEnabled) ? 1u << 8 : 0u;
+        const uint32_t asserted = status & (enabled | cpSw);
+        ok = asserted && write(e.gpu, 0x37, asserted) && !(asserted & ~(normal | cpSw));
+        if (ok && (asserted & cpSw))
+            __atomic_fetch_add(&e.preemptIrqs, 1u, __ATOMIC_RELEASE);
     }
     if (!write(e.gmu, 0x50c3, 0) || !ok) {
         __atomic_store_n(&e.fatalStatus,status,__ATOMIC_RELEASE);

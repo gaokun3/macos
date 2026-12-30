@@ -172,6 +172,9 @@ NVME_APST = "gk-nvme-apst"
 USB_SS_MASK = "gk-ssmask"
 GPU_TTBR = "gpu-ttbr"
 GPU_IFPC = "gk-ifpc"
+GPU_PREEMPT = "gk-preempt"
+GPU_RESET = "gk-rst"
+GPU_PM = "gk-pm"
 GMU_BW = "gk-gmu-bw"
 LIVE_COVER = "gk-live-cover"
 SMART_CHG = "gk-smart-chg"
@@ -188,7 +191,7 @@ PAR_PERPROC = "gk-par-perproc"
 DISP_REP = "gk-disp-rep"
 WIFI_PS = "gk-wifi-ps"
 UNCORE_POWER = "gkpw"
-EXPERIMENTS = (VIDEO_VP9, VIDEO_VT, VIDEO_FW, USB_STORE, NVME_SMART, NVME_APST, USB_SS_MASK, LIVE_COVER, SMART_CHG, HID_SENSORS, TOUCH_IDLE, SLPI_OPT, PM_OFF, UNCORE_POWER, UBWC_SCAN, DPU_ROTATE, DPU_PCC, GPU_TTBR, GPU_IFPC, WIFI_PS, GMU_BW, GK_PT, APP_METAL, PRESENT_KEEP, CPU8, WIFI_EARLY, SWAP_DISPATCH, DISPLAY_IRQ, ESP_RW, FLAT_RUNS, GPU_PREFLIGHT, TOUCH_SPI, TOUCH_GENI, TOUCH_SYNC, EC_INFO, TOUCH_FILTER, TOUCH_12M, PEN, SE6_PROBE, DPU_PROBE, DPU_PAIR, MDSS_ROUTE, LIVE_DCVS, LIVE_BO, LIVE_COH, NM_SANDBOX, DPU_HZ, WIFI_PAGING, WIFI_TAIL, WIFI_IPCR, WIFI_QMI, WIFI_W5, WIFI_JOIN, BT_SURVEY, USBC_SURVEY, USBC_PORTS, USBC_RESET, FRAME_TRACE, AUDIO_SURVEY, WIFI_DP, WIFI_UI, WIFI_BURST, NM_PROBE, CA_8BIT, HANDOFF_RETRY, EPSS_RETRY, LIVE_WAKE, TOUCH_FHOP, TOUCH_IRQ, PAR_PERPROC, DISP_REP, IMPORT_UNLOCK, CDSP_OPT, CDSP_NOCOH)
+EXPERIMENTS = (VIDEO_VP9, VIDEO_VT, VIDEO_FW, USB_STORE, NVME_SMART, NVME_APST, USB_SS_MASK, LIVE_COVER, SMART_CHG, HID_SENSORS, TOUCH_IDLE, SLPI_OPT, PM_OFF, UNCORE_POWER, UBWC_SCAN, DPU_ROTATE, DPU_PCC, GPU_TTBR, GPU_IFPC, GPU_PREEMPT, GPU_RESET, GPU_PM, WIFI_PS, GMU_BW, GK_PT, APP_METAL, PRESENT_KEEP, CPU8, WIFI_EARLY, SWAP_DISPATCH, DISPLAY_IRQ, ESP_RW, FLAT_RUNS, GPU_PREFLIGHT, TOUCH_SPI, TOUCH_GENI, TOUCH_SYNC, EC_INFO, TOUCH_FILTER, TOUCH_12M, PEN, SE6_PROBE, DPU_PROBE, DPU_PAIR, MDSS_ROUTE, LIVE_DCVS, LIVE_BO, LIVE_COH, NM_SANDBOX, DPU_HZ, WIFI_PAGING, WIFI_TAIL, WIFI_IPCR, WIFI_QMI, WIFI_W5, WIFI_JOIN, BT_SURVEY, USBC_SURVEY, USBC_PORTS, USBC_RESET, FRAME_TRACE, AUDIO_SURVEY, WIFI_DP, WIFI_UI, WIFI_BURST, NM_PROBE, CA_8BIT, HANDOFF_RETRY, EPSS_RETRY, LIVE_WAKE, TOUCH_FHOP, TOUCH_IRQ, PAR_PERPROC, DISP_REP, IMPORT_UNLOCK, CDSP_OPT, CDSP_NOCOH)
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -236,6 +239,8 @@ def options(raw):
                 or token == DPU_PCC + "=2"
                 or (key == USB_SS_MASK and v in ("2", "3"))
                 or token == GPU_TTBR + "=2"
+                or token == GPU_RESET + "=2"
+                or token == GPU_PM + "=2"
                 or token == GPU_CACHE + "=2"
                 or (key == LIVE_BO and v in FLEX_MODES)
                 or token == WIFI_PROBE + "=2"
@@ -466,6 +471,17 @@ def options(raw):
     if values.get(TOUCH_FILTER) == "1":
         require(values.get(TOUCH_SPI) == "1",
                 "Touch filter requires SPI touch")
+    if values.get(GPU_PREEMPT) == "1":
+        require(values.get(GPU_TTBR) == "2" and values.get(GPU_IFPC) == "0",
+                "gk-preempt=1 requires gpu-ttbr=2 and explicit gk-ifpc=0")
+    if values.get(GPU_RESET, "0") != "0":
+        require(values.get(GPU_TTBR) == "2" and values.get(GPU_IFPC) == "0"
+                and values.get(GPU_PREEMPT) != "1",
+                "gk-rst requires gpu-ttbr=2, explicit gk-ifpc=0, and gk-preempt!=1")
+    if values.get(GPU_PM, "0") != "0":
+        require(values.get(GPU_TTBR) == "2" and values.get(GPU_IFPC) == "0"
+                and values.get(GPU_PREEMPT) != "1",
+                "gk-pm requires gpu-ttbr=2, explicit gk-ifpc=0, and gk-preempt!=1")
     if values.get(GPU_DCVS) == "1":
         require(values.get(GPU_STATS) == "1" and mode in (None, "0"),
                 "GPU DCVS requires A1 telemetry and an idle MP host")
@@ -681,12 +697,15 @@ def validate_gpu_options(selected, kernel):
     scan = selected.get(UBWC_SCAN) == "1"
     ttbr = selected.get(GPU_TTBR, "0")
     ifpc = selected.get(GPU_IFPC) == "1"
+    preempt = selected.get(GPU_PREEMPT) == "1"
+    gpu_rst = selected.get(GPU_RESET, "0") != "0"
+    gpu_pm = selected.get(GPU_PM, "0") != "0"
     disp_rep = DISP_REP in selected
     nvme_apst = NVME_APST in selected
     uncore = UNCORE_POWER in selected
     gmu_bw = GMU_BW in selected
     wifi_ps = WIFI_PS in selected
-    if not scan and ttbr == "0" and not ifpc and not disp_rep and not nvme_apst and not uncore and not gmu_bw and not wifi_ps:
+    if not scan and ttbr == "0" and not ifpc and not preempt and not gpu_rst and not gpu_pm and not disp_rep and not nvme_apst and not uncore and not gmu_bw and not wifi_ps:
         return
     image = kernel.read_bytes()
     if scan:
@@ -702,6 +721,15 @@ def validate_gpu_options(selected, kernel):
     if ifpc:
         require(b"gk-ifpc\0" in image and b"GMU IFPC active" in image,
                 "selected image lacks A690 GMU IFPC support")
+    if preempt:
+        require(b"gk-preempt\0" in image and b"GaokunPreemptActive\0" in image,
+                "selected image lacks A690 CP preemption support")
+    if gpu_rst:
+        require(b"gk-rst\0" in image and b"GaokunGpuResetMode\0" in image,
+                "selected image lacks A690 GPU reset recovery support")
+    if gpu_pm:
+        require(b"gk-pm\0" in image and b"GaokunGpuSleepMode\0" in image,
+                "selected image lacks A690 GPU suspend/resume support")
     if disp_rep:
         require(b"gk-disp-rep\0" in image and b"GaokunDisplayReport\0" in image,
                 "selected image lacks DCP/swap display IOReport support")

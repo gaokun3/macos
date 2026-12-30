@@ -1153,7 +1153,7 @@ static bool appTask() {
         (ring / "NativeAdrenoSubmit.cpp").write_text(sc)
     # PR #99: Attach lock-free atomic NativeAdrenoStatus to AGXDeviceUserClient for GET_STATUS
     # and wire real fatal fault producers (Ring/Submit poison, VM fail, primary IRQ fail).
-    # Suspend/resume is not yet implemented, so suspends remains 0.
+    # desktop_lifecycle adds the sleep/wake producers on the stable build.
     st_h = ring / "NativeAdrenoStatus.h"
     sh = st_h.read_text()
     old_st = (
@@ -1234,6 +1234,12 @@ static bool appTask() {
     vc = vc.replace(vm_sig, 'extern "C" void gaokun_gpu_note_fault(void);\n' + vm_sig, 1)
     vc = vc.replace(old_vp, "if(!poisoned_){poisoned_=true;gaokun_gpu_note_fault();}result_.operation=status;", 1)
     vm_cpp.write_text(vc)
+
+    if os.environ.get("GK3_BUILD_KIND") == "stable":
+        import desktop_preempt
+        desktop_preempt.stage(ring, X / "src/Adreno740")
+        import desktop_lifecycle
+        desktop_lifecycle.stage(ring)
 
     if os.environ.get("A740_PORT_VM") == "1":
         # Base port experiment: Adreno740 VM/Memory/ABI group replaces the A650-derived copies; callers adapt below.

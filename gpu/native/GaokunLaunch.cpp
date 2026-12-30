@@ -111,7 +111,9 @@ int syncMemory(Platform &p, const volatile uint32_t *mem, size_t n, bool cpu) {
     uintptr_t ptr = uintptr_t(mem), start = uintptr_t(cmd.cpu);
     if (ptr < start || ptr - start >= cmd.bytes || n > cmd.bytes - (ptr - start)) return -1;
     const size_t offset = ptr - start;
-    if (!((offset == fenceVa - ringVa && n == 4096) ||
+    if (!((cmd.bytes==priority::bytes && ((offset==priority::fence && n==4096) ||
+          (!cpu && offset==priority::ring && n==32768))) ||
+          (offset == fenceVa - ringVa && n == 4096) ||
           (offset == scratchVa - ringVa && n == 4096) ||
           (!cpu && offset == pwrupVa - ringVa && n == 4096) ||
           (!cpu && offset == 0 && n == 32768) ||
@@ -225,6 +227,11 @@ void armIfpc(Platform &p, NativeAdrenoRing &ring) {
     (void)p;
     (void)ring;
 #endif
+}
+CpPlatform runtimeCp(Platform &p);
+CpPlatform runtimeCp(Platform &p) {
+    return {{&p,writeReg,readReg,synchronize,&p,fenceStatus},
+            {&p,publish,acquire},timer(p),confirm,zap};
 }
 int publishDesktop(Platform &p,Cp &cp) {
     if(observe(p)) return -218;

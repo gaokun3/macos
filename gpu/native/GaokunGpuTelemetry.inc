@@ -50,6 +50,8 @@ static bool accessible(const Platform &p, bool needGx = true) {
 }
 
 static unsigned readCounters(const Platform &p, Counters &sample, bool includeCP=true) {
+    lifecycle::Access access;
+    if(lifecycle::blocked())return 1;
     const auto &gmu = p.io[2];
     const auto &gpu = p.io[7];
     if (!accessible(p, includeCP)) return 1;
@@ -99,6 +101,7 @@ static unsigned readCounters(const Platform &p, Counters &sample, bool includeCP
 #include "GaokunDcvs.inc"
 
 extern "C" unsigned gaokun_gpu_telemetry(char (*rows)[96],bool control) {
+    if(gaokun::lifecycle::blocked())return 0;
     auto *s = __atomic_load_n(&gaokun::published, __ATOMIC_ACQUIRE);
     if (!s || !s->device || !s->platform) return 0;
     int peak = 0;

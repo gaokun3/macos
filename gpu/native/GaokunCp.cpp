@@ -18,7 +18,8 @@ Failure startCp(Device &d, Cp &cp, const CpPlatform &p) {
     auto &cache = p.cache;
     auto &ring = cp.ring;
     if (d.step != Step::GxReady || d.error != Failure::None || !d.retain || !d.claimed ||
-        d.poisoned || !d.gx.gx_on || !d.in.command.cpu || d.in.command.bytes != commandBytes ||
+        d.poisoned || !d.gx.gx_on || !d.in.command.cpu ||
+        (d.in.command.bytes != commandBytes && d.in.command.bytes != priority::bytes) ||
         !d.in.sqe.data || d.in.sqe.bytes != 43292 || cp.init.completed() || cp.init.poisoned() ||
         ring.poisoned() || ring.ringIova() || ring.submissions())
         return Failure::State;
@@ -61,7 +62,7 @@ Failure startCp(Device &d, Cp &cp, const CpPlatform &p) {
         io.barrier(io.cookie)) return stop(-24);
     d.step = Step::CpInit;
     uint64_t pwrupIova = 0;
-    if (A690GmuEnableIfpc) {
+    if (A690GmuEnableIfpc || d.in.command.bytes == priority::bytes) {
         if (ifpc::buildA690PwrupReglist(io.read32, io.cookie, pwrup, 4096) ||
             cache.publish(cache.cookie, pwrup, 4096) || io.barrier(io.cookie) || unhealthy())
             return stop(-25);

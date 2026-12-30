@@ -133,6 +133,8 @@ static int waitAck(void *cookie) {
     return nowUs()>=deadline ? -1 : 0;
 }
 static bool send(Platform &p,unsigned level,unsigned bwIndex) {
+    lifecycle::Access access;
+    if(lifecycle::blocked())return true;
     auto &d=*p.device;
     auto &gmu=d.gmu;
     auto &h=gmu.hfi;
@@ -221,6 +223,7 @@ static void run(void *cookie,wait_result_t) {
     const bool checkCp=ordered && !ifpcOn;
     const bool rotationGuard=livePanel && livePanel->timed;
     while(!get(st.stop)) {
+        if(lifecycle::blocked()) {IOSleep(20);continue;}
         if(rotationGuard && !gaokun_rotation_active()) {
             put(st.reason,Shutdown);
             break; // normal floor request below, never replay a failed vote

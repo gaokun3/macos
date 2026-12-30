@@ -30,7 +30,8 @@ static bool pinned(Image im, size_t n, const uint8_t expected[32]) {
 static bool overlap(uint64_t a, size_t n, uint64_t b, size_t m) { return a <= b ? b - a < n : a - b < m; }
 static bool memory(const Device &d, const Inputs &in) {
     const Span spans[] = {in.heap, in.command, in.pt[0], in.pt[1]};
-    const size_t sizes[] = {heapBytes, commandBytes, tableBytes, tableBytes};
+    const size_t sizes[] = {heapBytes, in.command.bytes==priority::bytes ? priority::bytes : commandBytes,
+                            tableBytes, tableBytes};
     const Image images[] = {in.gmu, in.sqe, in.zap};
     for (unsigned i = 0; i < 4; i++) {
         const auto &s = spans[i];
@@ -173,6 +174,14 @@ struct Layout {
 
 #if GK3_DEVICE
 int installDesktopRanges(Device &d) {
+    if (d.in.command.bytes == priority::bytes) {
+        const Layout layout{d.in.heap.pa, d.in.command.pa, true};
+        ArmSmmu4KRange ranges[5]{};
+        for (unsigned i=0;i<4;++i) ranges[i]=layout.cp[i];
+        ranges[4]={ringVa+commandBytes, d.in.command.pa+commandBytes,
+                   priority::bytes-commandBytes, Layout::W|Layout::P, 0, 2};
+        return attachDesktopBank(d, ranges, 5);
+    }
     const Layout layout{d.in.heap.pa, d.in.command.pa, A690GmuEnableIfpc != 0u};
     return attachDesktopBank(d, layout.cp, 4);
 }

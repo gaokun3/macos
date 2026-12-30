@@ -19,7 +19,7 @@ extern "C" void gaokun_live_resume(void);
 // NativeAdrenoPublish::runCore, always inspect the FIFO under g.lock.
 extern "C" void gaokun_live_resume(void) { IOLockLock(g.lock); }
 extern "C" bool gaokun_live_valid(void) {
-    return __atomic_load_n(&g.published,__ATOMIC_ACQUIRE) &&
+    return !gaokun_gpu_blocked() && __atomic_load_n(&g.published,__ATOMIC_ACQUIRE) &&
            !g.ring->poisoned() && !g.submit->poisoned() && !g.vm->poisoned();
 }
 extern "C" bool gaokun_live_take(void) {

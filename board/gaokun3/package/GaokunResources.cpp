@@ -212,10 +212,13 @@ bool mapBoard(Board &b) {
 
 int syncOwned(const Inputs &in,const Span &s,bool cpu) {
     const auto &c=in.command;
-    const bool shared=exact(c,s,fenceVa-ringVa,4096) || exact(c,s,scratchVa-ringVa,4096);
+    const bool priorityPool=c.bytes==priority::bytes;
+    const bool shared=exact(c,s,fenceVa-ringVa,4096) || exact(c,s,scratchVa-ringVa,4096) ||
+        (priorityPool && exact(c,s,priority::fence,4096));
     const bool tables=exact(in.pt[0],s,0,tableBytes) || exact(in.pt[1],s,0,tableBytes);
     if (!shared && (cpu || !(tables || exact(in.heap,s,0,heapBytes) ||
-        exact(c,s,0,commandBytes) || exact(c,s,0,32768) ||
+        exact(c,s,0,c.bytes) || exact(c,s,0,32768) ||
+        (priorityPool && exact(c,s,priority::ring,32768)) ||
         exact(c,s,pwrupVa-ringVa,4096) || exact(c,s,sqeVa-ringVa,0xb000) ||
         exact(c,s,0x10000,0x4000)))) return -1;
     // Only NC data and coherent WB table walks. A barrier alone is not

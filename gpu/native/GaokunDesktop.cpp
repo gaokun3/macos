@@ -21,6 +21,10 @@
 #include "GaokunGpuIfpc.h"
 #include <sys/errno.h>
 #if GK3_MAIN
+#include "NativeAdrenoPreempt.h"
+#include <kern/thread.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <mach/mach_time.h>
 #include <sys/sysctl.h>
 #include "GaokunCache.h"
@@ -102,13 +106,16 @@ void gaokun_ifpc_stats(gaokun::ifpc::BurstLeaseStats *);
 }
 
 namespace gaokun {
+CpPlatform runtimeCp(Platform &);
 void armIfpc(Platform &, NativeAdrenoRing &);
 namespace {
-constexpr uint64_t limit=sqeVa+0xb000;
+constexpr uint64_t desktopLimit(const Device &d) {
+    return d.in.command.bytes==priority::bytes ? ringVa+priority::bytes : sqeVa+0xb000;
+}
 // SC8280XP, as recorded by MSM_GET_PARAM in board/a690-msm.json.
 constexpr NativeAdrenoAbiDeviceInfo info={0x06090000,0x400000,0,0x1fffffffff000ULL,
     0x20000000,0x60000000,16,6,1,4,NativeAdrenoDeviceClientIova,0};
-static_assert(info.va_start+info.va_size<ringVa && limit<(1ULL<<34));
+static_assert(info.va_start+info.va_size<ringVa && ringVa+priority::bytes<(1ULL<<34));
 struct Desktop {
     NativeAdrenoTablePages pages;
     NativeAdrenoSmmuContext smmu;
@@ -402,6 +409,13 @@ int runNativeMetal(Platform &p,Cp &cp,NativeAdrenoRingClock clock,bool computeOn
 }
 #endif
 }
+#if GK3_MAIN
+} // namespace gaokun
+#include "GaokunPreempt.inc"
+#include "GaokunPower.inc"
+#include "GaokunRecovery.inc"
+namespace gaokun {
+#endif
 int programDesktopBank(Device &d) {
     // CB numbers are fixed. ASIDs are selected after reading all ten TTBRs
     // on this boot. Never reuse an ID that resolve() deliberately skipped.
@@ -419,6 +433,7 @@ int programDesktopBank(Device &d) {
     s->device=&d;
     auto &b=d.bank[0];
     auto &mmu=s->smmu;
+    const auto limit=desktopLimit(d);
     const auto rc=mmu.prepare(&s->pages,0,0,limit,limit/4096,0,b.ctx.asid,4096,36,34);
     if(rc || mmu.program(&d.lease.io)) {
         gaokun_gpu_log("CB0 prepare=%x program=%u",unsigned(rc),unsigned(mmu.programStatus()));
@@ -466,7 +481,8 @@ int attachDesktopBank(Device &d,const ArmSmmu4KRange *fixed,size_t count) {
     if(!rc)rc=s.vm.installCp(fixed,count);
     if(!rc)gaokun::perproc::saveCpFixed(fixed,count,d.lease.asids[0],d.lease.asids[1]);
     const size_t leaves=s.smmu.stateHandle()->tables.leaf_pages;
-    const size_t expectedLeaves=A690GmuEnableIfpc ? 22u : 21u;
+    const size_t expectedLeaves=count==5 ? 22u+(priority::bytes-commandBytes)/4096 :
+        (A690GmuEnableIfpc ? 22u : 21u);
     gaokun_gpu_log("CB0 dynamic rc=%x tables=%lu leaves=%lu",unsigned(rc),
         (unsigned long)s.pages.pageCount(),(unsigned long)leaves);
     return rc || leaves!=expectedLeaves || s.smmu.observe() ? -208:0;
@@ -713,6 +729,10 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
     }
 #endif
     gaokun::perproc::initPerProc(s,*p.device,clock);
+#if GK3_MAIN
+    if(!priority::initialize(s))return -224;
+    lifecycle::configure(cp);
+#endif
     // gk-pt=1 (diagnostic, M0): make the first framed submission switch the CP explicitly to the kernel's own
     // table (TTBR0 root with the bank ASID), exercising a6xx_set_pagetable Gen6 packets before another table exists.
     unsigned pt=0;
@@ -737,6 +757,10 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
        !acc->setProperty("model","Qualcomm Adreno 690") ||
        !acc->start(parent) || !acc->metaCast(base) || !acc->getRegistryEntryID())return -217;
     __atomic_store_n(&publishedAcc,acc,__ATOMIC_RELEASE);
+#if GK3_MAIN
+    if(!priority::publish(acc))return -225;
+    if(!lifecycle::publish())return -226;
+#endif
     publishPerfStats({},false,0u,0ULL,true);
     acc->registerService(kIOServiceAsynchronous);
 #if GK3_MAIN
