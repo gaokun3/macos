@@ -19,6 +19,12 @@ can stall the machine or lose Wi-Fi. Keep a known-good boot entry available.
   mismatched completions block the trial until reboot. Read the root-only
   `kern.gaokun_smart_pm` snapshot to distinguish idle (0), pending (1) and
   uncertain (2). The completion counter includes matched command errors.
+  Version 2 tracks admin ownership in the same atomic word as block requests
+  and the journal. The last CPU must observe that word idle to enter sleep.
+  `clean` counts intervals with no new storage request before the first resume
+  check. A block or journal arrival increments `interrupted` at resume, even
+  if it finished before that check. Panic logging remains available. These
+  counters do not establish that controller DMA has stopped.
   APST controls SSD idle states independently. Both PCIe roots stay powered.
 - The CI numbers below identify development runs before integration with
   rework. Those tests established RTC wake and device recovery. The new
@@ -168,4 +174,4 @@ XNU [napPostFlush](native/GaokunNvme.cpp#L1621) 和 [GaokunSleepDrain](native/Ga
 
 ## 下一轮验收
 
-下一步对照 Linux 的 NVMe 冻结顺序，先验证磁盘和日志两条提交路径都能在睡前停止接单、唤醒后恢复。SMART 轮询已接入待机准备，旧命令必须收到匹配的完成项，超时或回包不匹配时拒绝入睡。可用 root 读取 `kern.gaokun_smart_pm`，核对待机前后的完成计数和暂停标志。保留根端口和系统盘的供电。系统盘重建和时钟关闭期间的 MMIO 隔离仍需单独验证。最终以重复的 RTC 唤醒、同次启动恢复、系统盘读写一致和 DDR 驻留增量验收。
+下一步对照 Linux 的 NVMe 冻结顺序，先验证磁盘和日志两条提交路径都能在睡前停止接单、唤醒后恢复。SMART 轮询已接入待机准备，旧命令必须收到匹配的完成项，超时或回包不匹配时拒绝入睡。可用 root 读取 `kern.gaokun_smart_pm`，核对待机前后的完成计数和暂停标志。第二版把管理队列、块请求和日志纳入同一次原子检查。最后一个核心入睡至首次恢复检查期间，没有新请求时 `clean` 增加，出现块请求或日志写入时 `interrupted` 增加。该结果无法证明控制器已停止 DMA。保留根端口和系统盘的供电。系统盘重建和时钟关闭期间的 MMIO 隔离仍需单独验证。最终以重复的 RTC 唤醒、同次启动恢复、系统盘读写一致和 DDR 驻留增量验收。

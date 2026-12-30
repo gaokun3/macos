@@ -578,7 +578,7 @@ struct NvmeSmartPoller {
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
         if (!active() || !state.due(nvmeNowUs(), intervalUs)) return false;
 #if GK3_MAIN
-        if (smartDrain.state() != GaokunSmartDrain::Idle ||
+        if (gSleepIo.drain.running() || smartDrain.state() != GaokunSmartDrain::Idle ||
             GaokunSmartDrain::paused(smartNapPhase())) return false;
 #endif
         return true;
@@ -594,7 +594,7 @@ struct NvmeSmartPoller {
 #if GK3_MAIN
         // A due but paused poll must neither spin nor miss rollback. A pending
         // CQE still needs the normal 1 ms reap cadence until it is consumed.
-        if (!inFlight() && ms == 1 && GaokunSmartDrain::paused(smartNapPhase()))
+        if (!inFlight() && ms == 1 && (gSleepIo.drain.running() || GaokunSmartDrain::paused(smartNapPhase())))
             ms = 250;
 #endif
         if (!ms) {
@@ -611,6 +611,8 @@ struct NvmeSmartPoller {
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
 #if GK3_MAIN
         smartDrain.finish(rc, state.pending.active);
+        if (smartDrain.state() == GaokunSmartDrain::Idle)
+            gSleepIo.drain.endAdmin();
 #endif
         const bool newlyHalted = state.noteResult(rc, doneUs, intervalUs);
         if (rc == GaokunNvmeSmart::ReadStatus::Ok && raw) {
@@ -640,7 +642,11 @@ struct NvmeSmartPoller {
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
         if (!state.due(now, intervalUs)) return;
 #if GK3_MAIN
-        if (!smartDrain.begin(smartNapPhase())) return;
+        if (!gSleepIo.drain.beginAdmin()) return;
+        if (!smartDrain.begin(smartNapPhase())) {
+            gSleepIo.drain.endAdmin();
+            return;
+        }
 #endif
         const auto rc = q.submitSmartLog(state.pending, now);
         if (rc != GaokunNvmeSmart::ReadStatus::Pending) {
@@ -1995,8 +2001,9 @@ static bool napPostFlush() {
 
 static bool napPrepareDemand() {
     __atomic_store_n(&napStage,1u,__ATOMIC_RELAXED);
-    for (unsigned i=0;i<100 && !gSleepIo.drain.idle();i++) IOSleep(1);
-    if (!gSleepIo.drain.idle()) return false;
+    // The dedicated SMART completion wait below has its own longer budget.
+    for (unsigned i=0;i<100 && !gSleepIo.drain.blockIdle();i++) IOSleep(1);
+    if (!gSleepIo.drain.blockIdle()) return false;
     if (gNap.phase(0)==GaokunNap::Returned && gaokun_nap_recycle()) return false;
     if (gNap.phase(0)!=GaokunNap::Idle) return false;
     if ((gaokun_nap_seconds()==20 || gaokun_nap_seconds()==120) && !gaokun_pon_nap_ready()) {
@@ -2064,9 +2071,15 @@ extern "C" int gaokun_nap_continue(void) {
 }
 extern "C" int gaokun_nap_enter(void) {
     const DrainClock clock{19200000};
-    return gNap.enter(clock.us(),gaokun_nap_ready() && gSleepIo.drain.idle() && displayPark.claim());
+    const bool held = gaokun_nap_ready() && gSleepIo.drain.beginNap();
+    const bool entered = gNap.enter(clock.us(), held && displayPark.claim());
+    if (held && !entered) gSleepIo.drain.endNap(false);
+    return entered;
 }
-extern "C" void gaokun_nap_finish(void) { gNap.finish(); }
+extern "C" void gaokun_nap_finish(void) {
+    gSleepIo.drain.endNap(true);
+    gNap.finish();
+}
 extern "C" int gaokun_nap_read(char *text,size_t cap) {
     const auto &s=armcpu_sleep_stats;
     const int n=snprintf(text,cap,
@@ -2147,9 +2160,11 @@ extern "C" void gaokun_drain_check(void) {
 extern "C" int gaokun_smart_pm_read(char *,size_t);
 extern "C" int gaokun_smart_pm_read(char *text,size_t cap) {
     const unsigned state = smartDrain.state();
-    const int n = snprintf(text, cap, "v=1 state=%u completed=%u paused=%u shutdown=%u",
+    const auto &d = gSleepIo.drain;
+    const int n = snprintf(text, cap, "v=2 state=%u completed=%u paused=%u shutdown=%u "
+        "admin=%u clean=%u interrupted=%u",
         state, smartDrain.completions(), unsigned(GaokunSmartDrain::paused(smartNapPhase())),
-        unsigned(NvmeSmartPoller::quiesced()));
+        unsigned(NvmeSmartPoller::quiesced()), unsigned(d.adminActive()), d.cleanNaps(), d.interruptedNaps());
     return n > 0 && size_t(n) < cap ? n+1 : 0;
 }
 

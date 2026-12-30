@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "GaokunSmartDrain.h"
+#include "GaokunSleepIo.h"
+static GaokunSleepIo gSleepIo{};
 #include "GaokunPowerPolicy.h"
 #include <cassert>
 #include <cstdio>
@@ -54,6 +56,8 @@ int main() {
     worker.submit(q);
     worker.reap(q);
     assert(!smartDrain.ready(false));
+    assert(gSleepIo.drain.adminActive() && !gSleepIo.drain.beginNap());
+    assert(!gSleepIo.drain.idle() && gSleepIo.drain.blockIdle());
     assert(worker.inFlight() && smartDrain.state()==Drain::Pending);
     worker.sleep(nullptr,nullptr);
     assert(delay==1);
@@ -69,6 +73,10 @@ int main() {
         worker.sleep(nullptr,nullptr);
         assert(delay==250);
     };
+    assert(gSleepIo.drain.beginNap());
+    paused();
+    gSleepIo.drain.endNap(false);
+    assert(gSleepIo.drain.idle() && worker.dueNow());
     assert(ticket.prepare(now));
     paused();
     ticket.cancelPreparation();
@@ -101,6 +109,7 @@ int main() {
     q.ready=true;
     for (Status bad : {Status::BadCqe, Status::Timeout, Status::NotReady}) {
         smartDrain={};
+        gSleepIo={};
         worker.init(true);
         worker.submit(q);
         q.result=bad;
@@ -109,9 +118,11 @@ int main() {
         smartDrain.finish(Status::Ok,true);
         assert(smartDrain.state()==Drain::Uncertain);
         assert(!smartDrain.begin(Nap::Idle));
+        assert(gSleepIo.drain.adminActive() && !gSleepIo.drain.beginNap());
         assert(!smartDrain.ready(false) && smartDrain.completions()==0);
     }
     smartDrain={};
+    gSleepIo={};
     worker.init(true);
     worker.submit(q);
     nvmeSmartQuiesce=1;

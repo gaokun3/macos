@@ -5,12 +5,14 @@
 // A revocable software reservation, NOT a DMA or power-off fence. One word
 // orders both producers against the observer. An arrival invalidates even a
 // nearly finished probe before it publishes work. Enqueue never waits.
-// A single logger is serialized by recording. The low 27 bits count block
+// A single logger is serialized by recording. The low 25 bits count block
 // requests, including those waiting for their completion callback to return.
 class GaokunSleepDrain {
     static constexpr uint32_t owner = 1u << 31, valid = 1u << 30;
     static constexpr uint32_t fault = 1u << 29, journal = 1u << 28;
-    static constexpr uint32_t pauseBit = 1u << 27, count = pauseBit - 1;
+    static constexpr uint32_t pauseBit = 1u << 27, admin = 1u << 26;
+    static constexpr uint32_t sleeping = 1u << 25, count = sleeping - 1;
+    uint32_t napClean, napInterrupted;
     uint64_t resumeUs;
     uint32_t pauseTotals[6], delayedBlocks, deferredTicks, resumedBlocks;
     uint32_t state;
@@ -52,7 +54,38 @@ public:
         __atomic_fetch_and(&state, ~journal, __ATOMIC_RELEASE);
     }
     unsigned blocks() const { return load() & count; }
+    bool blockIdle() const { return (load() & ~admin)==0 && !flushTicket(); }
     bool idle() const { return load()==0 && !flushTicket(); }
+
+    // The single disk worker acquires this bit before touching the SQ0
+    // descriptor. Keep it set on uncertain completion, even after timeout.
+    bool adminActive() const { return (load() & admin) != 0; }
+    bool beginAdmin() {
+        uint32_t old = load();
+        if (old & (owner | admin)) return false;
+        return __atomic_compare_exchange_n(&state, &old, old | admin, false,
+                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+    void endAdmin() { __atomic_fetch_and(&state, ~admin, __ATOMIC_RELEASE); }
+
+    // All other CPUs are quiesced. Record any block or log arrival even
+    // if its completion runs before the first resume sample. No waiting,
+    // no hardware access and no inhibition of panic-time writes.
+    bool beginNap() {
+        uint32_t empty = 0;
+        return !flushTicket() && __atomic_compare_exchange_n(&state, &empty,
+            owner | valid | sleeping, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+    void endNap(bool entered) {
+        if (!(load() & sleeping)) return;
+        const uint32_t old = __atomic_fetch_and(&state, ~(owner | valid | sleeping), __ATOMIC_ACQ_REL);
+        if (entered) {
+            uint32_t *counter = old == (owner | valid | sleeping) ? &napClean : &napInterrupted;
+            __atomic_fetch_add(counter, 1u, __ATOMIC_RELAXED);
+        }
+    }
+    unsigned cleanNaps() const { return __atomic_load_n(&napClean, __ATOMIC_ACQUIRE); }
+    unsigned interruptedNaps() const { return __atomic_load_n(&napInterrupted, __ATOMIC_ACQUIRE); }
     bool logging() const { return load() & journal; }
     bool running() const { return load() & owner; }
     bool failed() const { return load() & fault; }

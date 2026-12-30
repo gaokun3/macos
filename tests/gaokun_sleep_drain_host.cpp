@@ -158,6 +158,29 @@ static void flushTests() {
     puts("PASS NVMe flush, overlap, revocation, failure and expiry");
 }
 int main() {
+    D shared{};
+    assert(shared.beginAdmin() && !shared.beginAdmin());
+    assert(!shared.beginNap() && shared.adminActive());
+    shared.endAdmin();
+    assert(shared.beginNap() && !shared.beginAdmin() && !shared.beginNap());
+    shared.endNap(false);
+    assert(shared.idle() && !shared.cleanNaps() && !shared.interruptedNaps());
+    assert(shared.beginNap());
+    shared.endNap(true);
+    shared.endNap(true);
+    assert(shared.cleanNaps()==1 && shared.idle());
+    assert(shared.beginNap());
+    shared.acceptBlock();
+    shared.complete(true);
+    shared.endNap(true);
+    assert(shared.idle() && shared.interruptedNaps()==1);
+    assert(shared.beginNap());
+    shared.startLog();
+    shared.endNap(true);
+    assert(shared.logging() && shared.interruptedNaps()==2);
+    shared.endLog(true);
+    assert(shared.idle() && shared.beginAdmin());
+    shared.endAdmin();
     flushTests();
     pauseTests();
     GaokunSleepIo io = {};
