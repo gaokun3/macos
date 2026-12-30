@@ -302,6 +302,7 @@ struct MockNvmeBus {
     uint32_t pages[16 * 1024] = {};
 
     unsigned adminSeqSeen = 0u;
+    unsigned deleted = 0u, failDeleteAt = 0u;
     unsigned apstSubmissions = 0u;
     uint32_t apstCdw10 = 0u;
     uint32_t apstCdw11 = 0u;
@@ -332,7 +333,10 @@ struct MockNvmeBus {
             cc = val;
             if (val & (1u << 14)) csts = (csts & ~12u) | 8u;
             else if (val & 1u) csts = 1u;
-            else csts = 0u;
+            else {
+                csts = 0u;
+                adminSeqSeen = 0u;
+            }
             break;
         case 0x24: aqa = val; break;
         case 0x28: asq = (asq & 0xffffffff00000000ULL) | val; break;
@@ -354,7 +358,13 @@ struct MockNvmeBus {
             uint32_t dw0 = 0u;
             uint16_t statusField = 0u;
 
-            if (op == 6u) { // Identify
+            if (op == 0u || op == 4u) { // Delete I/O SQ or CQ
+                assert(deleted < 4);
+                assert(op == (deleted < 2 ? 0u : 4u));
+                assert(sq[10] == 2u - (deleted & 1u));
+                assert(!sq[1] && !sq[6] && !sq[7] && !sq[11]);
+                if (++deleted == failDeleteAt) return;
+            } else if (op == 6u) { // Identify
                 auto *data = reinterpret_cast<uint8_t *>(pages + 2048u);
                 if (sq[10] == 1u) {
                     memcpy(data, idCtrl, 4096u);
@@ -605,6 +615,65 @@ void testEndToEndIdentifyAndCreateIoQueues() {
     gServeCtx = nullptr;
 }
 
+// Mock only. Exercise the real polled admin ring across two initializations
+// on the same DMA pages. No live block device is published or taken offline.
+const char *mockRetireQueues(GaokunNvme::Report &r, uint32_t *pages) {
+    auto &bus = *gServeCtx->bus;
+    assert(!strcmp(mockServeVerifySmartWrap(r, pages), "served-ok"));
+    assert(bus.cc == 0x00460001u && r.logQueues && r.adminSeq == 29);
+    assert(bus.adminSeqSeen == r.adminSeq && bus.cqDoorbells == r.adminSeq);
+
+    // Linux retires all SQs before any CQ, descending by qid.
+    // At index 29 the fourth command crosses a phase boundary.
+    GaokunNvme::Queue<MockNvmeBus> q{bus, r, pages};
+    for (unsigned i = 0; i < 4; ++i) {
+        const unsigned opcode = i < 2 ? 0u : 4u;
+        const unsigned qid = 2u - (i & 1u);
+        if (const char *error = q.submit(false, r.adminSeq, opcode, 0, qid, 0)) {
+            assert(bus.adminSeqSeen == r.adminSeq + 1);
+            assert(bus.cqDoorbells == r.adminSeq);
+            return error;
+        }
+        ++r.adminSeq;
+    }
+    assert(bus.cqDoorbells == bus.adminSeqSeen);
+    return "retired";
+}
+
+void testAdminRestart() {
+    for (unsigned pass = 0; pass < 5; ++pass) {
+        MockNvmeBus bus;
+        buildRealGaokun3Identify(bus.idCtrl);
+        GaokunNvme::Report r{};
+        initReportForIdentify(r, true, GaokunNvmeApst::pciId(0x126Fu, 0x1001u));
+        ServeCtx ctx{&bus, false, 0u};
+        gServeCtx = &ctx;
+        r.serve = mockRetireQueues;
+        bus.failDeleteAt = pass;
+        auto run = [&]() { return GaokunNvme::identify(bus, r, bus.pages, nullptr); };
+        const char *result = run();
+        assert(ctx.ranSmart && bus.cc == 0 && bus.csts == 0);
+        if (pass) {
+            assert(!strcmp(result, "queue-timeout") && bus.deleted == pass);
+            continue;
+        }
+        assert(!strcmp(result, "retired") && bus.deleted == 4 && r.adminSeq == 33);
+
+        // Returning from serve closes the controller. Start with that state,
+        // stale CQEs and old counters. Only the mock can re-enter identify().
+        r.cc = bus.cc;
+        r.csts = bus.csts;
+        r.ioSeq = 31;
+        r.serve = mockServeVerifySmartWrap;
+        ctx.ranSmart = false;
+        assert(!strcmp(run(), "served-ok"));
+        assert(ctx.ranSmart && ctx.observedAdminSeq == 9 && r.ioSeq == 0);
+        assert(bus.apstSubmissions == 2 && bus.smartSubmissions == 40);
+        assert(r.adminSeq == 29 && bus.cqDoorbells == 62);
+    }
+    gServeCtx = nullptr;
+}
+
 } // namespace
 
 int main() {
@@ -612,6 +681,7 @@ int main() {
     testRealGaokun3IdentifyPlan();
     testEdgeCasePoliciesAndRejections();
     testEndToEndIdentifyAndCreateIoQueues();
+    testAdminRestart();
     std::puts("PASS gaokun_nvme_apst_host");
     return 0;
 }

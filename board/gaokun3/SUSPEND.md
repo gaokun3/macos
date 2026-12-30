@@ -163,6 +163,15 @@ CI147 将切换拆到停机和恢复两个回调。桌面先验证一次往返�
 
 XNU [napPostFlush](native/GaokunNvme.cpp#L1993) 和 [GaokunSleepDrain](native/GaokunSleepDrain.h) 观察静默窗口。CI130 进入 PSCI 前磁盘 Q1 和日志 Q2 的计数分别为 314411/314411 和 203/203。后续请求仍可使静默条件失效。关链前需要同时挡住两条路径，给诊断、超时和失败处理留独立于磁盘的存储。恢复先验链路，再重建控制器和队列，最后放行根卷请求。
 
+### Linux 实机的队列重建记录
+
+在 7.4.0-rc6-gaokun3-desktop 的 9 次历史启动中，按 `PM: suspend entry` 到 `PM: suspend exit` 分组，排除冷启动。33 个区间里有 30 个打印了 `nvme nvme0: 8/0/0 default/read/poll queues`。这条消息位于 [nvme_setup_io_queues](https://github.com/gaokun3-dev/linux/blob/1d156293b9c73ad10f3e6d6c0ab0fbb600243266/drivers/nvme/host/pci.c#L3306-L3309) 的成功路径。数字表示三类 I/O 队列数，不含管理队列。其余 3 个区间只有进入和退出标记，不判定为成功休眠。
+
+- 默认根端口策略下，25 次在 PCIe2A 链路恢复消息后打印队列数。其中 15 次还记录了 NVMe 选择 D3hot。
+- `pcie_port_pm=off` 下，5 次均记录了 NVMe 选择 D3hot 和队列重建，没有链路重新训练消息。不能从这些消息推断实际驻留时间，也不能确认每条队列删除命令的完成状态。
+
+Linux 的正常关闭等待上限为 5 秒，本机控制器的 RTD3E 也为 5 秒。XNU 的 `identify()` 在块设备服务返回后关闭控制器。直接复用整段入口会重新启动设备服务。唤醒路径应独立恢复队列，保留已发布的根设备。主机用 `tests/gaokun_nvme_apst_host.cpp` 模拟在同一批 DMA 页面上两次初始化、跨越管理队列相位边界和四个删除命令逐一超时。该测试不会操作实机。
+
 ### 从空闲检查到控制器停机
 
 CI149 在本地 CI148B 基础上加入管理队列观察。两次接电 RTC 唤醒分别为 10.244 和 85.318 秒，后一次触发了电源键测试的兜底闹钟。两次均记录 `clean=1 interrupted=0 admin=0`，唤醒后 SMART、Q1 和 Q2 都继续前进。长测前通过 `F_FULLFSYNC` 写入 16 MiB 独立文件，醒后用 `F_NOCACHE` 逐字节读回，SHA-256 一致。系统盘仍为 D0，DDR 驻留增量为零。以上仅覆盖本地增量内核。
