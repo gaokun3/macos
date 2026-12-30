@@ -11,10 +11,14 @@
 #include <sys/systm.h>
 #include <pexpert/pexpert.h>
 #if GK3_MAIN
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include <libkern/c++/OSNumber.h>
 #include <kern/clock.h>
 #include <mach/mach_time.h>
 #include "GaokunWifiBoot.h"
 #include "../display/GaokunDpuProbe.h"
+#include "../display/GaokunDpuPulse.h"
+#include "../display/GaokunDpuIdle.h"
 #include "../display/GaokunDpuRefresh.h"
 #include "../display/GaokunDsiProbe.h"
 #include "../display/GaokunDpuUbwcRot.h"
@@ -102,6 +106,8 @@ void gaokun_ec_stats(char *,size_t);
 void gaokun_btn_stats(char *,size_t);
 void gaokun_rtc_stats(char *,size_t);
 void gaokun_hid_stats(char *,size_t);
+void gaokun_cover_drain_stats(char *,size_t);
+void gaokun_cover_wake_sample(char *,size_t);
 void gaokun_cover_input_stats(char *,size_t);
 void gaokun_trackpad_stats(char *,size_t);
 unsigned gaokun_cover_sample(char (*)[96]);
@@ -126,8 +132,8 @@ void gaokun_slpi_start(void);
 void gaokun_cdsp_start(void);
 void gaokun_llcc_start(void);
 void gaokun_slpi_als_poll_start(void);
-#if GK3_IRIS_VT
 bool gaokun_desktop_live(void);
+#if GK3_IRIS_VT
 void gaokun_vt_boot_start(void);
 #endif
 unsigned gaokun_wifi_w1_rows(char (*)[96]);
@@ -334,6 +340,61 @@ Removal removals[8];
 #endif
 }
 #if GK3_MAIN
+// Called with software sleep admission reserved. No MMIO in a PM callback.
+extern "C" int gaokun_display_scan(char *, size_t);
+extern "C" int gaokun_display_scan(char *text, size_t cap) {
+    if (!gaokun_desktop_live()) return 0;
+    auto *root=IOService::getPMRootDomain();
+    auto *obj=root ? root->copyProperty("System Capabilities") : nullptr;
+    auto *num=OSDynamicCast(OSNumber,obj);
+    const bool awake=num && num->unsigned32BitValue()==15;
+    OSSafeReleaseNULL(obj);
+    if (!awake) return 0;
+    gaokun::ReadBus bus;
+    if (!bus.map(GaokunDpuProbe::kDpu0Base,GaokunDpuProbe::kDpu0Len)) return 0;
+    uint64_t freq;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
+    auto ticks=[]() {
+        uint64_t v;
+        __asm__ volatile("isb\n\tmrs %0, cntvct_el0\n\tisb" : "=r"(v) :: "memory");
+        return v;
+    };
+    return GaokunDpuProbe::scanSnapshot(bus,ticks,uint32_t(freq),text,cap);
+}
+
+extern "C" bool gaokun_dark_panel(bool);
+extern "C" unsigned gaokun_dark_inspect(void (*)(void *),void *);
+extern "C" int gaokun_display_dark(char *,size_t);
+extern "C" int gaokun_display_dark(char *text, size_t cap) {
+    if (!gaokun_desktop_live()) return 0;
+    gaokun::ReadBus bus;
+    if (!bus.map(GaokunDpuProbe::kDpu0Base,GaokunDpuProbe::kDpu0Len)) return 0;
+    auto *root=IOService::getPMRootDomain();
+    auto *obj=root ? root->copyProperty("System Capabilities") : nullptr;
+    auto *num=OSDynamicCast(OSNumber,obj);
+    const bool awake=num && num->unsigned32BitValue()==15;
+    OSSafeReleaseNULL(obj);
+    if (!awake) return 0;
+    auto ticks=[]() {
+        uint64_t v;
+        __asm__ volatile("isb\n\tmrs %0, cntvct_el0\n\tisb" : "=r"(v) :: "memory");
+        return v;
+    };
+    auto owner=[](auto sample) {
+        auto invoke=[](void *p) { (*static_cast<decltype(sample) *>(p))(); };
+        return gaokun_dark_inspect(invoke,&sample);
+    };
+    const auto start=ticks();
+    const auto r=GaokunDpuIdle::inspect(gaokun_dark_panel,owner,bus);
+    const auto end=ticks();
+    const auto &s=r.sample;
+    const int n=snprintf(text,cap,
+        "v=1 owner=%u valid=%u start=%llu end=%llu en=%u active=%u left=%u right=%u flush=%u intf=%u dsc=%u pipes=%u",
+        r.owner,unsigned(r.valid),(unsigned long long)start,(unsigned long long)end,
+        s.en,s.active,s.left,s.right,s.flush,s.intf,s.dsc,s.pipes);
+    return n>0 && size_t(n)<cap ? n+1 : 0;
+}
+
 extern "C" void gaokun_pmap_window(unsigned cpu,uint64_t start,uint64_t acquired,
                                    uint64_t end,unsigned leaves,bool cut) {
     if(cpu>=8 || acquired<start || end<acquired)return;
@@ -691,7 +752,7 @@ void run(void *,wait_result_t) {
         // Mixed mode adds COHR/COHA/COHP/COHS/COHT alongside two COH rows.
         // NMP, RGB565 latch/CPU handoff, DFQ, DRATE, DTS and DPU4.
         // DSIP, DFET and DTR on a user-requested rate transition.
-        static char rows[140][96]; // DSW, DE2, optional A2F/A2R/A2W, WCA, WSQ, A2O, MT and RTC
+        static char rows[143][96]; // DSW, DE2, optional A2F/A2R/A2W, WCA, WSQ, A2O, MT and RTC
         bzero(rows,sizeof(rows));
         auto *p=now.pid;
         snprintf(rows[0],96,GK3_RELEASE " root=%d storage=%u cache=%d/%d Data=%d/%d App=%d/%d",
@@ -748,6 +809,8 @@ void run(void *,wait_result_t) {
         gaokun_hid_stats(rows[count++],96);
         gaokun_cover_input_stats(rows[count++],96);
         if(cover)gaokun_trackpad_stats(rows[count++],96);
+        if(cover)gaokun_cover_drain_stats(rows[count++],96);
+        if(cover)gaokun_cover_wake_sample(rows[count++],96);
         displayStats(rows+count,now.wallpaper);
         count+=4;
         if(native_legacy_swap_rejected_count) {
@@ -1015,6 +1078,58 @@ void run(void *,wait_result_t) {
 }
 }
 #if GK3_MAIN
+extern "C" unsigned gaokun_pulse_present(unsigned (*)(void *,bool (*)(void)),void *);
+extern "C" unsigned gaokun_pulse_display(bool,bool);
+extern "C" bool gaokun_park_wait(void);
+extern "C" void gaokun_panel_park(bool);
+extern "C" unsigned gaokun_pulse_display(bool pulse,bool park) {
+    using namespace GaokunDpuPulse;
+    if(!gaokun_desktop_live())return Panel;
+    auto *root=IOService::getPMRootDomain();
+    auto *obj=root ? root->copyProperty("System Capabilities") : nullptr;
+    auto *num=OSDynamicCast(OSNumber,obj);
+    const bool awake=num && num->unsigned32BitValue()==15;
+    OSSafeReleaseNULL(obj);
+    if(!awake)return Panel;
+    struct PulseBus : DpuRwBus {
+        bool execute=false,hold=false;
+        uint64_t us() const {
+            uint64_t ns=0;
+            absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+            return ns/1000;
+        }
+        void waitMs() const { IOSleep(1); }
+        void master(bool on) {
+            regs[GaokunDpuPulse::enable/4]=unsigned(on);
+            __asm__ volatile("dsb sy" ::: "memory");
+        }
+        void commitInterfaces() {
+            write(kCtlBase+GaokunDpuRefresh::kCtlIntfFlushOff,6);
+            write(kCtlBase+GaokunDpuRefresh::kCtlFlushOff,GaokunDpuRefresh::kCtlFlushIntfBit);
+            __asm__ volatile("dsb sy" ::: "memory");
+        }
+    } bus;
+    bus.execute=pulse;
+    bus.hold=park;
+    if(!bus.map(kDpu0Base,kDpu0Len) ||
+       (bus.window->getMapOptions() & kIOMapCacheMask)!=kIOMapInhibitCache ||
+       (bus.window->getMapOptions() & kIOMapReadOnly))return Map;
+    if(!gaokun_dark_panel(true))return Panel;
+    if(park)gaokun_panel_park(true);
+    const auto result=gaokun_pulse_present([](void *ptr,bool (*held)(void))->unsigned {
+        auto &b=*static_cast<PulseBus *>(ptr);
+        auto eligible=[&]() { return !gRuntimeRate.pending() && held(); };
+        if(!eligible())return Mode;
+        return GaokunDpuPulse::run(b,eligible,b.execute,[&]() {
+            if(!b.hold)return Restored;
+            return eligible() && gaokun_park_wait() ? Resumed : Cancelled;
+        });
+    },&bus);
+    if(park)gaokun_panel_park(false);
+    else gaokun_dark_panel(false);
+    return result;
+}
+
 // Lease CTL0 via gaokun_scan_gate ONLY across VBlank timing register writes (<20 ms),
 // never across the 50 ms frame counter window or Himax postScan reprobe.
 static bool applyRuntimeRate(bool loss,bool (*postScan)(void *),void *context) {

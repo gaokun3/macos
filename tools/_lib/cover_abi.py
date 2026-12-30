@@ -382,6 +382,7 @@ def verify(spec, obj):
 
 # Declarations from Kernel.framework/Headers/IOKit/usb. Every direct
 # import is resolved once against D30 and again against the final fileset.
+COVER_RESET = "__ZN15IOUSBHostDevice5resetEv"
 PIPE_IMPORTS = {
     "__ZN18IOUSBHostInterface13deviceRequestERN11StandardUSB13DeviceRequestEPvRjj",
     "__ZN18IOUSBHostInterface8copyPipeEh",
@@ -396,7 +397,7 @@ PIPE_IMPORTS = {
 def pipe_symbols(native, symbols):
     used = {n for n in native if "IOUSBHost" in n}
     require(
-        used == PIPE_IMPORTS and used <= symbols.keys(), "unverified USB pipe import"
+        used == (PIPE_IMPORTS | {COVER_RESET}) and used <= symbols.keys(), "unverified USB pipe import"
     )
     return {name: symbols[name] for name in used}
 

@@ -119,6 +119,10 @@ def armcpu():
     )
     if cover:
         suffix += "-" + digest(cover)[:12]
+        wake = Z / "patches/armcpu/wake-lines.patch"
+        suffix += "-" + digest(wake)[:12]
+        nap = Z / "patches/armcpu/nap.patch"
+        suffix += "-" + digest(nap)[:12]
         cpu8 = Z / "patches/armcpu/cpu8.patch"
         suffix += "-" + digest(cpu8)[:12]
         spi_spread = Z / "patches/armcpu/spi-spread.patch"
@@ -144,6 +148,8 @@ def armcpu():
             run("git", "apply", "--no-index", cpu8, cwd=stage)
             shutil.copyfile(spi_header, stage / spi_header.name)
             run("git", "apply", "--no-index", spi_spread, cwd=stage)
+            run("git", "apply", "--no-index", wake, cwd=stage)
+            run("git", "apply", "--no-index", nap, cwd=stage)
         if not dest.exists():
             stage.rename(dest)
         else:

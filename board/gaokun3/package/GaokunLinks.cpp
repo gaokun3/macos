@@ -11,7 +11,9 @@
 struct NativeAdrenoSurfaceFenceInfo;
 
 extern "C" {
+#if !GK3_MAIN
 void (*arm64_platform_sleep_hook)(boolean_t) = nullptr;
+#endif
 #if !GK3_VERIFIED_VM
 volatile int native_owner_root_accepted = 0;
 volatile dev_t native_owner_root_mount_device = NODEV;

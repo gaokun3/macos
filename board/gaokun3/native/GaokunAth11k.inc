@@ -95,6 +95,39 @@ struct AthOwner {
     }
 };
 static AthOwner *ath;
+#if GK3_MAIN
+static GaokunWifiHold::Trial wifiHold{};
+extern "C" void sheng_wifi_wake(void);
+extern "C" int gaokun_ath_drain(int);
+extern "C" int gaokun_ath_drain(int mode) {
+    auto &g=GaokunWifiDrain::gate;
+    if (!mode) return int(g.result());
+    if (mode==6) {
+        if (!g.release()) return -1;
+        sheng_wifi_wake();
+        return 0;
+    }
+    if ((mode<1 || mode>5) || stopping() ||
+        !g.begin(mode==2,mode==3,mode>=4,mode==5)) return -1;
+    sheng_wifi_wake();
+    for (unsigned i=0;i<400 && g.active(g.stage(g.load()));++i) IOSleep(5);
+    g.cancel();
+    // Cancellation lost to the final dispatcher CAS. Keep napOwner until
+    // the Linux helper has returned, even on a slow system.
+    while (g.active(g.stage(g.load()))) IOSleep(5);
+    return 0;
+}
+struct WifiPause {
+    void ms(unsigned delay) const { IOSleep(delay); }
+};
+extern "C" int gaokun_ath_hold(int);
+extern "C" int gaokun_ath_hold(int mode) {
+    if (!mode) return int(wifiHold.load());
+    if (mode!=1 || stopping()) return -1;
+    WifiPause pause;
+    return wifiHold.run(pause) ? 0 : -1;
+}
+#endif
 struct AthTrace {
     const char *phase="waiting";
     unsigned stage=0,scans=0,bss=0,frames=0,peak=0,flags=0,evt=0,errors=0,ee=0;
@@ -137,6 +170,15 @@ extern "C" bool gaokun_ath_irq_link(void);
 extern "C" bool gaokun_ath_irq_link(void) {
     return ath && ath->io.physicalLink();
 }
+// Verify the pinned bus-1 window without touching the endpoint BAR.
+extern "C" bool gaokun_ath_cfg_route(void);
+extern "C" bool gaokun_ath_cfg_route(void) {
+    namespace P=GaokunPciePower;
+    if(!ath || !ath->master || !ath->pinned || !ath->io.healthy())return false;
+    auto &root=ath->io.dbi;
+    return P::ready(root) && P::status(root,true,true)==(P::Valid|P::Master|P::NoSoftReset) &&
+        P::routed(root,GaokunWifi::kCfgBase) && P::ready(root);
+}
 extern "C" bool gaokun_ath_stopping(void);
 extern "C" bool gaokun_ath_stopping(void) {
     return stopping();
@@ -151,6 +193,14 @@ extern "C" void gaokun_ath_report(unsigned stage,int err,unsigned scans,unsigned
         __atomic_store_n(&traceLock,0U,__ATOMIC_RELEASE);
     }
     if(ee==WB::MhiEeRddm || ee==UINT32_MAX)ath->io.good=false;
+#if GK3_MAIN
+    const auto held=wifiHold.load();
+    if (held==GaokunWifiHold::Requested || held==GaokunWifiHold::Returned) {
+        if (stopping() || !ath->io.good || !(flags&1U)) { wifiHold.stop(); return; }
+        WifiPause pause;
+        wifiHold.checkpoint(pause);
+    }
+#endif
 }
 static unsigned athRows(char rows[][96]) {
     if(__atomic_exchange_n(&traceLock,1U,__ATOMIC_ACQUIRE))return 0;

@@ -970,6 +970,60 @@ extern "C" int gaokun_live_present(volatile void *dst,uint64_t length,uint64_t s
 }
 
 #if GK3_MAIN || defined(GK3_PACKED_TEST)
+#if GK3_MAIN
+// Only a verified return to the original linear boot buffer is eligible.
+// Never settle a pending flip as a side effect of a diagnostic.
+extern "C" unsigned gaokun_pulse_present(unsigned (*)(void *,bool (*)(void)),void *);
+static bool gaokun_pulse_linear() {
+    auto *n=__atomic_load_n(&published,__ATOMIC_ACQUIRE)?livePanel:nullptr;
+    return n && !n->get(n->stopping) && !n->get(n->stop) &&
+        !n->scanFence.active() && !gkcache::rotationPending() &&
+        n->ubwcScan.linearForPulse() && n->scan.bootForPulse();
+}
+extern "C" unsigned gaokun_pulse_present(unsigned (*run)(void *,bool (*)(void)),void *arg) {
+    auto *n=__atomic_load_n(&published,__ATOMIC_ACQUIRE)?livePanel:nullptr;
+    if(!n || !n->asyncFlip || !n->bus.mayWait() || n->get(n->stopping) ||
+       __atomic_exchange_n(&n->held,1u,__ATOMIC_ACQUIRE))return 6;
+    unsigned status=7;
+    __atomic_store_n(&n->timingGate,1u,__ATOMIC_RELEASE);
+    if(!n->scanFence.active() && !gkcache::rotationPending() && !n->get(n->stop)) {
+        status=8;
+        if(n->bus.open() && gaokun_pulse_linear()) {
+            status=run(arg,gaokun_pulse_linear);
+            if(status>=20) {
+                n->scan.intervals.cut();
+                n->ubwcScan.intervals.cut();
+            }
+        }
+    }
+    __atomic_store_n(&n->timingGate,0u,__ATOMIC_RELAXED);
+    __atomic_store_n(&n->held,0u,__ATOMIC_RELEASE);
+    return status;
+}
+
+// Rehearse ownership on a blank display. Do not call readyForTiming() here:
+// it may drain a pending flip and latch an error on timeout.
+// 0: panel denied, 1: no async owner, 2: busy. Successful reservation
+// sets bit 2, plus bit 3 for UBWC, 4 for no queued flip and 5 for no
+// sampled rotation/scan fence. A fresh fence can appear after this call.
+extern "C" unsigned gaokun_dark_inspect(void (*sample)(void *), void *context);
+extern "C" unsigned gaokun_dark_inspect(void (*sample)(void *), void *context) {
+    auto *n=__atomic_load_n(&published,__ATOMIC_ACQUIRE)?livePanel:nullptr;
+    if(!n || !n->asyncFlip)return 1;
+    if(n->get(n->stopping) || __atomic_exchange_n(&n->held,1u,__ATOMIC_ACQUIRE))return 2;
+    unsigned flags=4;
+    if(!n->get(n->stopping) && !n->get(n->stop)) {
+        if(n->ubwcScan.active())flags|=8;
+        if(n->ubwcScan.idleForProbe())flags|=16;
+        if(!n->scanFence.active() && !gkcache::rotationPending())flags|=32;
+        sample(context);
+        if(n->scanFence.active() || gkcache::rotationPending())flags&=~32u;
+        if(n->get(n->stopping) || n->get(n->stop))flags=4;
+    }
+    __atomic_store_n(&n->held,0u,__ATOMIC_RELEASE);
+    return flags;
+}
+#endif
 // Reuse the converter's exclusion for the timer, SPI worker and shutdown.
 // No submit lock or references to a reusable IOSurface cross a VBlank.
 extern "C" bool gaokun_scan_gate(bool timing, bool release);

@@ -107,6 +107,22 @@ inline bool readScan(const Bus &bus, Scan &out) {
     return true;
 }
 
+// Bound the instant of a dual-link sample. The caller compares raw frame
+// counters across sleep, independently of software flips or clock offsets.
+template<class Bus, class Clock>
+inline int scanSnapshot(const Bus &bus, Clock ticks, uint32_t freq, char *text, size_t cap) {
+    if (!freq || !text || !cap) return 0;
+    Scan scan{};
+    const uint64_t start = ticks();
+    if (!readScan(bus, scan) || scan.activeMask != 3) return 0;
+    const uint64_t end = ticks();
+    if (end < start || end - start > freq / 1000) return 0;
+    const int n = snprintf(text, cap, "v=1 freq=%u start=%llu end=%llu en=%u active=%u left=%u right=%u",
+        freq, (unsigned long long)start, (unsigned long long)end, scan.enableMask,
+        scan.activeMask, scan.master, scan.secondary);
+    return n > 0 && size_t(n) < cap ? n + 1 : 0;
+}
+
 struct IntfInfo {
     uint32_t en;
     uint32_t status;

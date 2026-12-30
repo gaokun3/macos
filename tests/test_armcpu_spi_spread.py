@@ -130,14 +130,14 @@ int main() {
             stage = Path(tmp)
             shutil.copyfile(UPSTREAM_ARMCPU, stage / "ArmCpu.cpp")
             shutil.copyfile(ARMCPU_DIR / "GaokunSpiSpread.h", stage / "GaokunSpiSpread.h")
-            for name in ("register-order", "gpu-exclusive", "gaokun-startup", "ordered-online", "cover-masked", "cpu8", "spi-spread"):
+            for name in ("register-order", "gpu-exclusive", "gaokun-startup", "ordered-online", "cover-masked", "cpu8", "spi-spread", "wake-lines", "nap"):
                 subprocess.run(
                     ["git", "apply", "--no-index", str(ARMCPU_DIR / f"{name}.patch")],
                     cwd=stage, check=True,
                 )
             patched = (stage / "ArmCpu.cpp").read_text()
             self.assertIn('#include "GaokunSpiSpread.h"', patched)
-            self.assertIn("if (intid != 165)", patched)
+            self.assertIn("intid != 165 && intid != 513", patched)
             self.assertIn("rebalanceSpisLocked ();", patched)
 
             # Extract the real patched functions directly from ArmCpu.cpp and compile a
@@ -369,10 +369,11 @@ int main() {
         armcpu_smp_step[c] = 7;
     }
     // Attach GPU 704, Interactive 165 (masked at attach) & 240 (TLMM summary), DMA 173 & 206, Boot 99 before spread ready.
-    for (uint32_t id : {704u, 165u, 240u, 173u, 206u, 99u}) {
+    for (uint32_t id : {704u, 165u, 240u, 173u, 206u, 99u, 513u}) {
         assert(spiAttachUnlocked(id, false, dummyHandler, nullptr, nullptr, nullptr) == kIOReturnSuccess);
         assert(gMockDist.router[id] == 0x000ULL);
     }
+    assert(!isHwEnabled(513u));
     assert(!isHwEnabled(165u) && isHwEnabled(240u) && isHwEnabled(173u) && isHwEnabled(206u));
     gSpiSpreadReady = 1;
     rebalanceSpisLocked();
@@ -385,6 +386,7 @@ int main() {
     assert(gMockDist.router[173u] == 0x300ULL); // E-core 0x300, NEVER P-core 0x400!
     assert(gMockDist.router[206u] == 0x300ULL); // E-core 0x300, NEVER P-core 0x400!
     assert(gMockDist.router[99u]  == 0x000ULL);
+    assert(!isHwEnabled(513u));
     assert(!isHwEnabled(165u) && isHwEnabled(240u) && isHwEnabled(173u) && isHwEnabled(206u));
 
     // === 2. Full 8-core + concurrent IRQ-context armcpu_spi_mask(173, true) during waitClear ===

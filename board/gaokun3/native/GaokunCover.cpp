@@ -60,7 +60,11 @@ unsigned allocations,wcVerified,lowVerified,failed,wrongCache,rxBuffer;
 unsigned callerNC,callerRejected;
 // Only count register *writes* in the Apple accessors. These are not
 // readbacks or proof that the hardware consumed a descriptor.
-unsigned runWrites,cmdBells,slotBells,ringWrites,highRings,portResets,u3Resumes,resumingPort,lastDbVal,dbMask;
+unsigned runWrites,cmdBells,slotBells,ringWrites,highRings,u3Resumes,resumingPort,lastDbVal,dbMask;
+// Existing Apple accessor writes only. For each root port count connection
+// change acknowledgements, resets and EP0 doorbells (including hub children).
+struct PortWrites { unsigned ack, reset, ep0; };
+PortWrites portWrites[3]; // MP port 3, C0 port 1, C1 port 1
 unsigned originalPolicy,selectedPolicy,maskedAC64;
 unsigned pageSeen,pageWC,pageOther,pageHigh,pageUnknown;
 uintptr_t hostPage;
@@ -608,6 +612,7 @@ public:
     const char *portName() const {return port->name;}
     void setHostVa(uintptr_t va) { __atomic_store_n(&hostVa,va,__ATOMIC_RELEASE); }
     bool superSpeedReady() const { return ssReady; }
+    unsigned portIndex() const { return port==&gkusb::c0?1u:2u; }
     unsigned *u3GuardPtr() { return &u3Guard; }
     void noteDoorbell() { noteWake(true); }
     void notifyPolicyChange() { noteWake(false); }
@@ -1146,9 +1151,16 @@ public:
             IOLog("GK3USBC-EP0 %s n=%u ps=%x/%x pm=%x li=%x/%x wake=%u\n",
                   nubRef->portName(),sample,snap,after,pmsc,li,afterLi,counter(ssWakeRequests));
         }
+        if(isMp || nubRef) {
+            auto &w=portWrites[isMp?0u:nubRef->portIndex()];
+            if(off==gkusb::portsc(isMp?3u:1u)) {
+                if(value&(1u<<17))inc(w.ack);
+                if(value&(1u<<4))inc(w.reset);
+            }
+            if(off>gkusb::db && off<=gkusb::db+4*64 && !(off&3) && (value&255u)==1u)inc(w.ep0);
+        }
         if(isMp) {
             if(off==gkusb::cmd && (value&1))inc(runWrites);
-            if(off==gkusb::portsc(3) && (value&16))inc(portResets);
             if(off==gkusb::db)inc(cmdBells);
             if(off>gkusb::db && off<=gkusb::db+4*64 && !(off&3)){inc(slotBells);__atomic_store_n(&lastDbVal,value,__ATOMIC_RELAXED);__atomic_fetch_or(&dbMask,1u<<(value&31u),__ATOMIC_RELAXED);}
         }
@@ -1579,7 +1591,12 @@ extern "C" unsigned gaokun_cover_sample(char (*rows)[96]) {
         if(step==5) {
             ioStats(rows[5],96);
             pageStats(rows[6],96);
-            return 7;
+            const auto &m=portWrites[0], &a=portWrites[1], &b=portWrites[2];
+            snprintf(rows[7],96,"USBWR mp=%x/%x/%x c0=%x/%x/%x c1=%x/%x/%x",
+                counter(m.ack),counter(m.reset),counter(m.ep0),
+                counter(a.ack),counter(a.reset),counter(a.ep0),
+                counter(b.ack),counter(b.reset),counter(b.ep0));
+            return 8;
         }
         return 5;
     }

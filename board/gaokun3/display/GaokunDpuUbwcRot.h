@@ -778,6 +778,13 @@ public:
     void clearError() { __atomic_store_n(&errorCode, 0U, __ATOMIC_RELEASE); }
     bool active() const { return owned; }
     bool held() const { return blocked; }
+    // Inspect only while the caller owns the presenter gate. Never drain here.
+    bool linearForPulse() const {
+        return !owned && !blocked && front==2U && queued==2U && lastError()==Error::None;
+    }
+    bool idleForProbe() const {
+        return owned && !blocked && front < slotCount && queued == 2U && lastError() == Error::None;
+    }
     unsigned activeSlot() const { return front; }
     uint8_t mdssHbb() const { return activeHbb; }
 

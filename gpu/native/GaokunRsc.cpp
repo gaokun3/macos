@@ -4,6 +4,9 @@
 #include "GaokunRsc.h"
 #include "GaokunGmuBw.h"
 #include "Profile.inc"
+#if GK3_MAIN
+#include "GaokunBcmPlan.h"
+#endif
 
 namespace gaokun {
 namespace {
@@ -98,6 +101,22 @@ int send(Rsc &r, const uint32_t (&addr)[3], const uint32_t (&data)[3]) {
 }
 } // namespace
 
+#if GK3_MAIN
+// Publish once, after both bandwidth batches have completed. No MMIO
+// readback of old command data can reconstruct the active requests.
+static bcm::Word bootBcm[6];
+static unsigned bootState;
+
+extern "C" int gaokun_bcm_check(void);
+extern "C" int gaokun_bcm_check(void) {
+    const unsigned state=__atomic_load_n(&bootState,__ATOMIC_ACQUIRE);
+    if (state!=2) return int(state);
+    bcm::Plan copy{};
+    if (!bcm::mirror(bootBcm,copy)) return 3;
+    return bcm::matches(bootBcm,copy) ? 6 : 4;
+}
+#endif
+
 int voteRsc(Rsc &r, Vote phase, const Power &p, Grant &g) {
     const auto &l = r.lease;
     if (!valid(l, p) || r.io.register_bytes != 65536 || !r.io.read32 || !r.io.write32 ||
@@ -133,6 +152,18 @@ int voteRsc(Rsc &r, Vote phase, const Power &p, Grant &g) {
         const uint32_t scmAddr[]={SN0,SN4,CE0};
         const uint32_t scmValues[]={0x2fffffffu,0x6fffffffu,0x6fffffffu};
         r.error=send(r,scmAddr,scmValues);
+#if GK3_MAIN
+        unsigned expected=0;
+        if (!r.error && r.confirmed==9 && r.drvId==0x20400 && l.drvId==r.drvId &&
+            __atomic_compare_exchange_n(&bootState,&expected,1u,false,
+                                        __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
+            for (unsigned i=0;i<3;++i) {
+                bootBcm[i]={addresses[i],values[i]};
+                bootBcm[3+i]={scmAddr[i],scmValues[i]};
+            }
+            __atomic_store_n(&bootState,2u,__ATOMIC_RELEASE);
+        }
+#endif
     }
     if (r.error) {
         r.stage = Rsc::Failed;

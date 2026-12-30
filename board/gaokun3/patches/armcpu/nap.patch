@@ -1,0 +1,789 @@
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -52,6 +52,14 @@
+ volatile uint64_t armcpu_irq_long_drains = 0;
+ volatile uint32_t armcpu_irq_drain_most = 0;
+ volatile uint32_t armcpu_quiesce_calls = 0,armcpu_halt_calls = 0;
++// Diagnostic only. Halt, quiesce, CPU_ON request, initCPU and first init bit.
++// The PM worker clears these before admitting each full system sleep.
++// Also record the last point before CPU_OFF and two affinity samples.
++uint32_t gaokun_nap_masks[8];
++uint32_t gaokun_resume_check;
++uint32_t gaokun_vector_check;
++uint32_t gaokun_core_trial;
++uint32_t gaokun_domain_check;
+ // Secondary-CPU bring-up evidence (smp=1). Step values: 1 nub started, 2 registered, 3 start thread running,
+ // 4 PSCI CPU_ON issued, 5 entered initCPU on the new core, 6 GIC redistributor ready, 7 running.
+ volatile uint32_t armcpu_smp_requested = 0, armcpu_smp_running = 0, armcpu_smp_conduit = 0;
+@@ -113,6 +121,16 @@
+ // as the core takes to leave idle. The rows of armcpu_stats_row measure that time (timer late, in idle).
+ static uint32_t gIdleLatencyNs = 0;
+ // Platform sleep (see the functions above ArmCpu::enableCPUTimeBase).
++extern "C" int gaokun_nap_enter (void);
++extern "C" void gaokun_nap_finish (void);
++extern "C" unsigned gaokun_nap_enabled (void);
++static bool gGaokunNap;
++static void gaokunReinitPending (void);
++static unsigned gaokunSampleAffinity (void);
++static void gaokunDomainResume (void);
++extern "C" int gaokun_alarm_action (int);
++extern "C" void gaokun_tcs_edge (unsigned);
++extern "C" int gaokun_pdc_pin (int);
+ static bool gSleepEnabled = false;                         // platform-sleep=1
+ static bool gSleepHvc = false;                             // the PSCI conduit, from /psci
+ static uint32_t gSleepWakeAfterS = 0;                      // platform-sleep-wake-after=<seconds>; 0 none
+@@ -655,6 +673,17 @@
+     PE_parse_boot_argn ("platform-sleep", &sleep, sizeof (sleep));
+     unsigned wakeAfter = 0;
+     PE_parse_boot_argn ("platform-sleep-wake-after", &wakeAfter, sizeof (wakeAfter));
++    // Explicit timer or PON trial with a timer backstop. Leave generic platform-sleep behavior alone.
++    unsigned nap = 0;
++    PE_parse_boot_argn ("gkn", &nap, sizeof (nap));
++    if ((nap == 3 || nap == 20 || nap == 120) && !sleep && !wakeAfter && gCounterHz == 19200000) {
++      sleep = 1;
++      wakeAfter = nap;
++      gGaokunNap = true;
++      // The reset path restores the boot CPU's GIC routes. Keep spread
++      // disabled for this opt-in trial until secondary routing is audited.
++      gSpiSpread = false;
++    }
+     gSleepWakeAfterS = wakeAfter;
+     if (sleep == 1 && &arm64_platform_sleep_hook && !skipGic && psciConduit (&gSleepHvc)) {
+       gSleepEnabled = true;
+@@ -825,6 +854,12 @@
+
+ void ArmCpu::initCPU (bool boot)
+ {
++  if (gGaokunNap && !boot && logicalId < 8) {
++    uint32_t empty = 0;
++    const uint32_t bit = 1U << logicalId;
++    (void)__atomic_compare_exchange_n (&gaokun_nap_masks[4], &empty, bit, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++    __atomic_fetch_or (&gaokun_nap_masks[3], bit, __ATOMIC_RELAXED);
++  }
+   if (secondary) {
+     // !boot: the core comes back from platform sleep (CPU_OFF, then CPU_ON through the reset vector) and is set up as at its first
+     // start; only the start-up counters are left alone.
+@@ -851,8 +886,18 @@
+     return;
+   }
+   if (!boot) {
+-    // The boot core back from platform sleep (arm_init_cpu's wake path): its CPU interface and timer on again. The distributor kept its
+-    // configuration; sleepBootWait put its enables back before returning.
++    const bool reset = gGaokunNap && __atomic_load_n (&gaokun_core_trial, __ATOMIC_ACQUIRE) == 3;
++    if (reset) {
++      // The primary arrived through the physical vector, not the WFI tail.
++      // Rebuild the private interrupt frame before enabling its interface.
++      __atomic_store_n (&gaokun_nap_masks[7], gaokunSampleAffinity (), __ATOMIC_RELEASE);
++      gaokunDomainResume ();
++      if (skipGic || !wakeRedistributor (true)) { panic ("GK3 primary GICR unavailable"); }
++    }
++    if (gGaokunNap) { gaokunReinitPending (); }
++    if (reset) { __atomic_store_n (&gaokun_core_trial, 4u, __ATOMIC_RELEASE); }
++    // The primary resumes through arm_init_cpu. Restore SPI enables before
++    // enabling its CPU interface and timer.
+     if (!skipGic) {
+       enableGic ();
+       if (gSpiIpi) { configureBootSpiIpis (gDist); }
+@@ -1167,6 +1212,14 @@
+   value = 0;
+   __asm__ volatile ("msr icc_igrpen1_el1, %0\n\tdsb sy\n\tisb" :: "r" (value) : "memory");
+   // PSCI 0.2 CPU_OFF. It returns only when it fails; the core then waits as XNU's own loop would.
++  if (gGaokunNap) {
++    uint64_t id;
++    __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (id));
++    const unsigned cpu = (id >> 8) & 255u;
++    if (cpu > 0 && cpu < 8 && (id & 0xff00ffffffULL) == (cpu << 8)) {
++      __atomic_fetch_or (&gaokun_nap_masks[5], 1u << cpu, __ATOMIC_RELEASE);
++    }
++  }
+   const int64_t rc = psciCall (gSleepHvc, 0x84000002ULL, 0, 0, 0);
+   armcpu_sleep_last_cpu_off_rc = static_cast<int32_t> (rc);
+   armcpu_sleep_stats.cpu_off_failures = armcpu_sleep_stats.cpu_off_failures + 1;
+@@ -1201,6 +1254,328 @@
+   __asm__ volatile ("mrs %0, icc_iar1_el1" : "=r" (id));
+   id &= 0xffffff;
+   if (id < 1020) { __asm__ volatile ("msr icc_eoir1_el1, %0\n\tisb" :: "r" (id) : "memory"); }
++}
++
++// One PSCI AFFINITY_INFO query per registered secondary at affinity level 0.
++// Low to high bytes record OFF, ON, ON_PENDING and invalid/error masks.
++// The one-shot CPU trial requires every secondary to report OFF.
++static __attribute__((noinline)) unsigned gaokunSampleAffinity (void)
++{
++  if (!gGaokunNap || gSleepHvc || armcpu_psci[0] < 1 || armcpu_psci[1] < 0x10000) { return 0; }
++  unsigned sample = 0;
++  for (unsigned cpu = 1; cpu < 8; ++cpu) {
++    const unsigned target = armcpu_smp_mpidr[cpu];
++    const int32_t state = target != (cpu << 8) ? -1 :
++        static_cast<int32_t> (psciCall (false, 0xc4000004ULL, target, 0, 0));
++    const unsigned shift = state == 1 ? 0 : state == 0 ? 8 : state == 2 ? 16 : 24;
++    sample |= 1u << (shift + cpu);
++  }
++  return sample;
++}
++
++// Keep the WFI stack as a reference and fallback during the handoff trial.
++// One boot CPU owns the copy from the sleep gate through the last readback.
++struct alignas(128) GaokunResumeCopy {
++  uint64_t start, deadline;
++  uint64_t startCheck, deadlineCheck;
++  unsigned words;
++  uint32_t enabled[ARMCPU_SLEEP_SPI_WORDS], inverse[ARMCPU_SLEEP_SPI_WORDS];
++  // The primary must have all three copies even if its old stack is lost.
++  uint32_t staged[ARMCPU_SLEEP_SPI_WORDS];
++  uint32_t sequence, sequenceCheck;
++  static constexpr unsigned boardWords = 31; // GICD_TYPER on Gaokun3
++  static_assert (boardWords <= ARMCPU_SLEEP_SPI_WORDS);
++
++  void save (uint64_t now, uint64_t wake, unsigned n, const uint32_t *saved) volatile {
++    if (n <= 1 || n > ARMCPU_SLEEP_SPI_WORDS) { words = 0; return; }
++    words = 0;
++    start = now;
++    deadline = wake;
++    startCheck = ~now;
++    deadlineCheck = ~wake;
++    for (unsigned i = 1; i < n; ++i) {
++      enabled[i] = saved[i];
++      inverse[i] = ~saved[i];
++      staged[i] = saved[i];
++    }
++    words = n;
++  }
++
++  bool matches (uint64_t now, uint64_t wake, unsigned n, const uint32_t *saved) const volatile {
++    if (n <= 1 || n > ARMCPU_SLEEP_SPI_WORDS || n != words || now != start || wake != deadline) { return false; }
++    for (unsigned i = 1; i < n; ++i) {
++      if (enabled[i] != saved[i]) { return false; }
++    }
++    return true;
++  }
++
++  // Both the timer fallback and the handoff validate the pre-sleep
++  // record without referring to the waiting thread's stack.
++  bool ready (unsigned detected) const volatile {
++    if (detected != boardWords || words != boardWords ||
++        startCheck != ~start || deadlineCheck != ~deadline) { return false; }
++    for (unsigned i = 1; i < boardWords; ++i) {
++      const uint32_t bits = enabled[i];
++      if (inverse[i] != ~bits || staged[i] != bits) { return false; }
++    }
++    return (staged[16] & 2u) != 0;
++  }
++
++  bool take (unsigned detected) volatile {
++    const bool valid = ready (detected);
++    words = 0;
++    return valid;
++  }
++};
++static_assert (sizeof (GaokunResumeCopy) == 512);
++static volatile GaokunResumeCopy gResumeCopy;
++static void cleanToMemory (const void *, size_t);
++
++// Private Darwin 26C62 ABI used by reset_vector and start_cpu. Only read the
++// current CPU's kernel-owned data, never follow physical addresses from RAM.
++// The diagnostic publishes two masks, never an address or register value.
++extern "C" void *gaokunBootData (int) __asm__ ("_cpu_datap");
++extern "C" vm_offset_t gaokunPhysical (vm_offset_t) __asm__ ("_ml_vtophys");
++extern "C" char gaokunEntries[] __asm__ ("_CpuDataEntries");
++extern "C" char gaokunStart[] __asm__ ("_start_cpu");
++extern "C" char gaokunRoot[] __asm__ ("_cpu_ttep");
++
++struct GaokunResetView {
++  uint64_t vector, start, entries, table, data, slot, handler, root, active;
++  uint64_t irq, exception, irqPage, exceptionPage;
++  uint64_t physical, size, virtualBase;
++  uint32_t cpu, affinity, mpidr;
++
++  bool contains (uint64_t pa, uint64_t length) const {
++    return pa && pa >= physical && length && length <= size && pa - physical <= size - length;
++  }
++  unsigned check () const {
++    unsigned mask = 0;
++    if (!cpu && !affinity && !mpidr) { mask |= 1; }
++    if (contains (vector, 0x10000) && !(vector & 0xfff)) { mask |= 2; }
++    if (contains (entries, 128) && entries == table) { mask |= 4; }
++    if (contains (data, 0x500) && data == slot) { mask |= 8; }
++    if (handler == start && start > vector && start - vector < 0x10000 && !(start & 3)) { mask |= 16; }
++    if (irq && !(irq & 15) && irq != exception && irqPage) { mask |= 32; }
++    if (exception && !(exception & 15) && irq != exception && exceptionPage) { mask |= 64; }
++    if (contains (root, 0x4000) && !(root & 0x3fff)) { mask |= 128; }
++    if (root && (active & 0x0000ffffffffc000ULL) == root) { mask |= 256; }
++    if (virtualBase && physical && size && start >= physical &&
++        start - physical + virtualBase == reinterpret_cast<uint64_t> (gaokunStart)) { mask |= 512; }
++    return mask;
++  }
++};
++
++static uint64_t gaokunResetLoad (const void *base, unsigned off)
++{
++  return *reinterpret_cast<const volatile uint64_t *> (static_cast<const char *> (base) + off);
++}
++
++static __attribute__((noinline)) unsigned gaokunReadVector (const char *data)
++{
++  GaokunResetView v = {};
++  uint64_t id;
++  __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (id));
++  __asm__ volatile ("mrs %0, ttbr1_el1" : "=r" (v.active));
++  v.mpidr = static_cast<uint32_t> (id & 0xffff);
++  v.cpu = *reinterpret_cast<const volatile uint16_t *> (data);
++  v.affinity = *reinterpret_cast<const volatile uint32_t *> (data + 0x1c8);
++  v.physical = gaokunResetLoad (const_boot_args, 16);
++  v.size = gaokunResetLoad (const_boot_args, 24);
++  v.virtualBase = gaokunResetLoad (const_boot_args, 8);
++  v.vector = ml_static_vtop (reinterpret_cast<vm_offset_t> (LowResetVectorBase));
++  v.start = ml_static_vtop (reinterpret_cast<vm_offset_t> (gaokunStart));
++  v.table = gaokunResetLoad (ResetHandlerData, 8);
++  v.entries = ml_static_vtop (reinterpret_cast<vm_offset_t> (gaokunEntries));
++  v.slot = gaokunResetLoad (gaokunEntries, 0);
++  v.data = gaokunPhysical (reinterpret_cast<vm_offset_t> (data));
++  v.handler = gaokunResetLoad (data, 0xb8);
++  v.irq = gaokunResetLoad (data, 0x18);
++  v.exception = gaokunResetLoad (data, 0x28);
++  if (v.irq >= 16) { v.irqPage = gaokunPhysical (v.irq - 16); }
++  if (v.exception >= 16) { v.exceptionPage = gaokunPhysical (v.exception - 16); }
++  v.root = gaokunResetLoad (gaokunRoot, 0);
++  return v.check ();
++}
++
++static __attribute__((noinline)) void gaokunPrepareVector ()
++{
++  __atomic_store_n (&gaokun_vector_check, 0u, __ATOMIC_RELEASE);
++  if (gSleepHvc || ml_get_boot_cpu_number () != 0 || gSleepWakeAfterS != 120) { return; }
++  const char *data = static_cast<const char *> (gaokunBootData (0));
++  if (!data || gaokunResetLoad (gaokunEntries, 8) != reinterpret_cast<uint64_t> (data)) { return; }
++  unsigned report = gaokunReadVector (data);
++  if (report == 0x3ff) {
++    // Match the visibility requirements of the secondary CPU_ON path.
++    cleanToMemory (LowResetVectorBase, 0x10000);
++    cleanToMemory (ResetHandlerData, 16);
++    cleanToMemory (gaokunEntries, 128);
++    cleanToMemory (data, 0x500);
++    cleanToMemory (const_boot_args, 0x1000);
++    cleanToMemory (gaokunRoot, 8);
++    report |= gaokunReadVector (data) << 16;
++  }
++  __atomic_store_n (&gaokun_vector_check, report, __ATOMIC_RELEASE);
++}
++
++static int gaokunNapWake (uint32_t intid)
++{
++  // Only the worker may touch SPMI. Leave the level pending until its
++  // one-shot handler runs after resume. Confirm the latch in the worker.
++  return intid == 513;
++}
++
++static const uint32_t gaokunNapLines[] = {513};
++static const struct armcpu_sleep_board gaokunNapBoard = {
++  nullptr, gaokunNapWake, nullptr, gaokunNapLines, 1, nullptr, 0
++};
++
++static void sleepRestoreSpis (unsigned words, const uint32_t *saved)
++{
++  for (unsigned w = 1; w < words; w++) { write32 (gDist, 0x180 + 4 * w, 0xffffffff); }
++  (void)waitClear (gDist, 0, 1U << 31);
++  for (unsigned w = 1; w < words; w++) { if (saved[w] != 0) { write32 (gDist, 0x100 + 4 * w, saved[w]); } }
++}
++
++// The armed record is published before sleep. The other token is the
++// original post-WFI handoff used if arming was unavailable.
++static constexpr unsigned gaokunArmed = (GaokunResumeCopy::boardWords << 16) | 0x1000u;
++static constexpr unsigned gaokunAtInit = 0x1000u;
++static constexpr unsigned gaokunAmbiguous = 0x2000u;
++static constexpr unsigned gaokunPreStaged = 0x400u;
++static constexpr unsigned gaokunSpiReady = (GaokunResumeCopy::boardWords << 16) | gaokunPreStaged | 0x33u;
++
++// Arm only the built-in single-source profile. The caller cleans the
++// record and publication word to the point of coherency before waiting.
++static bool gaokunArmResume (unsigned words)
++{
++  if (!gGaokunNap || !gDist || gCounterHz != 19200000 ||
++      (gSleepWakeAfterS != 20 && gSleepWakeAfterS != 120) ||
++      __atomic_load_n (&gaokun_resume_check, __ATOMIC_ACQUIRE) != 0 ||
++      armcpu_sleep_stats.phase != 3 || !gResumeCopy.ready (words) ||
++      gResumeCopy.deadline <= gResumeCopy.start ||
++      gResumeCopy.deadline != armcpu_sleep_deadline (gResumeCopy.start, gSleepWakeAfterS, gCounterHz)) { return false; }
++  const unsigned sequence = armcpu_sleep_stats.entries;
++  if (sequence == UINT32_MAX) { return false; }
++  gResumeCopy.sequence = sequence;
++  gResumeCopy.sequenceCheck = ~sequence;
++  __atomic_store_n (&gaokun_resume_check, gaokunArmed, __ATOMIC_RELEASE);
++  return true;
++}
++
++// A pending PMIC edge must precede the deadline. The timer has a
++// one-second acceptance window. Neither observation acknowledges a line.
++static __attribute__((noinline)) bool gaokunWakeEvidence (unsigned intid, uint64_t &elapsed)
++{
++  if (!gGaokunNap || !gDist || gCounterHz != 19200000 ||
++      (gSleepWakeAfterS != 20 && gSleepWakeAfterS != 120)) { return false; }
++  const unsigned detected = (read32 (gDist, 4) & 31u) + 1;
++  const uint64_t start = gResumeCopy.start;
++  const uint64_t deadline = gResumeCopy.deadline;
++  const uint64_t now = counter ();
++  if (detected != GaokunResumeCopy::boardWords || now < start || deadline <= start ||
++      deadline != armcpu_sleep_deadline (start, gSleepWakeAfterS, gCounterHz)) { return false; }
++  const bool timer = intid == kVirtualTimerPpi;
++  if (timer) {
++    if (now < deadline || now - deadline >= gCounterHz) { return false; }
++  } else if (intid != 513 || now >= deadline) { return false; }
++  const bool pending = (read32 (gDist, 0x200 + 4 * 16) & 2u) != 0;
++  if (timer == pending || !gResumeCopy.ready (detected)) { return false; }
++  elapsed = now - start;
++  return true;
++}
++
++static void gaokunRecordWake (unsigned intid, uint64_t elapsed)
++{
++  volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
++  gResumeCopy.words = 0;
++  st.last_intid = intid;
++  st.last_reason = intid == kVirtualTimerPpi ? ArmcpuWakeTimer : ArmcpuWakeSource;
++  st.asleep_ticks = elapsed;
++  st.entries = st.entries + 1;
++}
++
++static __attribute__((noinline)) bool gaokunResumePending (unsigned intid)
++{
++  volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
++  uint64_t elapsed;
++  if (st.phase != 4 || !gaokunWakeEvidence (intid, elapsed)) { return false; }
++  gaokunRecordWake (intid, elapsed);
++  __atomic_store_n (&gaokun_resume_check, gaokunSpiReady, __ATOMIC_RELEASE);
++  return true;
++}
++
++// Resolve a single damaged copy by agreement of the other two. Validate
++// every word before touching the distributor, including the retained line.
++static unsigned gaokunRestoreAtInit (void)
++{
++  constexpr unsigned words = GaokunResumeCopy::boardWords;
++  if (!gDist || (read32 (gDist, 4) & 31u) + 1 != words) { return 0; }
++  uint32_t saved[ARMCPU_SLEEP_SPI_WORDS];
++  bool intact = true, isolated = true;
++  for (unsigned w = 1; w < words; ++w) {
++    const uint32_t a = gResumeCopy.staged[w], b = gResumeCopy.enabled[w], c = ~gResumeCopy.inverse[w];
++    if (a != b || a != c) { intact = false; }
++    if (a == b || a == c) { saved[w] = a; }
++    else if (b == c) { saved[w] = b; }
++    else { return 0; }
++    if (read32 (gDist, 0x100 + 4 * w) != (w == 16 ? 2u : 0u)) { isolated = false; }
++  }
++  if (!(saved[16] & 2u)) { return 0; }
++  unsigned flags = (isolated ? 0x100u : 0u) | (intact ? 0x200u : 0u);
++  if (read32 (gDist, 0x200 + 4 * 16) & 2u) { flags |= 128u; }
++  sleepRestoreSpis (words, saved);
++  if (!(read32 (gDist, 0) & (1U << 31))) { flags |= 4; }
++  for (unsigned w = 1; w < words; ++w) {
++    if (read32 (gDist, 0x100 + 4 * w) != saved[w]) { return flags; }
++  }
++  return flags | 8u;
++}
++
++// Boot CPU only, with Group 1 still off. Complete once even on failed
++// readback. Never replay the old stack path after claiming the handoff.
++static __attribute__((noinline)) void gaokunReinitPending (void)
++{
++  unsigned expected = gaokunArmed;
++  unsigned extra = 0;
++  volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
++  if (__atomic_compare_exchange_n (&gaokun_resume_check, &expected, 0u, false,
++                                   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++    // No pointer or result from sleepBootWait is required on this path.
++    if (st.phase != 3 || gResumeCopy.sequence != st.entries ||
++        gResumeCopy.sequenceCheck != ~st.entries) { return; }
++    st.phase = 4;
++    const bool pending = gDist && (read32 (gDist, 0x200 + 4 * 16) & 2u);
++    const unsigned intid = pending ? 513 : kVirtualTimerPpi;
++    uint64_t elapsed;
++    if (gaokunWakeEvidence (intid, elapsed)) {
++      gaokunRecordWake (intid, elapsed);
++      extra = gaokunAtInit;
++    } else {
++      // Late edge, invalid clock or damaged record. Still restore every
++      // recoverable SPI, but never credit a timer or PMIC wake on a guess.
++      gResumeCopy.words = 0;
++      st.last_intid = ARMCPU_SLEEP_SPURIOUS;
++      st.last_reason = ArmcpuWakeNone;
++      st.asleep_ticks = 0;
++      st.unarmed = st.unarmed + 1;
++      st.entries = st.entries + 1;
++      extra = gaokunAmbiguous;
++    }
++  } else {
++    if (expected != gaokunSpiReady) { return; }
++    if (!__atomic_compare_exchange_n (&gaokun_resume_check, &expected, 0u, false,
++                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { return; }
++  }
++  unsigned flags = gaokunRestoreAtInit () | extra;
++  // Bit 11 marks the timer handoff. Bit 7 independently records whether
++  // the PMIC line became pending by the time initCPU sampled it.
++  if (armcpu_sleep_stats.last_reason == ArmcpuWakeTimer &&
++      armcpu_sleep_stats.last_intid == kVirtualTimerPpi) { flags |= 0x800u; }
++  armcpu_sleep_stats.phase = 5;
++  gaokun_nap_finish ();
++  const unsigned base = extra == gaokunAmbiguous ? GaokunResumeCopy::boardWords << 16 : gaokunSpiReady;
++  __atomic_store_n (&gaokun_resume_check, base | 64u | flags, __ATOMIC_RELEASE);
+ }
+
+ // The boot core, interrupts masked: only the board's enabled wake sources stay on at the distributor, and the CPU interface's Group 1 is
+@@ -1209,17 +1584,188 @@
+ // row, each within a millisecond) is turned off for the rest of the sleep. The virtual timer carries the wake-after deadline and the
+ // board's ticks; when it fires, a wake source pending behind it (its PPI outranks device SPIs) is asked about first. With no wake
+ // source enabled and no wake-after deadline, nothing could end the wait, so it returns at once.
+-static void sleepBootWait (void)
++// Only the original enabled SPIs participate. Compare before the primary
++// touches its private frame or restores distributor enables.
++struct GaokunDistImage {
++  uint32_t control, type, count;
++  struct Line { uint64_t route; unsigned id, priority, config; } lines[96];
++
++  bool save () {
++    control = read32 (gDist, 0);
++    type = read32 (gDist, 4);
++    count = 0;
++    if ((control & 0x80000012u) != 0x12u || (type & 31) != 30 ||
++        !(gResumeCopy.enabled[16] & 2)) { return false; }
++    for (unsigned w = 1; w < 31; ++w) {
++      for (unsigned bits = gResumeCopy.enabled[w]; bits; bits &= bits - 1) {
++        if (count == 96) { return false; }
++        const unsigned id = w * 32 + __builtin_ctz (bits);
++        Line &line = lines[count++];
++        line.id = id;
++        line.priority = read8 (gDist, 0x400 + id);
++        line.route = read64 (gDist, 0x6000 + 8 * id);
++        line.config = read32 (gDist, 0xc00 + 4 * (id / 16)) >> (2 * (id % 16)) & 3u;
++      }
++    }
++    return true;
++  }
++
++  unsigned check () const {
++    if (!gDist || !count || count > 96 || read32 (gDist, 4) != type) { return 0; }
++    unsigned equal = read32 (gDist, 0) == control ? 15 : 14;
++    for (unsigned i = 0; i < count; ++i) {
++      const Line &line = lines[i];
++      const unsigned id = line.id;
++      if (id < 32 || id >= 992 || !(gResumeCopy.enabled[id / 32] & (1u << (id % 32)))) { return 0; }
++      if (line.priority != read8 (gDist, 0x400 + id)) { equal &= ~2u; }
++      if (line.route != read64 (gDist, 0x6000 + 8 * id)) { equal &= ~4u; }
++      if (line.config != (read32 (gDist, 0xc00 + 4 * (id / 16)) >> (2 * (id % 16)) & 3u)) { equal &= ~8u; }
++    }
++    return equal;
++  }
++};
++static GaokunDistImage gDistImage __attribute__((aligned(64)));
++
++static __attribute__((noinline)) void gaokunDomainResume (void)
++{
++  const unsigned state = __atomic_load_n (&gaokun_domain_check, __ATOMIC_ACQUIRE);
++  if (state == 3 || state == 9 || state == 14) {
++    if (state == 14) { gaokun_tcs_edge (1); }
++    const unsigned pin = state != 3 ? (gaokun_pdc_pin (0) ? 0x10u : 0x20u) : 0u;
++    const unsigned equal = gDistImage.check ();
++    __atomic_store_n (&gaokun_domain_check, 4u | pin | (state == 14 ? 0x40u : 0u) | (equal << 8) | (gDistImage.count << 16), __ATOMIC_RELEASE);
++  }
++}
++
++// Select OSI once for this boot, as in Linux PSCI idle domains. This
++// firmware rejects an immediate return to platform coordination. The
++// normal core-only path never changes modes unless explicitly requested.
++static __attribute__((noinline)) bool gaokunDomainPrepare (void)
++{
++  unsigned expected = __atomic_load_n (&gaokun_domain_check, __ATOMIC_ACQUIRE);
++  if (!expected) { return true; }
++  if (expected > 3 || !__atomic_compare_exchange_n (&gaokun_domain_check, &expected, 10u, false,
++                                                   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { return false; }
++  unsigned status = 5;
++  if (armcpu_psci[3] == 0 && gDistImage.save () && gaokunSampleAffinity () == 0xfeu) {
++    const int32_t enter = static_cast<int32_t> (psciCall (false, 0x8400000f, 1, 0, 0));
++    if (enter) { status = 6u | ((static_cast<unsigned> (enter) & 255u) << 8); }
++    else if (gDistImage.check () != 15 || (read32 (gDist, 0x240) & 2u)) { status = 8; }
++    else {
++      cleanToMemory (&gDistImage, sizeof (gDistImage));
++      if (expected == 1) { status = 3; }
++      else if (!gaokun_pdc_pin (1)) { status = 11; }
++      else if (read32 (gDist, 0x240) & 2u) { status = gaokun_pdc_pin (0) ? 12 : 13; }
++      else if (expected == 2) { status = 9; }
++      else if (gaokunSampleAffinity () != 0xfeu || read32 (gDist, 0x140) != 2u ||
++               gaokun_alarm_action (0) != 5 || (read32 (gDist, 0x240) & 2u)) {
++        status = gaokun_pdc_pin (0) ? 15 : 16;
++      } else {
++        gaokun_tcs_edge (0);
++        status = 14;
++      }
++    }
++  }
++  __atomic_store_n (&gaokun_domain_check, status, __ATOMIC_RELEASE);
++  cleanToMemory (&gaokun_domain_check, sizeof (gaokun_domain_check));
++  return status == 3 || status == 9 || status == 14;
++}
++
++// CPU0 only, once per boot. SC8280XP cluster-sleep-0 requires OSI.
++// The extended cluster ID is reachable only with the PDC line armed
++// and a second successful last-CPU check. Never retry a denied request.
++static uint64_t gaokunSuspendState (void)
++{
++  return __atomic_load_n (&gaokun_domain_check, __ATOMIC_ACQUIRE) == 14
++    ? 0x4100c344ULL : 0x40000004ULL;
++}
++
++struct GaokunCoreGate {
++  unsigned vector, affinity, alarm, token, sequence, complement;
++  unsigned words, phase, entries, offErrors, enabled, pending;
++  uint64_t start, now, deadline, entry;
++  unsigned reject () const {
++    if (vector != 0x03ff03ffu || !entry || (entry & 4095)) { return 1; }
++    if (affinity != 0xfeu || offErrors) { return 2; }
++    if (alarm != 5 || pending || enabled != 2) { return 3; }
++    if (token != gaokunArmed || words != 31 || phase != 3 || entries ||
++        sequence || complement != UINT32_MAX) { return 4; }
++    if (!start || now < start || now - start >= 19200000 ||
++        deadline <= start || deadline - start != 120ull * 19200000) { return 5; }
++    return 0;
++  }
++};
++
++// A synchronous PSCI return always uses the original WFI continuation.
++// Only the physical restart path can see Issued at primary initCPU.
++static __attribute__((noinline)) void gaokunTryCore (void)
++{
++  unsigned expected = 1;
++  if (!__atomic_compare_exchange_n (&gaokun_core_trial, &expected, 2u, false,
++                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { return; }
++  if (gSleepHvc || !gDist || gCounterHz != 19200000 || gSleepWakeAfterS != 120 ||
++      armcpu_smp_conduit != 1 || armcpu_psci[0] != 2 || armcpu_psci[1] != 0x10001 ||
++      armcpu_psci[2] != 3 || !gResumeCopy.ready (31) ||
++      (read32 (gDist, 4) & 31u) != 30 || (read32 (gDist, 0) & (1u << 31))) {
++    __atomic_store_n (&gaokun_core_trial, 0x206u, __ATOMIC_RELEASE);
++    return;
++  }
++  for (unsigned i = 1; i < 31; ++i) {
++    if (i != 16 && read32 (gDist, 0x100 + 4 * i)) {
++      __atomic_store_n (&gaokun_core_trial, 0x207u, __ATOMIC_RELEASE);
++      return;
++    }
++  }
++  GaokunCoreGate gate = {};
++  gate.vector = __atomic_load_n (&gaokun_vector_check, __ATOMIC_ACQUIRE);
++  gate.affinity = __atomic_load_n (&gaokun_nap_masks[6], __ATOMIC_ACQUIRE);
++  gate.alarm = static_cast<unsigned> (gaokun_alarm_action (0));
++  gate.token = __atomic_load_n (&gaokun_resume_check, __ATOMIC_ACQUIRE);
++  gate.sequence = gResumeCopy.sequence;
++  gate.complement = gResumeCopy.sequenceCheck;
++  gate.words = gResumeCopy.words;
++  gate.phase = armcpu_sleep_stats.phase;
++  gate.entries = armcpu_sleep_stats.entries;
++  gate.offErrors = armcpu_sleep_stats.cpu_off_failures;
++  gate.enabled = read32 (gDist, 0x140);
++  gate.pending = read32 (gDist, 0x240) & 2u;
++  gate.start = gResumeCopy.start;
++  gate.deadline = gResumeCopy.deadline;
++  gate.now = counter ();
++  gate.entry = ml_static_vtop (reinterpret_cast<vm_offset_t> (LowResetVectorBase));
++  const unsigned failure = gate.reject ();
++  if (failure) {
++    __atomic_store_n (&gaokun_core_trial, 0x200u | failure, __ATOMIC_RELEASE);
++    return;
++  }
++  if (!gaokunDomainPrepare ()) {
++    __atomic_store_n (&gaokun_core_trial, 0x208u, __ATOMIC_RELEASE);
++    return;
++  }
++  cleanToMemory (gaokun_nap_masks, sizeof (gaokun_nap_masks));
++  __atomic_store_n (&gaokun_core_trial, 3u, __ATOMIC_RELEASE);
++  cleanToMemory (&gaokun_core_trial, sizeof (gaokun_core_trial));
++  const int64_t rc = psciCall (false, 0xc4000001ULL, gaokunSuspendState (), gate.entry, 0);
++  gaokunDomainResume ();
++  __atomic_store_n (&gaokun_core_trial, 0x100u | (static_cast<unsigned> (rc) & 255u), __ATOMIC_RELEASE);
++}
++
++// True when the board owns completion, either here or in initCPU.
++static bool sleepBootWait (void)
+ {
+   volatile struct armcpu_sleep_stats &st = armcpu_sleep_stats;
+   __asm__ volatile ("msr daifset, #15" ::: "memory");
+   const struct armcpu_sleep_board *board = __atomic_load_n (&gSleepBoard, __ATOMIC_ACQUIRE);
++  if (gGaokunNap && (gSleepWakeAfterS == 20 || gSleepWakeAfterS == 120) && board == nullptr) {
++    board = &gaokunNapBoard;
++  }
+   st.phase = 2;
++  if (gGaokunNap) { __atomic_store_n (&gaokun_resume_check, 0U, __ATOMIC_RELEASE); }
+   if (gDist == 0) {
+     st.unarmed = st.unarmed + 1;
+     st.last_reason = ArmcpuWakeNone;
+     st.phase = 5;
+-    return;
++    return false;
+   }
+   const unsigned lines = ((read32 (gDist, 4) & 31) + 1) * 32;
+   const unsigned words = lines / 32 < ARMCPU_SLEEP_SPI_WORDS ? lines / 32 : ARMCPU_SLEEP_SPI_WORDS;
+@@ -1232,7 +1778,7 @@
+     st.unarmed = st.unarmed + 1;
+     st.last_reason = ArmcpuWakeNone;
+     st.phase = 5;
+-    return;
++    return false;
+   }
+   const uint64_t tickTicks = board != nullptr && board->tick != nullptr && board->tick_s != 0 ? uint64_t (board->tick_s) * gCounterHz : 0;
+   uint64_t tickAt = tickTicks != 0 ? start + tickTicks : ARMCPU_SLEEP_NEVER;
+@@ -1265,9 +1811,19 @@
+   for (unsigned w = 1; w < words; w++) { if (keep[w] != 0) { write32 (gDist, 0x100 + 4 * w, keep[w]); } }
+   if (board != nullptr && board->prepare != nullptr) { board->prepare (); }
+   sleepArmTimer (armcpu_sleep_next (wakeAt, tickAt));
++  st.phase = 3;
++  if (gGaokunNap) {
++    gResumeCopy.save (start, wakeAt, words, saved);
++    if (board == &gaokunNapBoard && words > 16 && (keep[16] & 2u) && gaokunArmResume (words)) {
++      cleanToMemory (const_cast<const struct armcpu_sleep_stats *> (&st), sizeof (st));
++    }
++    cleanToMemory (const_cast<const GaokunResumeCopy *> (&gResumeCopy), sizeof (gResumeCopy));
++    cleanToMemory (&gaokun_resume_check, sizeof (gaokun_resume_check));
++  }
+   uint64_t value = 1;
+   __asm__ volatile ("msr icc_igrpen1_el1, %0\n\tdsb sy\n\tisb" :: "r" (value) : "memory");
+-  st.phase = 3;
++  if (gGaokunNap) { __atomic_store_n (&gaokun_nap_masks[6], gaokunSampleAffinity (), __ATOMIC_RELEASE); }
++  if (gGaokunNap && board == &gaokunNapBoard) { gaokunTryCore (); }
+   struct armcpu_sleep_storm storm = {};
+   uint32_t intid = ARMCPU_SLEEP_SPURIOUS;
+   enum armcpu_wake_reason reason = ArmcpuWakeNone;
+@@ -1317,11 +1873,26 @@
+     reason = ArmcpuWakeStorm;   // nothing left to wake the system, or a line this wait cannot turn off
+     break;
+   }
+-  st.phase = 4;
+   value = 0;
+   __asm__ volatile ("msr icc_igrpen1_el1, %0\n\tdsb sy\n\tisb" :: "r" (value) : "memory");
+   sleepArmTimer (ARMCPU_SLEEP_NEVER);
++  if (gGaokunNap) { __atomic_store_n (&gaokun_nap_masks[7], gaokunSampleAffinity (), __ATOMIC_RELEASE); }
+   if (board != nullptr && board->restore != nullptr) { board->restore (); }
++  const bool matched = gGaokunNap && gResumeCopy.matches (start, wakeAt, words, saved);
++  const bool kept = words > 16 && (keep[16] & 2u);
++  const bool eligible = (reason == ArmcpuWakeSource && intid == 513) ||
++                        (reason == ArmcpuWakeTimer && intid == kVirtualTimerPpi);
++  const bool candidate = matched && kept && board == &gaokunNapBoard && eligible;
++  if (candidate && __atomic_load_n (&gaokun_resume_check, __ATOMIC_ACQUIRE) == gaokunArmed &&
++      gResumeCopy.sequence == st.entries && gResumeCopy.sequenceCheck == ~st.entries) {
++    // During the WFI trial the stack may veto the handoff. A successful
++    // wake leaves the pre-sleep token, clock and statistics untouched.
++    uint64_t elapsed;
++    if (gaokunWakeEvidence (intid, elapsed)) { return true; }
++  }
++  st.phase = 4;
++  if (gGaokunNap) { __atomic_store_n (&gaokun_resume_check, 0u, __ATOMIC_RELEASE); }
++  if (candidate && gaokunResumePending (intid)) { return true; }
+   for (unsigned w = 1; w < words; w++) { write32 (gDist, 0x180 + 4 * w, 0xffffffff); }
+   (void)waitClear (gDist, 0, 1U << 31);
+   for (unsigned i = 0; i < savedRouterCount; i++) {
+@@ -1329,18 +1900,55 @@
+   }
+   if (savedRouterCount != 0) { __asm__ volatile ("dsb sy" ::: "memory"); }
+   for (unsigned w = 1; w < words; w++) { if (saved[w] != 0) { write32 (gDist, 0x100 + 4 * w, saved[w]); } }
++  if (gGaokunNap) {
++    unsigned report = words << 16;
++    if (matched && kept && gResumeCopy.take (words)) { report |= gaokunPreStaged; }
++    gResumeCopy.words = 0;
++    if (matched) { report |= 1; }
++    if (kept) { report |= 2; }
++    if (!(read32 (gDist, 0) & (1U << 31))) { report |= 4; }
++    bool restored = true;
++    for (unsigned w = 1; w < words; ++w) {
++      if (read32 (gDist, 0x100 + 4 * w) != saved[w]) { restored = false; }
++    }
++    if (restored) { report |= 8; }
++    __atomic_store_n (&gaokun_resume_check, report, __ATOMIC_RELEASE);
++  }
+   st.last_intid = intid;
+   st.last_reason = reason;
+   st.asleep_ticks = counter () - start;
+   st.entries = st.entries + 1;
+   st.phase = 5;
++  return false;
++}
++
++extern "C" unsigned gaokun_nap_enabled (void)
++{
++  return gGaokunNap && gSleepEnabled && (gSleepWakeAfterS == 3 || gSleepWakeAfterS == 20 || gSleepWakeAfterS == 120) &&
++         !gSleepHvc && gCounterHz == 19200000 && gDist && armcpu_gic_ready &&
++         (armcpu_gic_boot[1] & (1u << kVirtualTimerPpi)) &&
++         !__atomic_load_n (&gSleepBoard, __ATOMIC_ACQUIRE);
++}
++
++extern "C" unsigned gaokun_nap_seconds (void);
++extern "C" unsigned gaokun_nap_seconds (void)
++{
++  return gGaokunNap ? gSleepWakeAfterS : 0;
+ }
+
+ static void armcpuPlatformSleep (boolean_t bootCpu)
+ {
+   if (!bootCpu) { sleepCoreOff (); }
++  // Secondary CPUs have quiesced. Keep the distributor intact on rejection.
++  if (gGaokunNap && !gaokun_nap_enter ()) {
++    armcpu_sleep_stats.unarmed = armcpu_sleep_stats.unarmed + 1;
++    armcpu_sleep_stats.phase = 5;
++    return;
++  }
++  if (gGaokunNap) { gaokunPrepareVector (); }
+   armcpu_sleep_stats.phase = 1;
+-  sleepBootWait ();
++  const bool handled = sleepBootWait ();
++  if (gGaokunNap && !handled) { gaokun_nap_finish (); }
+ }
+
+ void ArmCpu::enableCPUTimeBase (bool enabled)
+@@ -1351,6 +1959,7 @@
+
+ void ArmCpu::quiesceCPU (void)
+ {
++  if (gGaokunNap && logicalId < 8) { __atomic_fetch_or (&gaokun_nap_masks[1], 1U << logicalId, __ATOMIC_RELAXED); }
+   armcpu_quiesce_calls=armcpu_quiesce_calls+1;
+   // System sleep: XNU's cpu_sleep (no USE_APPLEARMSMP on this kernel) only calls this, and a return is a "zombie processor" panic.
+   // ml_arm_sleep takes the core to the platform hook above; the boot core comes back through arm_init_cpu, never here.
+@@ -1368,6 +1977,7 @@
+ // down from its own context (cpu_sleep → quiesceCPU): only the state is recorded here.
+ void ArmCpu::haltCPU (void)
+ {
++  if (gGaokunNap && logicalId < 8) { __atomic_fetch_or (&gaokun_nap_masks[0], 1U << logicalId, __ATOMIC_RELAXED); }
+   armcpu_halt_calls=armcpu_halt_calls+1;
+   setCPUState (kIOCPUStateStopped);
+ }
+@@ -1392,7 +2002,9 @@
+   if (!psciConduit (&hvc)) { armcpu_smp_psci_rc[logicalId] = -1001; return KERN_NOT_SUPPORTED; }
+   armcpu_smp_conduit = hvc ? 2 : 1;
+   static volatile uint32_t asked = 0;
+-  if (gStats && __atomic_exchange_n (&asked, 1U, __ATOMIC_ACQ_REL) == 0) {
++  // Cache the read-only PSCI capabilities for nap trials without enabling idle statistics.
++  const bool queryNap = gGaokunNap && gSleepEnabled && !hvc && !gSleepHvc;
++  if ((gStats || queryNap) && __atomic_exchange_n (&asked, 1U, __ATOMIC_ACQ_REL) == 0) {
+     // What the firmware offers for idle. These calls change no state: PSCI_VERSION, then from PSCI 1.0 on PSCI_FEATURES of the SMC64
+     // CPU_SUSPEND and of PSCI_SET_SUSPEND_MODE.
+     // PSCI_VERSION is a 32-bit call: its answer is the low half of x0, and a negative one is an error.
+@@ -1415,6 +2027,7 @@
+   // This PE already answered the one early CPU_ON. Only release the
+   // holding pen on its first boot. Ordinary PSCI resumes are unchanged.
+   const bool held = (affinity & 0xff00ffffffULL) == 0x100 && !armcpu_cpu_init_completed;
++  if (gGaokunNap && armcpu_cpu_init_completed && logicalId < 8) { __atomic_fetch_or (&gaokun_nap_masks[2], 1U << logicalId, __ATOMIC_RELAXED); }
+   int64_t result = held ? gaokun_cpu8_release (entry)
+                         : psciCall (hvc, 0xc4000003ULL, affinity & 0xff00ffffffULL, entry, 0);
+   if (held) IOLog ("GK3C8: release=%d logical=%u\n", static_cast<int>(result), logicalId);
+@@ -1610,13 +2223,15 @@
+   gSpi[used] = {intid, handler, context, 0};
+   __atomic_store_n (&gSpiUsed, used + 1, __ATOMIC_RELEASE);
+   IOInterruptState flags = IOSimpleLockLockDisableInterrupt (maskLock);
+-  gSpiDesiredEn[intid] = (intid != 165) ? 2U : 1U;
++  // Install the PON parent masked until the board arms a wake trial.
++  const bool enableNow = intid != 165 && intid != 513;
++  gSpiDesiredEn[intid] = enableNow ? 2U : 1U;
+   gSpiRebalancing[intid] = 0U;
+   __atomic_fetch_or (&gSpiRoutes[intid], 1U << used, __ATOMIC_RELEASE);
+   __asm__ volatile ("dsb sy" ::: "memory");
+   // First install the internal MP action masked. The nub unmasks after
+   // AppleUSBXHCI supplies a live owner and requests enableInterrupt.
+-  if (intid != 165) {
++  if (enableNow) {
+     write32 (gDist, 0x100 + word, bit); // ISENABLER
+     __asm__ volatile ("dsb sy" ::: "memory");
+   }

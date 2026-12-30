@@ -1005,7 +1005,7 @@ def abi(folder):
     unified = "_gaokun_cover_supply" in nm
     count = 118 if touch else 46
     if unified:
-        from cover_abi import BUFFER_OVERRIDE, DEVICE_OVERRIDE, DMA_OVERRIDE, MMIO32
+        from cover_abi import BUFFER_OVERRIDE, COVER_RESET, DEVICE_OVERRIDE, DMA_OVERRIDE, MMIO32, PIPE_IMPORTS
 
         # A typed override replaces one opaque Apple import. Keep both
         # previous layouts verifiable for installed and rollback images.
@@ -1055,8 +1055,12 @@ def abi(folder):
             )
         else:
             require(not hid_sensor_defs, "unexpected HID event service ABI")
+        # Older images already contain the host family's reset() definition.
+        # Only the new board worker requires the additional direct binding.
+        cover_wake = "_gaokun_cover_wake_sample" in nm
         count = (
             307
+            + int(cover_wake)
             + 3 * async_pipe
             + 3 * iogpu_uc
             - int(BUFFER_OVERRIDE in nm)
@@ -1073,10 +1077,11 @@ def abi(folder):
         "native ABI list",
     )
     if unified:
-        from cover_abi import PIPE_IMPORTS, verify_final
+        from cover_abi import verify_final
 
         table = {n.removesuffix(".original"): int(a, 16) for n, a in defs}
-        require(PIPE_IMPORTS <= table.keys(), "missing USB pipe ABI")
+        expected = PIPE_IMPORTS | ({COVER_RESET} if cover_wake else set())
+        require(expected <= table.keys(), "missing USB pipe ABI")
         verify_final(
             binary.read_bytes(),
             nm,

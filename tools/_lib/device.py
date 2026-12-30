@@ -89,6 +89,7 @@ def modules(tree, out, cc):
         f"-I{OUT}",
         f"-I{tree}/build/storage-abi/include",
         f"-I{X}/kits/ArmSmmu4K",
+        f"-I{X}/src/UniXNU/drivers/ArmCpu",
         f"-I{M}",
         "-mgeneral-regs-only",
         "-Wframe-larger-than=4096",
@@ -382,6 +383,9 @@ def configure(*, assertions=False):
                     output.write(f"diff --git a/{path} b/{path}\nnew file mode 100644\n"
                                  f"--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{len(lines)} @@\n")
                     output.writelines("+" + line + "\n" for line in lines)
+            # The one-shot trial keeps sleep disabled without an explicit request.
+            f.write("arm64-platform-sleep-hook.patch\n")
+            f.write("gaokun-nap.patch\n")
             f.write("cpu8.patch\n")
             f.write("pmap-slice.patch\n")
             f.write("login-osk.patch\nwifi-service.patch\nwifi-association-event.patch\n")

@@ -1,0 +1,131 @@
+--- a/GaokunButtons.cpp
++++ b/GaokunButtons.cpp
+@@ -14,6 +14,13 @@
+ #include <pexpert/pexpert.h>
+ 
+ extern "C" bool gaokun_button_hid(void);
++
++#if GK3_MAIN
++#include <kern/clock.h>
++extern "C" uint32_t armcpu_gaokun_wake_lines(void);
++extern "C" bool gaokun_alarm_tick(bool,bool,unsigned,bool);
++extern "C" int gaokun_pon_nap_ready(void);
++#endif
+ 
+ namespace {
+ 
+@@ -39,10 +44,23 @@
+ static uint8_t g_initPon = 0;
+ static uint8_t g_initGpio = 0xff;
+ 
++#if GK3_MAIN
++#include "GaokunWake.inc"
++#include "GaokunPonChannel.inc"
++#endif
++
+ static uint32_t sampleButtons() {
+   uint32_t mask = 0;
+   uint8_t pon = 0, gpio = 0xff;
++#if GK3_MAIN
++  const unsigned beforePoll=__atomic_load_n(&gPonCalls,__ATOMIC_ACQUIRE);
++#endif
+   if (g_ponApid >= 0 && gaokun_spmi::readObs8(g_ponApid, kRegRtSts, &pon) == 0) {
++#if GK3_MAIN
++    if ((pon&kPowerBit) && __atomic_load_n(&gPonEarly,__ATOMIC_RELAXED)<0 &&
++        __atomic_load_n(&gGateResult,__ATOMIC_ACQUIRE)==67u)
++      __atomic_store_n(&gPonEarly,beforePoll==1?1:0,__ATOMIC_RELEASE);
++#endif
+     if (pon & kPowerBit) mask |= kReportPower;
+     if (pon & kResinBit) mask |= kReportVolDown;
+   }
+@@ -61,7 +79,11 @@
+     thread_terminate(current_thread());
+     return;
+   }
++#if GK3_MAIN
++  g_ponApid = gaokun_spmi::findApid(kPonPpid, &gWakeOwner);
++#else
+   g_ponApid = gaokun_spmi::findApid(kPonPpid);
++#endif
+   g_volUpApid = gaokun_spmi::findApid(kVolUpGpioPpid);
+   if (g_ponApid >= 0) (void)gaokun_spmi::readObs8(g_ponApid, kRegRtSts, &g_initPon);
+   if (g_volUpApid >= 0) (void)gaokun_spmi::readObs8(g_volUpApid, kRegRtSts, &g_initGpio);
+@@ -79,15 +101,25 @@
+   g_btnStage = 2;
+   uint32_t last = sampleButtons();
+   g_btnMask = last;
++#if GK3_MAIN
++  recordWake(0);
++#endif
+ 
+   for (;;) {
++#if GK3_MAIN
++    ponButtonDelay();
++#else
+     IOSleep(25);
++#endif
+     uint32_t cur = sampleButtons();
+     if (cur != last) {
+       // Simple 10 ms debounce confirmation
+       IOSleep(10);
+       uint32_t confirm = sampleButtons();
+       if (confirm == cur && confirm != last) {
++#if GK3_MAIN
++        if ((last ^ confirm) & kReportPower) recordWake((confirm & kReportPower) ? 1u : 2u);
++#endif
+         last = confirm;
+         g_btnMask = cur;
+         void (*sink)(void *, uint32_t) = __atomic_load_n(&g_btnSink, __ATOMIC_ACQUIRE);
+@@ -97,5 +130,14 @@
+         }
+       }
+     }
++#if GK3_MAIN
++    const bool timer = gPonProbe.get()==(PonProbe::Armed|(1u<<16)) &&
++        gPonProbe.direct && gaokun_nap_timer_returned();
++    const bool ready=gPonProbe.get()==(PonProbe::Armed|(1u<<16)) && gPonProbe.direct &&
++        gaokun_pon_nap_ready();
++    const bool alarm=gaokun_alarm_tick(gPonProbe.get()==0,ready,
++        __atomic_load_n(&gPonCalls,__ATOMIC_ACQUIRE),timer);
++    gPonProbe.step(gPonChannel, (last & kReportPower) != 0, timer,alarm);
++#endif
+   }
+ }
+@@ -122,6 +164,37 @@
+   }
+ }
+ 
++#if GK3_MAIN
++int gaokun_pon_request(int mode);
++int gaokun_pon_request(int mode) {
++  if (!mode) return int(gPonProbe.get());
++  if (!__atomic_load_n(&gWakeSamples[0], __ATOMIC_ACQUIRE)) return -1;
++  return gPonProbe.request(unsigned(mode)) ? 0 : -1;
++}
++int gaokun_pon_recycle(int timer);
++int gaokun_pon_recycle(int timer) {
++  const unsigned gate=__atomic_load_n(&gGateResult,__ATOMIC_ACQUIRE);
++  const unsigned attached=__atomic_load_n(&gPonAttached,__ATOMIC_ACQUIRE);
++  const unsigned error=__atomic_load_n(&gPonMaskError,__ATOMIC_ACQUIRE);
++  const auto lines=armcpu_gaokun_wake_lines();
++  return timer ? gPonProbe.recycleTimer(gate,attached,&gPonCalls,error,lines)
++               : gPonProbe.recycle(gate,attached,&gPonCalls,error,lines);
++}
++int gaokun_pon_nap_ready(void);
++int gaokun_pon_nap_ready(void) {
++  if (gPonProbe.get() != (PonProbe::Armed|(1u<<16))) return 0;
++  const uint32_t lines=armcpu_gaokun_wake_lines();
++  return gPonProbe.napReady(__atomic_load_n(&gGateResult,__ATOMIC_ACQUIRE),
++      __atomic_load_n(&gPonAttached,__ATOMIC_ACQUIRE),
++      __atomic_load_n(&gPonCalls,__ATOMIC_ACQUIRE),
++      __atomic_load_n(&gPonMaskError,__ATOMIC_ACQUIRE),lines);
++}
++int gaokun_wake_read(char *s, size_t n);
++int gaokun_wake_read(char *s, size_t n) {
++  return wakeRead(s, n);
++}
++#endif
++
+ void gaokun_btn_stats(char *s,size_t n) {
+   snprintf(s,n,"BTN stage=%d pon=%d up=%d events=%u",g_btnStage,g_ponApid,g_volUpApid,g_btnReports);
+ }

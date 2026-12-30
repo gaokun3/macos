@@ -25,6 +25,7 @@ MODULE = OUT / "Ath12kWifi"
 MODULE_REV = "61c3fac122ccfdc54c4adc70eae93c545918928c"
 RECIPE_HASH = "ae0eea910e60a9d0feddf1b8c78fc090021592b2b9063182b9f2ba9ca620bbb0"
 TARGET = "arm64e-apple-ios27.0"
+DP_SHA256 = "41b50c28b124cb69ade3b402c5122fa175d3f0fbb8a7f7c615d61e3e6448508a"
 
 
 def require(ok, reason):
@@ -725,6 +726,8 @@ def adapt_ath11k_ps(src):
 def adapt_digest():
     import inspect
     h = hashlib.sha256()
+    h.update((ROOT / "board/gaokun3/native/GaokunAthState.c").read_bytes())
+    h.update(bytes([os.environ.get("GAOKUN_WLFW_RELOAD") == "1"]))
     for fn in (
         adapt_control,
         adapt_control_hdr_ps,
@@ -734,6 +737,9 @@ def adapt_digest():
         adapt_netdev,
         adapt_mac80211_ps,
         adapt_ath11k_ps,
+        prepare_shadow_timer,
+        prepare_wlfw,
+        prepare_mhi_reload,
     ):
         h.update(inspect.getsource(fn).encode())
     return h.hexdigest()
@@ -769,6 +775,10 @@ def recipe(gts, temp):
     text = src.read_text()
     imports = text[text.index("import hashlib"):text.index("from kernel_target")]
     build = text[text.index("clang = subprocess.check_output"):text.index("for name in ('Gts8WifiStack'")]
+    # Match the kernel function-pointer ABI even on Clang builds where
+    # -mkernel alone does not enable type discrimination for arm64e.
+    require(build.count("jobs = []") == 1, "Expected a single ath11k compile list")
+    build = build.replace("jobs = []", "flags.append('-fptrauth-function-pointer-type-discrimination')\njobs = []", 1)
     # Remove this run's private scratch path from the driver's __FILE__ strings.
     build = build.replace("jobs = []", "flags.append('-ffile-prefix-map=' + str(OUT) + '=.')\njobs = []", 1)
     script = temp / "compile.py"
@@ -822,6 +832,59 @@ def check(temp):
     print(f"ath11k core: {len(objects)} objects, {len(needed)} imports, 0 unresolved, 0 collisions. Host only.")
 
 
+
+def prepare_wlfw(mod: Path):
+    """Expose a narrow service lookup inside the private, pinned QRTR unit."""
+    source = mod / "src/nw_qrtr.c"
+    require(source.resolve() == mod.resolve() / "src/nw_qrtr.c", "Expected private QRTR source")
+    body = source.read_bytes()
+    require(hashlib.sha256(body).hexdigest() ==
+            "618f640b633b04a503c30ba1926e1c75714831dc8a8750a4eee9e49d6e497d37",
+            "Review QRTR service cache before changing the Wi-Fi module revision")
+    helper = ROOT / "board/gaokun3/native/GaokunWlfw.inc"
+    with TemporaryDirectory(dir=source.parent) as scratch:
+        staged = Path(scratch) / source.name
+        staged.write_bytes(body + b"\n" + helper.read_bytes())
+        staged.replace(source)
+
+
+def prepare_mhi_reload(mod: Path):
+    """Allow rearming the pre-image MMIO setup after a confirmed MHI reset."""
+    source = mod / "src/nw_mhi.c"
+    require(source.resolve() == mod.resolve() / "src/nw_mhi.c", "Expected private MHI source")
+    body = source.read_bytes()
+    require(hashlib.sha256(body).hexdigest() ==
+            "dc26c79b4468789ce90dafa3698e1085271e7667f5abffde3136546864b2ced4",
+            "Review pre-image setup before changing the Wi-Fi module revision")
+    anchor = b"void nw_mhi_pre_load(struct mhi_controller *c) {"
+    once = b"static int done; if (done) return; done = 1;"
+    require(body.count(anchor) == body.count(once) == 1, "Unexpected MHI preload guard")
+    body = body.replace(anchor, b"unsigned char nw_wifi_gaokun_preloaded;\n" + anchor)
+    body = body.replace(once, b"if (nw_wifi_gaokun_preloaded) return; nw_wifi_gaokun_preloaded = 1;")
+    with TemporaryDirectory(dir=source.parent) as scratch:
+        staged = Path(scratch) / source.name
+        staged.write_bytes(body)
+        staged.replace(source)
+
+
+def prepare_shadow_timer(mod: Path):
+    """Backport gaokun3-dev/linux-patches wifi/0013 by Akisaira to Linux 7.0.14."""
+    # Only replace the generated file. setup.py links it to the shared Linux cache.
+    source = mod / "out/ath11k-src/dp.c"
+    require(source.parent.resolve() == mod.resolve() / "out/ath11k-src",
+            "Expected a private ath11k staging directory")
+    body = source.read_bytes()
+    require(hashlib.sha256(body).hexdigest() == DP_SHA256,
+            "Review ath11k shadow timer stop semantics for this Linux revision")
+    anchor = b"\ttimer_delete_sync(&update_timer->timer);\n"
+    require(body.count(anchor) == 1, "Unexpected ath11k shadow timer cleanup")
+    fixed = body.replace(anchor, anchor + b"\tupdate_timer->started = false;\n")
+    with TemporaryDirectory(dir=source.parent) as scratch:
+        copy = Path(scratch) / "dp.c"
+        copy.write_bytes(fixed)
+        copy.replace(source)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--fetch", action="store_true", help="only prepare the pinned source cache")
@@ -848,6 +911,15 @@ def main():
         sp.run(["bash", "tools/prepare.sh"], cwd=mod, check=True)
         sp.run([sys.executable, "-B", overlay / "setup.py", mod, "--prepare"], check=True)
         adapt_core(mod)
+        prepare_shadow_timer(mod)
+        prepare_wlfw(mod)
+        # Compile the worker observer in the same ABI as the pinned ath11k driver.
+        state = ROOT / "board/gaokun3/native/GaokunAthState.c"
+        with (mod / "src11/nw_wifi.c").open("a") as unit:
+            if os.environ.get("GAOKUN_WLFW_RELOAD") == "1":
+                prepare_mhi_reload(mod)
+                unit.write("\n#define GAOKUN_WLFW_RELOAD 1\n")
+            unit.write("\n" + state.read_text())
         recipe(gts, temp)
         check(temp)
 

@@ -19,6 +19,11 @@
 #undef TARGET_OS_OSX
 #define TARGET_OS_OSX 1
 #include "GaokunNvmeBlock.h"
+#if GK3_MAIN
+#include "GaokunSmartDrain.h"
+static GaokunSmartDrain smartDrain{};
+static unsigned smartNapPhase();
+#endif
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOKitKeys.h>
@@ -39,6 +44,11 @@
 #include "GaokunUsbStore.h"
 #endif
 
+#if GK3_MAIN
+#include "GaokunSleepSnapshot.inc"
+#include "GaokunQueueSample.h"
+static GaokunQueueSample::Trace queueTrace{};
+#endif
 OSDefineMetaClassAndStructors(GaokunNvmeBlock, IOBlockStorageDevice)
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" {
@@ -97,6 +107,9 @@ Pcie::Trace dmaTrace = {};
 GaokunNvmeSmart::IdentifyPages gNvmeIdentifyPages = {};
 const char *prepareSmmu(GaokunNvme::Report &r);
 struct Bus {
+#if GK3_MAIN
+    bool observeDisk=false;
+#endif
     IOMemoryMap *window = nullptr;
     ~Bus() { if (window) window->release(); }
     bool map(uint32_t address, uint32_t length) {
@@ -112,6 +125,10 @@ struct Bus {
     void write(unsigned offset, uint32_t value) {
         reinterpret_cast<volatile uint32_t *>(window->getVirtualAddress())[offset / 4] = value;
         __asm__ volatile("dsb sy" ::: "memory");
+#if GK3_MAIN
+        if (observeDisk && (offset==0x1008 || offset==0x100c))
+            queueTrace.disk.record(offset==0x100c);
+#endif
     }
     void write64(unsigned offset, uint64_t value) {
         reinterpret_cast<volatile uint64_t *>(window->getVirtualAddress())[offset / 8] = value;
@@ -231,6 +248,9 @@ struct LogIO {
     void doorbell(unsigned off, unsigned value) const {
         logMMIO[off / 4] = value;
         __asm__ volatile("dsb sy" ::: "memory");
+#if GK3_MAIN
+        if (off==0x1010 || off==0x1014) queueTrace.log.record(off==0x1014);
+#endif
     }
 };
 
@@ -238,10 +258,25 @@ void setLogState(const char *state) {
     __atomic_store_n(&logState, state, __ATOMIC_RELEASE);
 }
 
-bool beginLog() {
+#if GK3_MAIN
+bool deferPeriodicLog();
+#endif
+bool beginLog(bool periodic = false) {
+#if !GK3_MAIN
+    (void)periodic;
+#endif
     if (!__atomic_load_n(&logging, __ATOMIC_ACQUIRE) ||
         __atomic_test_and_set(&recording, __ATOMIC_ACQUIRE)) return false;
-    if (__atomic_load_n(&logging, __ATOMIC_ACQUIRE)) return true;
+    if (__atomic_load_n(&logging, __ATOMIC_ACQUIRE)) {
+#if GK3_MAIN
+        if (periodic && gSleepIo.drain.armed() && deferPeriodicLog()) {
+            __atomic_clear(&recording, __ATOMIC_RELEASE);
+            return false;
+        }
+        gSleepIo.drain.startLog();
+#endif
+        return true;
+    }
     __atomic_clear(&recording, __ATOMIC_RELEASE);
     return false;
 }
@@ -252,6 +287,9 @@ void endLog(bool ok) {
         setLogState("io-error");
     }
     __atomic_store_n(&committed, journal.submitted, __ATOMIC_RELEASE);
+#if GK3_MAIN
+    gSleepIo.drain.endLog(ok);
+#endif
     __atomic_clear(&recording, __ATOMIC_RELEASE);
 }
 
@@ -333,7 +371,7 @@ extern "C" void gaokun_mount_summary(char *,size_t);
 extern "C" void gaokun_preempt_summary(char *,size_t);
 extern "C" void gaokun_log_tick(char (*rows)[96], unsigned count) {
     const uint64_t now = LogIO::ms();
-    if (!beginLog()) return;
+    if (!beginLog(true)) return;
     if (now - lastTick < 2000) { endLog(true); return; }
     lastTick = now;
     LogIO io{now + 200};
@@ -405,6 +443,9 @@ size_t panicFrames(char *out,size_t size,void *frame,uintptr_t caller) {
 }
 }
 
+#if GK3_MAIN
+static void napPanic(char *out,size_t cap);
+#endif
 extern "C" void gaokun_log_panic(const char *format, va_list *args, unsigned long caller) {
     if (__atomic_exchange_n(&firstPanic, 1, __ATOMIC_ACQ_REL) || !beginLog()) return;
     LogIO io{LogIO::ms() + 300};
@@ -420,6 +461,10 @@ extern "C" void gaokun_log_panic(const char *format, va_list *args, unsigned lon
     }
     size_t used=strlen(text);
     text[used++]='\n';
+#if GK3_MAIN
+    napPanic(text+used,sizeof(text)-used);
+    used+=strnlen(text+used,sizeof(text)-used);
+#endif
     used+=panicFrames(text+used,sizeof(text)-used,__builtin_frame_address(0),caller);
 #if GK3_USB_HOST
     gaokun_cover_panic(text+used,sizeof(text)-used);
@@ -531,7 +576,12 @@ struct NvmeSmartPoller {
 
     bool dueNow() const {
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
-        return active() && state.due(nvmeNowUs(), intervalUs);
+        if (!active() || !state.due(nvmeNowUs(), intervalUs)) return false;
+#if GK3_MAIN
+        if (gSleepIo.drain.running() || smartDrain.state() != GaokunSmartDrain::Idle ||
+            GaokunSmartDrain::paused(smartNapPhase())) return false;
+#endif
+        return true;
     }
 
     void sleep(IOLock *l, void *ev) const {
@@ -540,7 +590,13 @@ struct NvmeSmartPoller {
             return;
         }
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
-        const uint32_t ms = state.sleepMs(nvmeNowUs(), intervalUs);
+        uint32_t ms = state.sleepMs(nvmeNowUs(), intervalUs);
+#if GK3_MAIN
+        // A due but paused poll must neither spin nor miss rollback. A pending
+        // CQE still needs the normal 1 ms reap cadence until it is consumed.
+        if (!inFlight() && ms == 1 && (gSleepIo.drain.running() || GaokunSmartDrain::paused(smartNapPhase())))
+            ms = 250;
+#endif
         if (!ms) {
             IOLockSleep(l, ev, THREAD_UNINT);
             return;
@@ -553,6 +609,11 @@ struct NvmeSmartPoller {
     void finishTerminal(GaokunNvmeSmart::ReadStatus rc, uint32_t cqe,
                         const uint8_t *raw, uint64_t doneUs) {
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
+#if GK3_MAIN
+        smartDrain.finish(rc, state.pending.active);
+        if (smartDrain.state() == GaokunSmartDrain::Idle)
+            gSleepIo.drain.endAdmin();
+#endif
         const bool newlyHalted = state.noteResult(rc, doneUs, intervalUs);
         if (rc == GaokunNvmeSmart::ReadStatus::Ok && raw) {
             GaokunNvmeSmart::SmartSample sample{};
@@ -580,6 +641,13 @@ struct NvmeSmartPoller {
         const uint64_t now = nvmeNowUs();
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
         if (!state.due(now, intervalUs)) return;
+#if GK3_MAIN
+        if (!gSleepIo.drain.beginAdmin()) return;
+        if (!smartDrain.begin(smartNapPhase())) {
+            gSleepIo.drain.endAdmin();
+            return;
+        }
+#endif
         const auto rc = q.submitSmartLog(state.pending, now);
         if (rc != GaokunNvmeSmart::ReadStatus::Pending) {
             finishTerminal(rc, 0u, nullptr, nvmeNowUs());
@@ -642,6 +710,11 @@ const char *diagnose(GaokunNvme::Report &r, uint32_t *pages) {
     return GaokunNvme::probeGpt(*activeBus, r, pages);
 }
 
+#if GK3_MAIN
+// One internal root provider per boot. Never hold this lock during a wait.
+IOLock *napDeviceLock;
+GaokunNvmeBlock *napDevice;
+#endif
 bool internalPublished = false;
 bool externalPublished = false;
 bool storageDecided = false;
@@ -690,6 +763,12 @@ const char *publishVerifiedBlockDevice(QueueT &queue, GaokunNvme::Report &r,
            r.writeEnable ? 1U : 0U, r.writeSlot,
            (unsigned long long)r.writeStart, (unsigned long long)r.writeBlocks);
     storageReady();
+#if GK3_MAIN
+    if (isInternalNvme) {
+        napDevice=device;
+        __atomic_store_n(&napDeviceLock,IOLockAlloc(),__ATOMIC_RELEASE);
+    }
+#endif
     device->registerService(kIOServiceAsynchronous);
     if (isInternalNvme) {
         IOLock *lk = __atomic_load_n(&gNvmeWakeLock, __ATOMIC_ACQUIRE);
@@ -703,7 +782,7 @@ const char *publishVerifiedBlockDevice(QueueT &queue, GaokunNvme::Report &r,
             IOLockUnlock(lk);
         }
     }
-    const char *failure = device->serve(queue, requests, servedReadBytes, servedWriteBytes, smart);
+    const char *failure = device->serve(queue, requests, servedReadBytes, servedWriteBytes, smart, isInternalNvme);
     if (isInternalNvme) {
         if (IOLock *lk = __atomic_load_n(&gNvmeWakeLock, __ATOMIC_ACQUIRE)) {
             IOLockLock(lk);
@@ -716,6 +795,13 @@ const char *publishVerifiedBlockDevice(QueueT &queue, GaokunNvme::Report &r,
     __atomic_store_n(&publishedEspSlot, 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&gk_storage_verified, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&GkImages::provider, (IOService *)nullptr, __ATOMIC_RELEASE);
+#if GK3_MAIN
+    if (isInternalNvme && napDeviceLock) {
+        IOLockLock(napDeviceLock);
+        napDevice=nullptr;
+        IOLockUnlock(napDeviceLock);
+    }
+#endif
     device->terminate();
     device->release();
     return failure;
@@ -740,7 +826,14 @@ const char *publish(GaokunNvme::Report &r, uint32_t *pages) {
             __atomic_clear(&recording, __ATOMIC_RELEASE);
         }
     } lifetime;
-    return publishVerifiedBlockDevice(queue, r, "GaokunNVMe", true, &smart, smartArg != 0u);
+#if GK3_MAIN
+    activeBus->observeDisk=true;
+#endif
+    const auto result=publishVerifiedBlockDevice(queue, r, "GaokunNVMe", true, &smart, smartArg != 0u);
+#if GK3_MAIN
+    activeBus->observeDisk=false;
+#endif
+    return result;
 }
 
 } // namespace
@@ -1554,6 +1647,552 @@ extern "C" uint32_t gaokun_wifi_smmu_status(uint32_t *outEvtProd, uint32_t befor
     const uint32_t gerr = bus.read(0x60U);
     const uint32_t ack = bus.read(0x64U);
     return (gerr == UINT32_MAX || ack == UINT32_MAX) ? UINT32_MAX : (gerr ^ ack);
+}
+#endif
+
+#if GK3_MAIN
+namespace {
+struct DrainClock {
+    uint64_t hz;
+    bool ready() const {
+        return hz == 19200000 &&
+               __atomic_load_n(&internalPublished, __ATOMIC_ACQUIRE) &&
+               __atomic_load_n(&gk_storage_verified, __ATOMIC_ACQUIRE) &&
+               __atomic_load_n(&logging, __ATOMIC_ACQUIRE);
+    }
+    uint64_t us() const {
+        uint64_t ticks;
+        // Darwin's assembler treats a semicolon as a comment. Keep MRS on its own line.
+        __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(ticks) :: "memory");
+        return (ticks / hz) * 1000000u + ((ticks % hz) * 1000000u) / hz;
+    }
+    void wait() const { IOSleep(2); }
+    void waitOne() const { IOSleep(1); }
+};
+bool deferPeriodicLog() {
+    DrainClock clock{19200000};
+    return gSleepIo.drain.deferPeriodic(clock);
+}
+} // namespace
+
+// Use the same absolute counter as the sleep ticket, not mach_absolute_time.
+static unsigned smartNapPhase() {
+    return gNap.phase(DrainClock{19200000}.us());
+}
+
+extern "C" int gaokun_pon_request(int);
+extern "C" int gaokun_pon_nap_ready(void);
+extern "C" unsigned gaokun_nap_seconds(void);
+extern "C" unsigned gaokun_nap_enabled(void);
+extern "C" int gaokun_nap_arm(void);
+extern "C" int gaokun_nap_policy(int software, int finalCheck);
+extern "C" int gaokun_nap_queue(void);
+extern "C" int gaokun_nap_continue(void);
+extern "C" void gaokun_nap_pm(unsigned error);
+static uint32_t gNapChecks, gNapLastError, gNapContinued;
+// Panic path. Read only counters and the executing core affinity, with no
+// allocation, waits or hardware transactions. The phase may be from the last
+// sleep until the boot core enters its wait, so record both cycle counters.
+static void napPanic(char *out,size_t cap) {
+    const auto cycle=__atomic_load_n(&gNapContinued,__ATOMIC_ACQUIRE);
+    if (!cycle || cap<256) return;
+    const auto &s=armcpu_sleep_stats;
+    uint64_t mpidr;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    snprintf(out,cap,"NAP cpu=%x cycle=%u state=%u phase=%u entries=%u hqsi=%x/%x/%x/%x first=%x offcall=%x aff=%x/%x offerr=%u unarmed=%u irq=%u\n",
+        unsigned(mpidr&0xffff),cycle,gNap.phase(0),s.phase,s.entries,
+        napMask(0),napMask(1),napMask(2),napMask(3),napMask(4),napMask(5),napMask(6),napMask(7),
+        s.cpu_off_failures,s.unarmed,s.last_intid);
+}
+
+extern "C" int gaokun_nap_enter(void);
+extern "C" void gaokun_nap_finish(void);
+extern "C" int gaokun_nap_read(char *,size_t);
+
+extern "C" int gaokun_pon_recycle(int timer);
+extern "C" int gaokun_nap_timer_returned(void);
+extern "C" int gaokun_nap_recycle(void);
+extern "C" int gaokun_nap_recycle(void) {
+    unsigned rounds=0;
+    if (!PE_parse_boot_argn("gkr",&rounds,sizeof(rounds)) || (rounds!=3 && rounds!=4) ||
+        !gaokun_nap_enabled() || gNap.phase(0)!=GaokunNap::Returned) return -1;
+    const auto &s=armcpu_sleep_stats;
+    const unsigned entries=s.entries;
+    return gNap.recycle(entries,[&] {
+        if (s.phase!=5 || s.unarmed || s.cpu_off_failures || s.masked || s.spurious ||
+            armcpu_quiesce_calls!=entries*8 || armcpu_halt_calls!=entries*8 ||
+            !s.asleep_ticks || armcpu_smp_running!=7 || !armcpu_cpu_init_completed ||
+            !DrainClock{19200000}.ready() || !gSleepIo.drain.idle() ||
+            gSleepIo.drain.failed() || gSleepIo.drain.flushTicket() ||
+            gSleepIo.get(gSleepIo.failed) ||
+            __atomic_load_n(&gNapLastError,__ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&gNapContinued,__ATOMIC_ACQUIRE)!=entries) return false;
+        for (unsigned i=0;i<8;i++)
+            if (!armcpu_core_timer[i] || armcpu_smp_fail[i] || (i && armcpu_smp_step[i]!=7))
+                return false;
+        if (gaokun_nap_seconds()==3)
+            return s.last_reason==ArmcpuWakeTimer && s.last_intid==27 &&
+                   s.asleep_ticks>=57600000 && s.asleep_ticks<76800000 && !gaokun_pon_request(0);
+        const unsigned seconds=gaokun_nap_seconds();
+        if (seconds!=20 && seconds!=120) return false;
+        const uint64_t deadline=uint64_t(seconds)*19200000u;
+        if (s.last_reason==ArmcpuWakeTimer)
+            return s.last_intid==27 && s.asleep_ticks>=deadline &&
+                   s.asleep_ticks<deadline+19200000u && gaokun_pon_recycle(1);
+        return s.last_reason==ArmcpuWakeSource && s.last_intid==513 &&
+               s.asleep_ticks<deadline && gaokun_pon_recycle(0);
+    },rounds==4) ? 0 : -1;
+}
+
+// Called by the button worker with interrupts enabled. Acquire the
+// completed return before reading the boot CPU's published wake data.
+extern "C" int gaokun_nap_timer_returned(void) {
+    if (gNap.phase(0)!=GaokunNap::Returned) return 0;
+    const auto &s=armcpu_sleep_stats;
+    return s.phase==5 && s.entries==gNap.previous()+1 &&
+           s.last_reason==ArmcpuWakeTimer && s.last_intid==27;
+}
+
+extern "C" int gaokun_alarm_action(int);
+static bool alarmAllowsSleep() {
+    const int state=gaokun_alarm_action(0)&255;
+    return state==0 || state==3 || state==5;
+}
+static bool gaokun_nap_ready() {
+    const auto &s=armcpu_sleep_stats;
+    return gaokun_nap_enabled() && smartDrain.ready(NvmeSmartPoller::quiesced()) &&
+        arm64_platform_sleep_hook && alarmAllowsSleep() &&
+        armcpu_smp_conduit==1 && armcpu_smp_running==7 && armcpu_cpu_init_completed &&
+        ((gaokun_nap_seconds()==20 || gaokun_nap_seconds()==120) ? gaokun_pon_nap_ready() : !gaokun_pon_request(0)) &&
+        s.entries==gNap.previous() && !s.unarmed && !s.cpu_off_failures &&
+        s.phase==(s.entries ? 5u : 0u) &&
+        DrainClock{19200000}.ready() && !gSleepIo.drain.failed();
+}
+
+extern "C" int gaokun_nap_arm(void) {
+    if (!gaokun_nap_ready() || !gSleepIo.drain.idle()) return -1;
+    for (unsigned i=0;i<8;i++) {
+        if (!armcpu_core_timer[i] || armcpu_smp_fail[i] || (i && armcpu_smp_step[i]!=7))
+            return -1;
+    }
+    return gNap.arm(DrainClock{19200000}.us()) ? 0 : -1;
+}
+extern "C" int gaokun_nap_native(void);
+extern "C" int gaokun_nap_begin(void);
+extern "C" void gaokun_nap_end(void);
+static thread_t napOwner;
+static unsigned napStage;
+
+// The HID worker borrows the existing software-sleep admission slot only
+// during the bounded status checks. Never issue USB I/O in the PM gate.
+extern "C" unsigned gaokun_cover_epoch(void);
+extern "C" unsigned gaokun_cover_returned(void);
+extern "C" bool gaokun_cover_claim(unsigned);
+extern "C" void gaokun_cover_release(void);
+extern "C" unsigned gaokun_cover_epoch(void) {
+    return __atomic_load_n(&gNapContinued,__ATOMIC_ACQUIRE);
+}
+extern "C" unsigned gaokun_cover_returned(void) {
+    return gNap.phase(0)==GaokunNap::Returned ? gaokun_cover_epoch() : 0;
+}
+extern "C" void gaokun_cover_release(void) {
+    __atomic_store_n(&napOwner,THREAD_NULL,__ATOMIC_RELEASE);
+}
+extern "C" bool gaokun_cover_claim(unsigned epoch) {
+    thread_t empty=THREAD_NULL;
+    if(!epoch || !gaokun_nap_native() ||
+       !__atomic_compare_exchange_n(&napOwner,&empty,current_thread(),false,
+                                    __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return false;
+    const auto &s=armcpu_sleep_stats;
+    if(gaokun_cover_returned()==epoch && gNap.previous()+1==epoch &&
+       s.entries==epoch && s.phase==5 && !s.cpu_off_failures && !s.unarmed &&
+       !s.spurious && !s.masked && s.asleep_ticks && armcpu_smp_running==7 &&
+       !__atomic_load_n(&gNapLastError,__ATOMIC_ACQUIRE) &&
+       ((s.last_reason==ArmcpuWakeTimer && s.last_intid==27) ||
+        (s.last_reason==ArmcpuWakeSource && s.last_intid==513)))return true;
+    gaokun_cover_release();
+    return false;
+}
+
+extern "C" int gaokun_nap_native(void) {
+    unsigned mode=0;
+    return PE_parse_boot_argn("gkr",&mode,sizeof(mode)) && mode==4 && gaokun_nap_enabled();
+}
+
+// Serialize this diagnostic with both sleep preparation and cover recovery.
+// A failed observation must leave the current nap phase untouched.
+extern "C" int gaokun_display_scan(char *,size_t);
+extern "C" int gaokun_scan_read(char *,size_t);
+extern "C" int gaokun_scan_read(char *text,size_t cap) {
+    thread_t empty=THREAD_NULL;
+    if (!gaokun_nap_native() ||
+        !__atomic_compare_exchange_n(&napOwner,&empty,current_thread(),false,
+                                     __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return 0;
+    const auto phase=gNap.phase(0);
+    const int n=(phase==GaokunNap::Idle || phase==GaokunNap::Returned)
+        ? gaokun_display_scan(text,cap) : 0;
+    __atomic_store_n(&napOwner,THREAD_NULL,__ATOMIC_RELEASE);
+    return n;
+}
+
+extern "C" int gaokun_display_dark(char *,size_t);
+extern "C" int gaokun_dark_read(char *,size_t);
+extern "C" int gaokun_dark_read(char *text,size_t cap) {
+    thread_t empty=THREAD_NULL;
+    if (!gaokun_nap_native() ||
+        !__atomic_compare_exchange_n(&napOwner,&empty,current_thread(),false,
+                                     __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return 0;
+    const auto phase=gNap.phase(0);
+    const int n=(phase==GaokunNap::Idle || phase==GaokunNap::Returned)
+        ? gaokun_display_dark(text,cap) : 0;
+    __atomic_store_n(&napOwner,THREAD_NULL,__ATOMIC_RELEASE);
+    return n;
+}
+
+#include "GaokunPark.h"
+static GaokunPark displayPark{};
+static unsigned parkDeferrals,parkReturns;
+extern "C" unsigned gaokun_pulse_display(bool,bool);
+extern "C" bool gaokun_panel_requested(void);
+extern "C" bool gaokun_park_wait(void);
+extern "C" bool gaokun_park_wait(void) {
+    // Running in a dedicated thread, never inside the PM workloop or the
+    // single-CPU callback. IRQ-disabled entry only claims an atomic token.
+    DrainClock clock{19200000};
+    const auto start=clock.us();
+    displayPark.ready();
+    for(unsigned i=0;i<6000;++i) {
+        const auto phase=gNap.phase(clock.us());
+        if(phase==GaokunNap::Returned && displayPark.entered())return true;
+        const auto error=__atomic_load_n(&gNapLastError,__ATOMIC_ACQUIRE);
+        if(displayPark.stop(clock.us()-start,gaokun_panel_requested() ||
+            phase==GaokunNap::Rejected || phase==GaokunNap::Expired ||
+            GaokunPark::cancelForPM(error,phase==GaokunNap::Queued)))return false;
+        clock.wait();
+    }
+    return false;
+}
+
+static unsigned pulsePerform(int value) {
+    thread_t empty=THREAD_NULL;
+    if(!gaokun_nap_native() || !__atomic_compare_exchange_n(&napOwner,&empty,current_thread(),false,
+                                                            __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return 3;
+    const auto phase=gNap.phase(0);
+    const bool park=value==91;
+    // Only napPrepareDemand retires the previous sleep, after all CPU,
+    // storage and PON checks. A new worker cannot claim its predecessor's
+    // return because claim() runs only in the next CPU sleep entry.
+    const bool usable=phase==GaokunNap::Idle || phase==GaokunNap::Returned;
+    const auto completed=__atomic_load_n(&parkReturns,__ATOMIC_ACQUIRE);
+    const bool sequence=phase==GaokunNap::Idle ? !gNap.previous() && !completed :
+        gNap.previous()+1==completed;
+    const bool allowed=usable && (!park || (sequence && GaokunPark::supports(gaokun_nap_seconds()) &&
+        !__atomic_load_n(&gNapLastError,__ATOMIC_ACQUIRE)));
+    // The PM requester needs napOwner to arm the normal storage/CPU path.
+    // While Starting, displayPark itself excludes new demand.
+    if(park)__atomic_store_n(&napOwner,THREAD_NULL,__ATOMIC_RELEASE);
+    const auto result=allowed ? gaokun_pulse_display(value!=1,park) : 3u;
+    if(!park)__atomic_store_n(&napOwner,THREAD_NULL,__ATOMIC_RELEASE);
+    return result;
+}
+static void parkWorker(void *,wait_result_t) {
+    const unsigned result=pulsePerform(91);
+    if(GaokunPark::resumed(result))__atomic_fetch_add(&parkReturns,1u,__ATOMIC_RELEASE);
+    displayPark.complete(result);
+    thread_terminate(current_thread());
+}
+extern "C" int gaokun_pulse_request(int);
+extern "C" int gaokun_pulse_request(int value) {
+    if(!value)return int(displayPark.load());
+    if(!displayPark.begin(value))return -1;
+    if(value==91) {
+        thread_t thread=THREAD_NULL;
+        if(kernel_thread_start(parkWorker,nullptr,&thread)!=KERN_SUCCESS) {
+            displayPark.complete(3);
+            return -1;
+        }
+        thread_deallocate(thread);
+        return 0;
+    }
+    const auto result=pulsePerform(value);
+    displayPark.complete(result);
+    return int(result);
+}
+
+#include "GaokunRpmhRead.inc"
+#include "GaokunRscSleep.inc"
+#include "GaokunRscEdge.inc"
+
+// Only the explicit root desktop test can request this bounded pause.
+// The actual CPU suspend and wake paths never wait for a worker.
+extern "C" int gaokun_ath_hold(int);
+extern "C" int gaokun_wifi_hold_request(int);
+extern "C" int gaokun_wifi_hold_request(int mode) {
+    if (!mode) return gaokun_ath_hold(0);
+    thread_t empty=THREAD_NULL;
+    if (mode!=1 || !gaokun_nap_native() ||
+        !__atomic_compare_exchange_n(&napOwner,&empty,current_thread(),false,
+                                     __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return -1;
+    const bool ok=gNap.phase(0)==GaokunNap::Idle && !gNap.previous() &&
+        !gaokun_alarm_action(0) && gaokun_desktop_live() && gaokun_ath_hold(1)==0;
+    __atomic_store_n(&napOwner,THREAD_NULL,__ATOMIC_RELEASE);
+    return ok ? 0 : -1;
+}
+extern "C" int gaokun_ath_drain(int);
+extern "C" int gaokun_wifi_drain_request(int);
+extern "C" int gaokun_wifi_drain_request(int mode) {
+    if (!mode || mode==6) return gaokun_ath_drain(mode);
+    thread_t empty=THREAD_NULL;
+    if ((mode<1 || mode>5) || !gaokun_nap_native() ||
+        !__atomic_compare_exchange_n(&napOwner,&empty,current_thread(),false,
+                                     __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return -1;
+    const bool ok=gNap.phase(0)==GaokunNap::Idle && !gNap.previous() &&
+        (mode==5 ? (gaokun_alarm_action(0)&255)==3 : !gaokun_alarm_action(0)) &&
+        gaokun_desktop_live() && gaokun_ath_drain(mode)==0;
+    __atomic_store_n(&napOwner,THREAD_NULL,__ATOMIC_RELEASE);
+    return ok ? 0 : -1;
+}
+#include "GaokunPciePolicy.inc"
+extern "C" int gaokun_alarm_snapshot(char *,size_t);
+extern "C" int gaokun_alarm_read(char *,size_t);
+extern "C" int gaokun_alarm_read(char *text, size_t cap) {
+    thread_t empty = THREAD_NULL;
+    if (!gaokun_nap_native() ||
+        !__atomic_compare_exchange_n(&napOwner, &empty, current_thread(), false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
+    const auto phase = gNap.phase(0);
+    const int n = (phase == GaokunNap::Idle || phase == GaokunNap::Returned)
+        ? (gaokun_desktop_live() ? gaokun_alarm_snapshot(text, cap) : 0) : 0;
+    __atomic_store_n(&napOwner, THREAD_NULL, __ATOMIC_RELEASE);
+    return n;
+}
+
+
+extern "C" int gaokun_alarm_request(int);
+extern "C" int gaokun_alarm_request(int mode) {
+    if (!mode) return gaokun_alarm_action(0);
+    thread_t empty=THREAD_NULL;
+    if (!gaokun_nap_native() || gaokun_nap_seconds()!=120 ||
+        !__atomic_compare_exchange_n(&napOwner,&empty,current_thread(),false,
+                                     __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return -1;
+    const int rc=(gNap.phase(0)==GaokunNap::Idle && !gaokun_pon_request(0) &&
+        !gNap.previous() && gaokun_desktop_live()) ? gaokun_alarm_action(mode) : -1;
+    __atomic_store_n(&napOwner,THREAD_NULL,__ATOMIC_RELEASE);
+    return rc;
+}
+
+static bool napPonStep(int mode,int expected) {
+    if (gaokun_pon_request(mode)) return false;
+    for (unsigned i=0;i<100;i++) {
+        IOSleep(5);
+        if (gaokun_pon_request(0)==expected) return true;
+    }
+    return false;
+}
+
+static bool napPostFlush() {
+    auto *lock=__atomic_load_n(&napDeviceLock,__ATOMIC_ACQUIRE);
+    if (!lock) return false;
+    IOLockLock(lock);
+    const bool posted=napDevice && napDevice->postSleepFlush();
+    IOLockUnlock(lock);
+    return posted;
+}
+
+static bool napPrepareDemand() {
+    __atomic_store_n(&napStage,1u,__ATOMIC_RELAXED);
+    // The dedicated SMART completion wait below has its own longer budget.
+    for (unsigned i=0;i<100 && !gSleepIo.drain.blockIdle();i++) IOSleep(1);
+    if (!gSleepIo.drain.blockIdle()) return false;
+    if (gNap.phase(0)==GaokunNap::Returned && gaokun_nap_recycle()) return false;
+    if (gNap.phase(0)!=GaokunNap::Idle) return false;
+    if ((gaokun_nap_seconds()==20 || gaokun_nap_seconds()==120) && !gaokun_pon_nap_ready()) {
+        __atomic_store_n(&napStage,2u,__ATOMIC_RELAXED);
+        // PON Checked (owner, gate, parent) then direct listener armed.
+        if (!gaokun_pon_request(0) && !napPonStep(1,(25<<16)|4)) return false;
+        if (gaokun_pon_request(0)!=((25<<16)|4) || !napPonStep(5,(1<<16)|3)) return false;
+    }
+    // An explicit alarm request must finish programming before PM admission.
+    for (unsigned i=0;i<100 && (gaokun_alarm_action(0)&255)==4;++i) IOSleep(5);
+    __atomic_store_n(&napStage,3u,__ATOMIC_RELAXED);
+    // Wait outside the PM gate. Never cancel an outstanding admin command
+    // or treat the shutdown-only quiesce flag as a completion.
+    for (unsigned i=0; i<GaokunNvmeSmart::kSmartTimeoutMs+50 && smartDrain.state()==GaokunSmartDrain::Pending; ++i)
+        IOSleep(1);
+    if (!gaokun_nap_ready()) return false;
+    for (unsigned retry=0;retry<4;retry++) {
+        __atomic_store_n(&napStage,4u,__ATOMIC_RELAXED);
+        if (!napPostFlush()) { IOSleep(5); continue; }
+        __atomic_store_n(&napStage,5u,__ATOMIC_RELAXED);
+        for (unsigned i=0;i<200 && !gSleepIo.drain.idle();i++) IOSleep(1);
+        if (!gSleepIo.drain.idle()) return false;
+        if (!gaokun_nap_arm()) return true;
+        gNap.cancelPreparation();
+    }
+    return false;
+}
+
+extern "C" void gaokun_nap_end(void) {
+    gNap.cancelPreparation();
+    __atomic_store_n(&napOwner,THREAD_NULL,__ATOMIC_RELEASE);
+}
+
+extern "C" int gaokun_nap_begin(void) {
+    thread_t empty=THREAD_NULL;
+    if (!__atomic_compare_exchange_n(&napOwner,&empty,current_thread(),false,
+                                      __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return 0;
+    if (!displayPark.admit() || !napPrepareDemand()) {
+        gaokun_nap_end();
+        return 0;
+    }
+    __atomic_store_n(&napStage,6u,__ATOMIC_RELAXED);
+    return 1;
+}
+
+extern "C" int gaokun_nap_policy(int software,int finalCheck) {
+    return software && gaokun_nap_ready() &&
+        gNap.allows(DrainClock{19200000}.us(),true,finalCheck!=0);
+}
+extern "C" int gaokun_nap_queue(void) {
+    if (gaokun_nap_native() && __atomic_load_n(&napOwner,__ATOMIC_ACQUIRE)!=current_thread()) return 0;
+    return gaokun_nap_ready() && gSleepIo.drain.idle() && gNap.queue(DrainClock{19200000}.us());
+}
+extern "C" void gaokun_nap_pm(unsigned error) {
+    if(error==5 && gNap.phase(0)==GaokunNap::Queued)
+        __atomic_fetch_add(&parkDeferrals,1u,__ATOMIC_RELAXED);
+    __atomic_store_n(&gNapLastError,error,__ATOMIC_RELEASE);
+    __atomic_fetch_add(&gNapChecks,1u,__ATOMIC_RELAXED);
+}
+extern "C" int gaokun_nap_continue(void) {
+    if (!gaokun_nap_ready() || !gNap.continueSleep(DrainClock{19200000}.us())) return 0;
+    for (auto &mask : gaokun_nap_masks) __atomic_store_n(&mask,0u,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&gNapContinued,1u,__ATOMIC_RELEASE);
+    return 1;
+}
+extern "C" int gaokun_nap_enter(void) {
+    const DrainClock clock{19200000};
+    const bool held = gaokun_nap_ready() && gSleepIo.drain.beginNap();
+    const bool entered = gNap.enter(clock.us(), held && displayPark.claim());
+    if (held && !entered) gSleepIo.drain.endNap(false);
+    return entered;
+}
+extern "C" void gaokun_nap_finish(void) {
+    gSleepIo.drain.endNap(true);
+    gNap.finish();
+}
+extern "C" int gaokun_nap_read(char *text,size_t cap) {
+    const auto &s=armcpu_sleep_stats;
+    const int n=snprintf(text,cap,
+        "v=2 enabled=%u state=%u dirty=%u idle=%u intid=%u spurious=%u masked=%u parked=%u deferred=%u checks=%u err=%u continued=%u seconds=%u previous=%u stage=%u",
+        gaokun_nap_enabled(),gNap.phase(DrainClock{19200000}.us()),unsigned(gNap.dirty()),
+        unsigned(gSleepIo.drain.idle()),s.last_intid,s.spurious,s.masked,
+        __atomic_load_n(&parkReturns,__ATOMIC_ACQUIRE),__atomic_load_n(&parkDeferrals,__ATOMIC_RELAXED),
+        __atomic_load_n(&gNapChecks,__ATOMIC_RELAXED),__atomic_load_n(&gNapLastError,__ATOMIC_RELAXED),
+        __atomic_load_n(&gNapContinued,__ATOMIC_ACQUIRE),gaokun_nap_seconds(),gNap.previous(),
+        __atomic_load_n(&napStage,__ATOMIC_RELAXED));
+    return n>0 && size_t(n)<cap ? n+1 : 0;
+}
+
+static __attribute__((noinline)) bool gaokun_flush_begin() {
+    DrainClock clock{19200000};
+    return gSleepIo.drain.beginFlush(clock);
+}
+
+static __attribute__((noinline)) void gaokun_flush_end(bool ok) {
+    DrainClock clock{19200000};
+    if (gSleepIo.drain.endFlush(clock,ok)==GaokunSleepDrain::Quiet && gaokun_nap_ready())
+        (void)gNap.prepare(clock.us());
+}
+
+extern "C" int gaokun_flush_check(void);
+extern "C" int gaokun_flush_check(void) {
+    DrainClock clock = {};
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(clock.hz));
+    return gSleepIo.drain.requestFlush(clock) ? 0 : -1;
+}
+
+extern "C" int gaokun_flush_read(char *, size_t);
+extern "C" int gaokun_flush_read(char *text, size_t cap) {
+    using D = GaokunSleepDrain;
+    const auto &d = gSleepIo.drain;
+    const uint64_t ticket=d.flushTicket();
+    const int n = snprintf(text, cap,
+        "v=1 ticket=%u flushed=%u held=%u interrupted=%u timeout=%u failed=%u busy=%u offline=%u",
+        ticket==UINT64_MAX ? 2u : unsigned(ticket!=0), d.flushed(), d.flushTotal(D::Quiet),
+        d.flushTotal(D::Interrupted), d.flushTotal(D::Timeout), d.flushTotal(D::Failed),
+        d.flushTotal(D::Busy), d.flushTotal(D::Offline));
+    return n > 0 && size_t(n) < cap ? n+1 : 0;
+}
+
+static void gaokun_pause_dispatch() {
+    DrainClock clock{19200000};
+    gSleepIo.drain.beforeDispatch(clock);
+}
+
+extern "C" void gaokun_pause_check(void);
+extern "C" void gaokun_pause_check(void) {
+    DrainClock clock = {};
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(clock.hz));
+    (void)gSleepIo.drain.pauseProbe(clock);
+}
+
+extern "C" int gaokun_pause_read(char *, size_t);
+extern "C" int gaokun_pause_read(char *text, size_t cap) {
+    using D = GaokunSleepDrain;
+    const auto &d = gSleepIo.drain;
+    const int n = snprintf(text, cap,
+        "v=1 armed=%u held=%u interrupted=%u timeout=%u failed=%u busy=%u offline=%u "
+        "delayed=%u resumed=%u deferred=%u",
+        unsigned(d.armed()), d.pauseTotal(D::Quiet), d.pauseTotal(D::Interrupted),
+        d.pauseTotal(D::Timeout), d.pauseTotal(D::Failed), d.pauseTotal(D::Busy),
+        d.pauseTotal(D::Offline), d.delayed(), d.resumed(), d.deferred());
+    return n > 0 && size_t(n) < cap ? n+1 : 0;
+}
+
+extern "C" void gaokun_drain_check(void);
+extern "C" void gaokun_drain_check(void) {
+    DrainClock clock = {};
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(clock.hz));
+    (void)gSleepIo.drain.probe(clock);
+}
+
+// Diagnostic snapshot only. Admission checks the live state on the worker.
+extern "C" int gaokun_smart_pm_read(char *,size_t);
+extern "C" int gaokun_smart_pm_read(char *text,size_t cap) {
+    const unsigned state = smartDrain.state();
+    const auto &d = gSleepIo.drain;
+    const int n = snprintf(text, cap, "v=2 state=%u completed=%u paused=%u shutdown=%u "
+        "admin=%u clean=%u interrupted=%u",
+        state, smartDrain.completions(), unsigned(GaokunSmartDrain::paused(smartNapPhase())),
+        unsigned(NvmeSmartPoller::quiesced()), unsigned(d.adminActive()), d.cleanNaps(), d.interruptedNaps());
+    return n > 0 && size_t(n) < cap ? n+1 : 0;
+}
+
+extern "C" int gaokun_queues_read(char *,size_t);
+extern "C" int gaokun_queues_read(char *text,size_t cap) {
+    uint64_t a=0,b=0;
+    const bool taken=queueTrace.snapshot(a,b);
+    const auto disk=queueTrace.disk.load(),log=queueTrace.log.load();
+    const int n=snprintf(text,cap,
+        "v=1 disk=%u/%u log=%u/%u taken=%u disk_at_sleep=%u/%u log_at_sleep=%u/%u log_error=%u",
+        unsigned(disk),unsigned(disk>>32),unsigned(log),unsigned(log>>32),unsigned(taken),
+        unsigned(a),unsigned(a>>32),unsigned(b),unsigned(b>>32),
+        __atomic_load_n(&journal.lastFailure,__ATOMIC_ACQUIRE));
+    return n>0 && size_t(n)<cap ? n+1 : 0;
+}
+
+extern "C" int gaokun_drain_read(char *, size_t);
+extern "C" int gaokun_drain_read(char *text, size_t cap) {
+    using D = GaokunSleepDrain;
+    const auto &d = gSleepIo.drain;
+    const int n = snprintf(text, cap,
+        "v=1 block=%u journal=%u enabled=%u commits=%u running=%u fault=%u "
+        "quiet=%u interrupted=%u timeout=%u failed=%u busy=%u offline=%u",
+        d.blocks(), unsigned(d.logging()), unsigned(__atomic_load_n(&logging, __ATOMIC_ACQUIRE)),
+        __atomic_load_n(&committed, __ATOMIC_ACQUIRE), unsigned(d.running()), unsigned(d.failed()),
+        d.total(D::Quiet), d.total(D::Interrupted), d.total(D::Timeout), d.total(D::Failed),
+        d.total(D::Busy), d.total(D::Offline));
+    return n > 0 && size_t(n) < cap ? n+1 : 0;
 }
 #endif
 
