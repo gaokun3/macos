@@ -32,4 +32,33 @@ struct Discovery {
         return Scan;
     }
 };
+
+// Re-arm only after the dispatcher has actually closed the netdev and
+// stopped ath11k. A power ioctl alone can advance the station state before
+// dev_open finishes. A scan or join started by the OS takes precedence.
+struct Reopen {
+    bool closed=false;
+    unsigned ready=0;
+    Discovery discovery{};
+    unsigned scansAtClose=0;
+    Discovery::Action step(unsigned long long now,bool off,bool idle,
+                           unsigned flags,unsigned scans,bool pending) {
+        if(off && flags==9) {
+            closed=true;
+            discovery={};
+            scansAtClose=scans;
+            return Discovery::None;
+        }
+        if(!closed || off)return Discovery::None;
+        if(!idle || scans!=scansAtClose) {
+            closed=false;
+            return Discovery::None;
+        }
+        if(pending || flags!=7)return Discovery::None;
+        const auto action=discovery.step(now,true,true,true,0);
+        if(action==Discovery::Ready)++ready;
+        if(discovery.done)closed=false;
+        return action;
+    }
+};
 }

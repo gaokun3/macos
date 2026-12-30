@@ -56,7 +56,7 @@
      uint32_t hwVer[2];
      uint32_t initCtrl[2];
      uint32_t initDma[2];
-@@ -108,12 +113,15 @@
+@@ -108,12 +113,17 @@
      uint32_t lastIntr[2];
      uint32_t lastSt0[2];
      uint32_t lastAck[2];
@@ -66,6 +66,8 @@
  BlState gBl = {};
 +// Sleepable exclusion against CoreBrightness. Never hold scan_gate during DCS.
 +IOLock *gPanelLock;
++// Reserve the dark panel without carrying an IOLock across system sleep.
++static unsigned gPanelPark; // 0 free, 1 reserved, 2 brightness requested
 +GaokunPanelRate::Report gAdopt;
  // Newest brightness request from CoreBrightness: (1<<63) | (goal<<16) | fadeMs
  volatile uint64_t gRequest = 0;
@@ -73,7 +75,7 @@
  
  uint32_t rd32(volatile uint32_t *base, uint32_t off) {
      return base[off / 4U];
-@@ -140,10 +148,38 @@
+@@ -140,10 +150,38 @@
      uint32_t ctrl;
      uint32_t dmaCtrl;
      uint32_t trigCtrl;
@@ -113,7 +115,7 @@
      DsiSavedState saved[2] = {};
      bool armed[2] = {};
  
-@@ -154,6 +190,7 @@
+@@ -154,6 +192,7 @@
          saved[i].ctrl = rd32(dsi, kRegCtrl);
          saved[i].dmaCtrl = rd32(dsi, kRegCmdDmaCtrl);
          saved[i].trigCtrl = rd32(dsi, kRegTrigCtrl);
@@ -121,7 +123,7 @@
          saved[i].intrCtrl = rd32(dsi, kRegIntrCtrl);
  
          // Preserve active Video Mode, lanes, and clock; only add CMD_MODE_EN | ENABLE.
-@@ -161,8 +198,7 @@
+@@ -161,8 +200,7 @@
  
          // BIT(28) = EMBED_MODE: DSI controller reads the 4-byte MSM packet header from TPG FIFO.
          uint32_t dmaCtrl = saved[i].dmaCtrl | kCmdDmaEmbedMode;
@@ -131,7 +133,7 @@
          wr32(dsi, kRegCmdDmaCtrl, dmaCtrl);
  
          wr32(dsi, kRegTrigCtrl, (saved[i].trigCtrl & ~kTrigDmaMask) | kTrigDmaSw);
-@@ -177,6 +213,10 @@
+@@ -177,6 +215,10 @@
          wr32(dsi, kRegTpgCtrl, kTpgDmaFifoEnable);
          wr32(dsi, kRegTpgDmaInitVal, w0);
          wr32(dsi, kRegTpgDmaInitVal, w1);
@@ -142,7 +144,7 @@
          wr32(dsi, kRegDmaLen, dmaLen);
          armed[i] = true;
      }
-@@ -206,7 +246,7 @@
+@@ -206,7 +248,7 @@
          gBl.lastSt0[i] = rd32(dsi, kRegStatus0);
          gBl.lastAck[i] = rd32(dsi, kRegAckErrStatus);
  
@@ -151,7 +153,7 @@
              gBl.doneCnt[i]++;
          } else {
              allOk = false;
-@@ -217,47 +257,58 @@
+@@ -217,47 +259,63 @@
          wr32(dsi, kRegTpgFifoReset, 1U);
          wr32(dsi, kRegTpgFifoReset, 0U);
          wr32(dsi, kRegTpgCtrl, 0U);
@@ -183,6 +185,11 @@
 +DsiResult sendDsiBrightness(uint32_t value) {
 +    if (value != 0U && (value < gaokun_bl::floor || value > kMaxLevel)) return DsiResult::HardFault;
 +    if (gPanelLock) IOLockLock(gPanelLock);
++    if (gPanelLock && __atomic_load_n(&gPanelPark,__ATOMIC_ACQUIRE)) {
++        if(value)__atomic_store_n(&gPanelPark,2u,__ATOMIC_RELEASE);
++        IOLockUnlock(gPanelLock);
++        return DsiResult::Busy;
++    }
 +    DsiResult res = DsiResult::HardFault;
      if (value == 0U) {
 -        const bool ok = sendDsiPacket(0xC0390003U, 0xFF000051U, 8U);
@@ -240,7 +247,7 @@
  }
  
  } // namespace
-@@ -268,11 +319,16 @@
+@@ -268,11 +326,16 @@
      IOWorkLoop *loop = nullptr;
      IOTimerEventSource *fade = nullptr;
      IOTimerEventSource *request = nullptr;
@@ -259,7 +266,7 @@
      uint64_t start = 0;
      uint64_t period = 0;
  
-@@ -302,7 +358,7 @@
+@@ -302,7 +365,7 @@
          OSNumber *minMilli = OSNumber::withNumber(static_cast<uint64_t>(kMinNits) * 1000ULL, 32);
          OSNumber *maxMilli = OSNumber::withNumber(static_cast<uint64_t>(kMaxNits) * 1000ULL, 32);
          OSNumber *currentMilli = OSNumber::withNumber(
@@ -268,7 +275,7 @@
          if (brightness && milliNits && parameters && min && max && current &&
              minMilli && maxMilli && currentMilli) {
              brightness->setObject("min", min);
-@@ -388,29 +444,111 @@
+@@ -388,29 +451,111 @@
          OSSafeReleaseNULL(calib);
      }
  
@@ -391,7 +398,7 @@
          from = level;
          to = goal;
          start = now();
-@@ -428,28 +566,21 @@
+@@ -428,28 +573,21 @@
          }
      }
  
@@ -429,7 +436,7 @@
              setProperty("backlight-control", true);
              setProperty("new-backlight-architecture", true);
              publishCalibration();
-@@ -457,15 +588,15 @@
+@@ -457,15 +595,15 @@
          publish(level);
          registerService();
          gBl.stage = impersonated ? 4 : 3;
@@ -448,7 +455,7 @@
          return kIOReturnSuccess;
      }
  
-@@ -474,27 +605,24 @@
+@@ -474,27 +612,24 @@
          loop = IOWorkLoop::workLoop();
          fade = IOTimerEventSource::timerEventSource(this, &GaokunBacklight::fadeStep);
          request = IOTimerEventSource::timerEventSource(this, &GaokunBacklight::requestFired);
@@ -489,7 +496,7 @@
      }
  
      IOReturn setProperties(OSObject *properties) override {
-@@ -504,16 +632,12 @@
+@@ -504,16 +639,12 @@
          uint32_t goal = 0U;
          uint64_t milliseconds = 0ULL;
          if (OSNumber *nits = OSDynamicCast(OSNumber, dictionary->getObject("brightness-nits"))) {
@@ -508,7 +515,7 @@
              milliseconds = fadePeriod ? ((static_cast<uint64_t>(fadePeriod->unsigned32BitValue()) * 1000ULL) >> 16) : 0ULL;
              if (milliseconds > 5000ULL) milliseconds = 5000ULL;
              if (milliseconds > 0ULL) gBl.fadeCnt++;
-@@ -521,14 +645,7 @@
+@@ -521,14 +652,7 @@
              return kIOReturnSuccess;
          }
  
@@ -524,7 +531,7 @@
      }
  };
  
-@@ -545,31 +662,58 @@
+@@ -545,31 +669,64 @@
  OSMetaClassConstructorInit(GaokunBacklight, IOService, )
  OSDefineDefaultStructors(GaokunBacklight, IOService)
  
@@ -537,7 +544,13 @@
 +// and the lock both have the lifetime of the kernel.
 +bool gaokun_panel_lease(bool begin) {
 +    if(!__atomic_load_n(&gBacklight,__ATOMIC_ACQUIRE) || !gPanelLock)return false;
-+    if(begin)IOLockLock(gPanelLock);
++    if(begin) {
++        IOLockLock(gPanelLock);
++        if(__atomic_load_n(&gPanelPark,__ATOMIC_ACQUIRE)) {
++            IOLockUnlock(gPanelLock);
++            return false;
++        }
++    }
 +    else IOLockUnlock(gPanelLock);
 +    return true;
 +}
@@ -604,7 +617,7 @@
      if (!mapDsiWindow(gBl.dsi[0], kDsi0Base, kDsiSize) || !mapDsiWindow(gBl.dsi[1], kDsi1Base, kDsiSize)) {
          gBl.stage = -1;
          gBl.err = -12;
-@@ -588,6 +732,9 @@
+@@ -588,6 +745,9 @@
              return;
          }
      }
@@ -614,7 +627,7 @@
      gBl.stage = 1;
  
      void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
-@@ -611,47 +758,14 @@
+@@ -611,47 +771,38 @@
          gBl.err = -19;
          return;
      }
@@ -665,6 +678,30 @@
 +    __atomic_store_n(&gBacklight, backlight, __ATOMIC_RELEASE);
 +}
 +
++// Enter while holding gPanelLock. The presenter gate is released before
++// leaving, so no DCS transfer can overlap a timing transaction.
++void gaokun_panel_park(bool enter) {
++    if(!enter)IOLockLock(gPanelLock);
++    __atomic_store_n(&gPanelPark,enter?1u:0u,__ATOMIC_RELEASE);
++    IOLockUnlock(gPanelLock);
++}
++bool gaokun_panel_requested(void) {
++    return __atomic_load_n(&gPanelPark,__ATOMIC_ACQUIRE)==2;
++}
++
++// Called from an explicit awake diagnostic. Never wait for a DSI transfer.
++bool gaokun_dark_panel(bool acquire) {
++    if (!acquire) { IOLockUnlock(gPanelLock); return true; }
++    if (!__atomic_load_n(&gBacklight,__ATOMIC_ACQUIRE) || !gPanelLock ||
++        !IOLockTryLock(gPanelLock)) return false;
++    if (!__atomic_load_n(&gPanelPark,__ATOMIC_ACQUIRE) &&
++        !gBl.blEnabled && !gBl.wrUncertain &&
++        __atomic_load_n(&gBl.off,__ATOMIC_ACQUIRE) &&
++        !__atomic_load_n(&gBl.effLevel,__ATOMIC_ACQUIRE) &&
++        !__atomic_load_n(&gBl.txFail,__ATOMIC_ACQUIRE)) return true;
++    IOLockUnlock(gPanelLock);
++    return false;
++}
 +void gaokun_bl_stats(char *s,size_t n) {
 +    snprintf(s,n,"BL stage=%d req=%u level=%u eff=%u off=%u lid=%u ok=%u failed=%u",gBl.stage,
 +             __atomic_load_n(&gBl.reqCount,__ATOMIC_RELAXED), __atomic_load_n(&gBl.level,__ATOMIC_ACQUIRE),

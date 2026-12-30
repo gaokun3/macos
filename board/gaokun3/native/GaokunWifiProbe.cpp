@@ -10,6 +10,10 @@ extern "C" unsigned gaokun_nvme_esp_slot(void);
 // Default off (0).
 #include "GaokunWifiProbe.h"
 #include "GaokunAthDma.h"
+#include "GaokunWifiHold.h"
+#include "GaokunWifiDrain.h"
+#include "GaokunPciePower.h"
+GaokunWifiDrain::Gate GaokunWifiDrain::gate{};
 #include "GaokunWifiSmmu.h"
 #include "GaokunWifiMhi.h"
 #include "GaokunWifiMhiRings.h"
@@ -1169,6 +1173,9 @@ extern "C" unsigned gaokun_wifi_w1_rows(char (*rows)[96]) {
 extern "C" void gaokun_wifi_stop(void);
 extern "C" void gaokun_wifi_stop(void) {
     __atomic_store_n(&gWifiStopping,1U,__ATOMIC_RELEASE);
+#if GK3_MAIN
+    wifiHold.stop();
+#endif
     // Do not depend on the sleeping pump running before PCIe powers down.
     if(gaokun_wifi_msi_quiesce)gaokun_wifi_msi_quiesce();
 }

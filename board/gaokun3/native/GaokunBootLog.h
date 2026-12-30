@@ -150,13 +150,21 @@ struct Journal {
     uint32_t *sq, *cq;
     Record *out;
     uint64_t file;
+    // Memory only. The on-disk Record and queue protocol stay unchanged.
+    enum Failure : uint32_t { None, BadInput, Budget, Range, Identity, Status, Timeout };
+    uint32_t lastFailure = None;
+    bool fail(Failure reason) {
+        __atomic_store_n(&lastFailure,uint32_t(reason),__ATOMIC_RELEASE);
+        return false;
+    }
 
     template<class IO>
     bool commit(IO &io, Kind kind, unsigned n, uint64_t offset = 0) {
         if (!file || !boot || seq < boot || seq >= (1ULL << 62) || !nsid || !dma ||
-            n > sizeof(out->text) || !io.live()) return false;
+            n > sizeof(out->text)) return fail(BadInput);
+        if (!io.live()) return fail(Budget);
         const uint64_t lba = file + 8 * (1 + (seq - 1) % records);
-        if (lba <= file || lba > file + 8 * (clusters - 1)) return false;
+        if (lba <= file || lba > file + 8 * (clusters - 1)) return fail(Range);
         memcpy(out->magic, "GK3REC01", 8);
         out->seq = seq;
         out->boot = boot;
@@ -184,11 +192,13 @@ struct Journal {
         io.doorbell(0x1010, next);
         volatile uint32_t *entry = cq + 4 * slot;
         const uint64_t start = io.ms();
+        Failure reason = Timeout;
         for (unsigned i = 0; i < 500000; ++i) {
             io.sync(cq + 4 * (slot & ~3U), 64);
             const uint32_t status = entry[3];
             if (((status >> 16) & 1U) == (1U ^ ((submitted >> 4) & 1U))) {
-                if ((status & 65535U) != cid || (entry[2] >> 16) != 2 || ((status >> 17) & 2047U)) break;
+                if ((status & 65535U) != cid || (entry[2] >> 16) != 2) { reason=Identity; break; }
+                if ((status >> 17) & 2047U) { reason=Status; break; }
                 io.doorbell(0x1014, next);
                 ++submitted;
                 ++seq;
@@ -197,7 +207,7 @@ struct Journal {
             if (io.ms() - start >= 50 || !io.live()) break;
         }
         boot = 0; // Never reuse a queue with a missing or failed completion.
-        return false;
+        return fail(reason);
     }
 
     template<class IO>

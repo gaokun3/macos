@@ -1,0 +1,90 @@
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -565,6 +565,14 @@
+ 
+ static uint32_t         gNoIdleFlag = 0;
+ static uint32_t         gSleepDisabledFlag = 0;
++extern "C" unsigned gaokun_nap_enabled(void);
++extern "C" int gaokun_nap_policy(int software, int finalCheck);
++extern "C" int gaokun_nap_queue(void);
++extern "C" int gaokun_nap_native(void);
++extern "C" int gaokun_nap_begin(void);
++extern "C" void gaokun_nap_end(void);
++extern "C" int gaokun_nap_continue(void);
++extern "C" void gaokun_nap_pm(unsigned error);
+ static uint32_t         gSwdPanic = 1;
+ static uint32_t         gSwdSleepTimeout = 0;
+ static uint32_t         gSwdWakeTimeout = 0;
+@@ -3020,2 +3028,12 @@
++	// Only prepare an explicit software request outside the PM gate.
++	// Keep all gated continuations and other sleep reasons non-blocking.
++	if (gaokun_nap_native()) {
++		if (!gIOPMWorkLoop || gIOPMWorkLoop->inGate() || !gaokun_nap_begin()) {
++			return kIOReturnNotPermitted;
++		}
++		IOReturn result = privateSleepSystem(kIOPMSleepReasonSoftware);
++		gaokun_nap_end();
++		return result;
++	}
+-	return privateSleepSystem( kIOPMSleepReasonSoftware);
++	return privateSleepSystem(kIOPMSleepReasonSoftware);
+ }
+@@ -3026,7 +3044,11 @@
+ {
+ 	/* Called from both gated and non-gated context */
+ 
+-	if (!checkSystemSleepEnabled() || !pmPowerStateQueue) {
++	if (!checkSystemSleepAllowed(0, sleepReason) || !pmPowerStateQueue) {
++		return kIOReturnNotPermitted;
++	}
++	// Only one explicit software demand can consume a prepared trial.
++	if (gaokun_nap_enabled() && !gaokun_nap_queue()) {
+ 		return kIOReturnNotPermitted;
+ 	}
+ 
+@@ -7809,7 +7831,11 @@
+ 	// Conditions that prevent idle and demand system sleep.
+ 
+ 	do {
+-		if (gSleepDisabledFlag) {
++		// Keep the DT default. A timed trial permits software sleep only.
++		// Idle and clamshell paths have no ticket. All other PM checks still apply.
++		if (gaokun_nap_enabled() ?
++		    !gaokun_nap_policy(sleepReason == kIOPMSleepReasonSoftware, options != 0) :
++		    gSleepDisabledFlag != 0) {
+ 			err = kPMConfigPreventSystemSleep;
+ 			break;
+ 		}
+@@ -7903,6 +7929,9 @@
+ 		}
+ 	}while (false);
+ 
++	if (options && sleepReason == kIOPMSleepReasonSoftware && gaokun_nap_enabled()) {
++		gaokun_nap_pm(err);
++	}
+ 	if (err) {
+ 		DLOG("System sleep prevented by %s\n", getSystemSleepPreventerString(err));
+ 		return false;
+@@ -9345,7 +9374,21 @@
+ 			}
+ 
+ 			if (checkSystemCanSleep(newSleepReason)) {
+-				privateSleepSystem(newSleepReason);
++				if (!gaokun_nap_enabled()) {
++					privateSleepSystem(newSleepReason);
++				} else if (systemDarkWake && darkWakeToSleepASAP &&
++				    CAP_HIGHEST(kIOPMSystemCapabilityGraphics) &&
++				    !CAP_CURRENT(kIOPMSystemCapabilityGraphics) &&
++				    newSleepReason == kIOPMSleepReasonSoftware &&
++				    fullToDarkReason == newSleepReason && pmPowerStateQueue &&
++				    gaokun_nap_continue()) {
++					// This is the second half of the same software request.
++					// The gated check above includes the options=0 checks.
++					pmPowerStateQueue->submitPowerEvent(
++						kPowerEventPolicyStimulus,
++						(void *) kStimulusDemandSystemSleep,
++						newSleepReason);
++				}
+ 			}
+ 		} else { // non-maintenance (network) dark wake
+ 			if (checkSystemCanSleep(kIOPMSleepReasonIdle)) {

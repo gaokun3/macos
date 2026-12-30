@@ -10,10 +10,21 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/_lib"))
 from wifi.ath11k import adapt_control, adapt_mainline, adapt_netdev
-from wifi.port import adapt_net
+from wifi.port import adapt_net, adapt_producers
 
 
 class WifiService(unittest.TestCase):
+    def test_producer_sites(self):
+        sites = ("errno_t if_output(ifnet_t, mbuf_t m) {",
+                 "int apple80211(bool set, apple80211req &rq) {",
+                 "    if (found) { gKeyed = hasPsk;")
+        src = "\n".join(sites)
+        self.assertEqual(adapt_producers(src).count("GaokunWifiDrain::Producer"), 3)
+        for site in sites:
+            for invalid in (src + site, src.replace(site, "")):
+                with self.assertRaises(SystemExit):
+                    adapt_producers(invalid)
+
     def test_wifi_without_keyboard(self):
         patch = (ROOT / "board/gaokun3/patches/xnu/wifi-service.patch").read_text()
         body = "\n".join(row[1:] for row in patch.splitlines()
@@ -24,6 +35,7 @@ class WifiService(unittest.TestCase):
         harness = r"""
 #include <assert.h>
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
 #define printf(...) ((void)0)
 static int result, radio, calls;

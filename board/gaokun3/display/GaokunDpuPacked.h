@@ -188,6 +188,9 @@ public:
         }
         fail(11);return false;
     }
+    bool bootForPulse() const {
+        return !owned && !blocked && !error && queued==2 && front==2 && matches(2);
+    }
     bool readyForTiming() {
         Scan s{};
         // A blank during postScan can legitimately restore the boot format.

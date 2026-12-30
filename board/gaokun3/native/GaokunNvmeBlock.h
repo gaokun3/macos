@@ -7,6 +7,17 @@
 #include <IOKit/storage/IOStorageDeviceCharacteristics.h>
 #include <libkern/c++/OSString.h>
 
+#if GK3_MAIN
+#include "GaokunSleepIo.h"
+#include "GaokunNap.h"
+extern "C" int gaokun_flush_check(void);
+static GaokunNap gNap = {};
+static GaokunSleepIo gSleepIo = {};
+static void gaokun_pause_dispatch();
+static bool gaokun_flush_begin();
+static void gaokun_flush_end(bool);
+#endif
+
 class GaokunNvmeBlock : public IOBlockStorageDevice {
     OSDeclareDefaultStructors(GaokunNvmeBlock)
     enum class Op : uint8_t { Read, Write, Flush };
@@ -29,6 +40,9 @@ class GaokunNvmeBlock : public IOBlockStorageDevice {
     thread_t worker = THREAD_NULL;
 
     void enqueueNvmeRequest(Request *req) {
+#if GK3_MAIN
+        gSleepIo.accept();
+#endif
         if (tail) tail->next = req;
         else head = req;
         tail = req;
@@ -155,6 +169,25 @@ public:
     IOReturn getWriteCacheState(bool *v) override { *v = false; return kIOReturnSuccess; }
     IOReturn setWriteCacheState(bool) override { return kIOReturnUnsupported; }
 
+#if GK3_MAIN
+private:
+    // Device-owned storage remains valid if the caller times out. The
+    // worker completes and releases the drain count under this same lock.
+    Request sleepFlush = {};
+public:
+    bool postSleepFlush() {
+        if (!rwEnabled || current_thread()==worker) return false;
+        IOLockLock(lock);
+        const bool ok=online && !head && gSleepIo.drain.idle() && !gaokun_flush_check();
+        if (ok) {
+            sleepFlush={nullptr, {}, 0, 0, nullptr, Op::Flush, false, false};
+            enqueueNvmeRequest(&sleepFlush);
+        }
+        IOLockUnlock(lock);
+        return ok;
+    }
+#endif
+
     IOReturn doSynchronizeCache() override {
         if (!rwEnabled) return kIOReturnSuccess;
         if (current_thread() == worker) return kIOReturnNotReady;
@@ -226,7 +259,10 @@ public:
     template <typename QueueT, typename SmartPoller = NoopSmartPoller>
     const char *serve(QueueT &q, uint32_t &requests,
                       uint64_t &readBytes, uint64_t &writeBytes,
-                      SmartPoller *smart = nullptr) {
+                      SmartPoller *smart = nullptr, bool internal = false) {
+#if !GK3_MAIN
+        (void)internal;
+#endif
         const char *failure = nullptr;
         for (;;) {
             if (smart && !failure && smart->inFlight()) smart->reap(q);
@@ -260,15 +296,32 @@ public:
                 IOLockUnlock(lock);
                 continue;
             }
+#if GK3_MAIN
+            const unsigned sleepOp = req->op == Op::Read ? 1u : req->op == Op::Write ? 2u : 3u;
+#endif
             head = req->next;
             if (!head) tail = nullptr;
             IOLockUnlock(lock);
 
+#if GK3_MAIN
+            if (gSleepIo.drain.armed()) gaokun_pause_dispatch();
+            gSleepIo.begin(sleepOp);
+#endif
             if (req->op == Op::Flush) {
+#if GK3_MAIN
+                const bool probe = internal && !failure && gSleepIo.drain.flushTicket() && gaokun_flush_begin();
+#endif
                 if (!failure) failure = q.flush();
+#if GK3_MAIN
+                if (internal && !failure) gNap.flushed();
+                if (probe) gaokun_flush_end(!failure);
+#endif
                 IOLockLock(lock);
                 if (failure) online = false;
                 req->success = !failure;
+#if GK3_MAIN
+                gSleepIo.finish(sleepOp, !failure);
+#endif
                 req->finished = true;
                 IOLockWakeup(lock, req, false);
                 IOLockUnlock(lock);
@@ -302,6 +355,9 @@ public:
                         failure = "copy-error";
                         break;
                     }
+#if GK3_MAIN
+                    if (internal) gNap.writeStarted();
+#endif
                     failure = q.write(req->block, n, writeScratch);
                     if (failure) break;
                     offset += length;
@@ -325,6 +381,9 @@ public:
                                 (strcmp(failure, "read-only") == 0 ? kIOReturnNotWritable : kIOReturnIOError);
             if (denied) failure=nullptr;
             done.action(done.target, done.parameter, st, offset);
+#if GK3_MAIN
+            gSleepIo.finish(sleepOp, st == kIOReturnSuccess);
+#endif
         }
     }
 };

@@ -1,6 +1,7 @@
 """Pinned Tab S8 macOS network stack. No SM8450 controller, MSI or DRAM addresses."""
 import hashlib
 import json
+import os
 import subprocess as sp
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -69,7 +70,47 @@ def adapt(src):
     ):
         require(code.count(old) == 1, "Tab S8 adapter drift: " + old)
         code = code.replace(old, new)
-    return code
+    anchor = "  const int status = nw_wifi_control_receive(static_cast<Client *>"
+    require(code.count(anchor) == 1, "Tab S8 control producer drift")
+    return '#include "GaokunWifiDrain.h"\n' + code.replace(
+        anchor, "  GaokunWifiDrain::Producer submitting;\n" + anchor)
+
+
+def adapt_producers(src):
+    for anchor in ("errno_t if_output(ifnet_t, mbuf_t m) {",
+                   "int apple80211(bool set, apple80211req &rq) {",
+                   "    if (found) { gKeyed = hasPsk;"):
+        require(src.count(anchor) == 1, "Tab S8 producer drift " + anchor)
+        if anchor.startswith("    if"):
+            src = src.replace(anchor, "    GaokunWifiDrain::Producer submitting;\n" + anchor)
+        else:
+            src = src.replace(anchor, anchor + "\n  GaokunWifiDrain::Producer submitting;")
+    anchor = "int apple80211(bool set, apple80211req &rq) {"
+    anchor += "\n  GaokunWifiDrain::Producer submitting;"
+    require(src.count(anchor) == 1, "Tab S8 control gate drift")
+    src = src.replace(anchor, anchor + """
+  if (set && GaokunWifiDrain::gate.cycling()) return EBUSY;
+  if (set && (rq.req_type == kScanReq || rq.req_type == kScanReqMultiple))
+    __atomic_fetch_add(&gkScanRequests, 1u, __ATOMIC_RELAXED);
+  if (set && rq.req_type == kAssociate)
+    __atomic_fetch_add(&gkJoinRequests, 1u, __ATOMIC_RELAXED);""")
+    return ('#include "GaokunWifiDrain.h"\n'
+            'static unsigned gkScanRequests, gkJoinRequests;\n' + src + """
+extern "C" bool gaokun_wifi_pm_allowed(void);
+extern "C" bool gaokun_wifi_pm_allowed(void) {
+  return gIf && gPower && !gKeepJoin && !gLinkSuppressed &&
+      !__atomic_load_n(&gJoinPending, __ATOMIC_ACQUIRE);
+}
+extern "C" void gaokun_wifi_pm_lost(void);
+extern "C" void gaokun_wifi_pm_lost(void) {
+  if (gaokun_wifi_pm_allowed()) on_link_lost(1);
+}
+extern "C" void gaokun_wifi_request_counts(unsigned *, unsigned *);
+extern "C" void gaokun_wifi_request_counts(unsigned *scans, unsigned *joins) {
+  *scans = __atomic_load_n(&gkScanRequests, __ATOMIC_RELAXED);
+  *joins = __atomic_load_n(&gkJoinRequests, __ATOMIC_RELAXED);
+}
+""")
 
 
 def adapt_net(src):
@@ -364,8 +405,13 @@ def objects(tree, out, cc, includes):
                 "-rename_section", "__TEXT", "__const", "__DATA", "__const",
                 "-rename_section", "__TEXT", "__cstring", "__DATA", "__const",
                 "-o", joined, *objects], check=True)
-        require("_nw_wifi_start" in sp.check_output(["xcrun", "nm", "-gj", "-U", joined],
-                text=True).splitlines(), "Core dropped by linker")
+        names = set(sp.check_output(["xcrun", "nm", "-gj", "-U", joined], text=True).splitlines())
+        require("_nw_wifi_start" in names, "Core dropped by linker")
+        require({"_nw_wifi_gaokun_state", "_nwk_nw_mainline_pending",
+                 "_nw_wifi_gaokun_flush", "_nw_wifi_gaokun_prepare",
+                 "_nw_wifi_gaokun_rollback", "_nw_wifi_gaokun_pm_status",
+                 "_nw_wifi_gaokun_ipcr", "_nw_wifi_gaokun_parked"} <= names,
+                "Rebuild ath11k-core with worker PM support")
     result = [joined]
     with TemporaryDirectory(dir=out) as td:
         tmp = Path(td)
@@ -374,9 +420,10 @@ def objects(tree, out, cc, includes):
         export(MODULE, MODULE_REV, tmp / "linux", "include")
         pkg = tmp / "tab/package"
         stack = pkg / "Gts8WifiStack.cpp"
-        stack.write_text(adapt(stack.read_text()))
+        flags = "#define GAOKUN_WIFI_D3 1\n" if os.environ.get("GAOKUN_WIFI_D3") == "1" else ""
+        stack.write_text(flags + adapt(stack.read_text()))
         net = pkg / "Gts8WifiNet.cpp"
-        net.write_text(adapt_net(net.read_text()))
+        net.write_text(adapt_net(adapt_producers(net.read_text())))
         for src in [stack, net]:
             obj = out / (src.stem + ".o")
             cc(tree, src, obj, [*includes, f"-I{tmp}/linux/include", f"-ffile-prefix-map={tmp}=.",

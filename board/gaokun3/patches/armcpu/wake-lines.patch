@@ -1,0 +1,39 @@
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -1102,6 +1102,36 @@
+   if (!gSleepEnabled) { return KERN_NOT_SUPPORTED; }
+   __atomic_store_n (&gSleepBoard, board, __ATOMIC_RELEASE);
+   return 0;
++}
++
++// Gaokun3 fixed SPMI and EC parent SPIs. PPI state is from CPU0 initialization.
++extern "C" uint32_t armcpu_gaokun_wake_lines (void);
++extern "C" uint32_t armcpu_gaokun_wake_lines (void)
++{
++  if (!gDist || !armcpu_gic_ready) return 0;
++  const uint32_t lines = ((read32 (gDist, 4) & 31u) + 1u) * 32u;
++  uint32_t info = 1u << 9;
++  if (armcpu_gic_boot[1] & (1u << kVirtualTimerPpi)) info |= 1u << 8;
++  const uint32_t ids[] = {513, 676};
++  for (unsigned i = 0; i < 2; ++i) {
++    const uint32_t id = ids[i], off = (id / 32u) * 4u, bit = 1u << (id % 32u);
++    if (id >= lines) continue;
++    info |= 1u << (10u + i);
++    uint32_t flags = 0;
++    if (read32 (gDist, 0x100u + off) & bit) flags |= 1u;
++    if (read32 (gDist, 0x200u + off) & bit) flags |= 2u;
++    if (read32 (gDist, 0x300u + off) & bit) flags |= 4u;
++    if (__atomic_load_n (&gSpiRoutes[id], __ATOMIC_ACQUIRE)) flags |= 8u;
++    info |= flags << (4u * i);
++  }
++  // SPI 513, returned separately from the low 12 event bits.
++  if (lines > 513) {
++    if (read32 (gDist, 0xc80) & 8u) info |= 1u << 12; // ICFGR32
++    if (read32 (gDist, 0xc0) & 2u) info |= 1u << 13; // IGROUPR16
++    if (read64 (gDist, 0x7008) == gBootAffinity) info |= 1u << 14;
++    info |= static_cast<uint32_t> (read8 (gDist, 0x601)) << 16;
++  }
++  return info;
+ }
+ 
+ static void sleepCoreOff (void)

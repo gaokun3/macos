@@ -59,7 +59,7 @@
    if (lock == nullptr) { return kIOReturnNoResources; }
    IOLockLock (lock);
    const uint32_t used = __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE);
-+  if (gaokunSpiReserved(intid)) { IOLockUnlock(lock); return kIOReturnExclusiveAccess; }
++  if (intid==513 || gaokunSpiReserved(intid)) { IOLockUnlock(lock); return kIOReturnExclusiveAccess; }
    bool found = false; IOReturn result = kIOReturnSuccess;
    for (uint32_t slot = 0; slot < used; ++slot) {
      if (gSpi[slot].id != intid) { continue; }

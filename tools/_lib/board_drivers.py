@@ -33,7 +33,7 @@ def prepare(out):
         "GaokunRtc.cpp",
     ):
         (out / name).write_text(source(name))
-    for patch in ("backlight", "battery", "buttons", "rtc"):
+    for patch in ("backlight", "battery", "buttons", "buttons-wake", "rtc"):
         run(
             "git",
             "apply",

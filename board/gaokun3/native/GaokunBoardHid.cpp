@@ -4,6 +4,9 @@
 // probe. Feature reports for the virtual trackpad are answered locally.
 #include "OriginalHidDeviceABI.h"
 #include "GaokunUsb.h"
+#include "GaokunCoverDrain.h"
+#include "GaokunCoverWake.h"
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include "GaokunCoverDescriptor.inc"
 #include "GaokunTrackpad.h"
 #include "GaokunThreadPrio.h"
@@ -38,6 +41,14 @@ bool gaokun_input_init();
 bool gaokun_cover_bind();
 IOBufferMemoryDescriptor *gaokun_cover_rx_buffer(void);
 void gaokun_hid_stats(char *,size_t);
+void gaokun_cover_drain_stats(char *,size_t);
+void gaokun_cover_wake_sample(char *,size_t);
+unsigned gaokun_cover_epoch(void);
+unsigned gaokun_cover_returned(void);
+bool gaokun_cover_claim(unsigned);
+void gaokun_cover_release(void);
+// IOUSBHostDevice.h: terminate and re-enumerate, off the port workloop.
+IOReturn resetCoverDevice(IOService *) __asm__("__ZN15IOUSBHostDevice5resetEv");
 void gaokun_cover_input_stats(char *,size_t);
 void gaokun_trackpad_stats(char *,size_t);
 void gaokun_input_activity(void);
@@ -73,9 +84,16 @@ unsigned bound,keys,pads,errors,blocked,regs,buttonEvents,ready;
 unsigned seen,configured,padFrames,scrolls,buttonEdges,setupFaults,pipeError;
 unsigned rxPkts,rx0Pkts,lastRxLen,epIf2,epIf0,ep2Mask,devStsInfo,rd0Len,rd2Len;
 unsigned trackpadProduct,mtGets,mtSets,mtFailed,mtDown,mtUp,mtPeak,mtClicks;
-IOService *gIf0Ref=nullptr;
+// Protect publication and the last reference to each open interface.
+// One short critical section for both IF0 and IF2, never held across I/O.
+IOSimpleLock *coverLock=nullptr;
+struct CoverGuard {
+    IOInterruptState state=IOSimpleLockLockDisableInterrupt(coverLock);
+    ~CoverGuard(){IOSimpleLockUnlockEnableInterrupt(coverLock,state);}
+};
 uint8_t gInputModeId=0x0a,gSwitchId=0x0b,gConsumerId=0;
-unsigned ledWrites=0;
+unsigned ledWrites=0,coverOpens,coverTerms,coverCloses,coverStops;
+unsigned wakeTicket,wakeQueries,wakeTimeouts,wakeResets,wakeResult,wakeCode,wakeBytes;
 static_assert(WN8030_KEYBOARD_REPORT==9 && WN8030_POINTER_REPORT==8 &&
               WN8030_TOUCHPAD_FINGERS==3 && WN8030_TOUCHPAD_REPORT==21);
 void bump(unsigned &v){__atomic_add_fetch(&v,1u,__ATOMIC_RELAXED);}
@@ -86,6 +104,9 @@ bool prop(IOService *s,const char *key,unsigned n) {
     bool ok=num && num->unsigned32BitValue()==n;
     OSSafeReleaseNULL(obj);
     return ok;
+}
+bool fullWake() {
+    return prop(IOService::getPMRootDomain(),"System Capabilities",15);
 }
 bool isCover(IOService *p) {
     if(!p || !p->metaCast("IOUSBHostInterface") || !prop(p,"bInterfaceClass",3) ||
@@ -261,7 +282,6 @@ public:
     using IOHIDDevice::setReport;
     bool cover=false;
     void (*ledSink)(void *,uint8_t)=nullptr;
-    void *ledCtx=nullptr;
     bool keyboardOnly=false;
     OSString *newTransportString() const override {return OSString::withCString(cover?"USB":"Embedded");}
     OSString *newProductString() const override {return OSString::withCString(cover?"Huawei Magnetic Keyboard Cover":"Gaokun3 Buttons");}
@@ -293,7 +313,7 @@ public:
         else if(len==1 && (options&0xffu)==WN8030_KEYBOARD_ID) leds=bytes[0];
         else return kIOReturnUnsupported;
         auto sink=__atomic_load_n(&ledSink,__ATOMIC_ACQUIRE);
-        if(sink) sink(__atomic_load_n(&ledCtx,__ATOMIC_ACQUIRE),uint8_t(leds&1u));
+        if(sink) sink(this,uint8_t(leds&1u));
         return kIOReturnSuccess;
     }
     bool send(const uint8_t *b,unsigned n) {
@@ -320,6 +340,8 @@ public:
 };
 OSDefineMetaClassAndStructors(GaokunBoardHid,IOHIDDevice)
 
+class GaokunCoverIf;
+static GaokunCoverOwners<GaokunCoverIf> owners;
 class GaokunCoverIf final:public IOService {
     OSDeclareDefaultStructors(GaokunCoverIf)
     GaokunBoardHid *hid=nullptr;
@@ -338,8 +360,42 @@ class GaokunCoverIf final:public IOService {
     unsigned tapMaxFingers=0, tapStartX=0, tapStartY=0;
     bool scrValid=false;
     int32_t scrPrevX=0, scrPrevY=0, scrAccX=0, scrAccY=0;
-    unsigned stopping=0;
-    bool opened=false;
+    unsigned stopping=0, boundAt=0;
+    GaokunCoverDrain drain;
+    void closeInterface() {
+        ifaceRef->close(this);
+        bump(coverCloses);
+    }
+    void finishUse() {
+        bool close;
+        { CoverGuard guard; close=drain.end(); }
+        if(close)closeInterface();
+    }
+    void requestClose() {
+        bool close;
+        { CoverGuard guard; close=drain.finish(); }
+        if(close)closeInterface();
+    }
+    bool beginUse(bool read=false) {
+        CoverGuard guard;
+        return drain.begin(read);
+    }
+    void releaseUse() {
+        finishUse();
+        release();
+    }
+    void publish() {
+        CoverGuard guard;
+        if(drain.stopping)return;
+        boundAt=gaokun_cover_epoch();
+        owners.publish(this,aux);
+        __atomic_fetch_or(&bound,aux?1u:4u,__ATOMIC_RELEASE);
+    }
+    void unpublish() {
+        if(owners.remove(this,aux)) {
+            __atomic_fetch_and(&bound,aux?~1u:~4u,__ATOMIC_RELEASE);
+        }
+    }
     bool aux=false;
     bool keyReady=false;
     void keyboardState(bool value) {
@@ -583,16 +639,19 @@ class GaokunCoverIf final:public IOService {
         } else hid->send(emptyPointer,sizeof emptyPointer);
     }
     bool submitSlot(unsigned slot) {
-        if(slot>=2u || get(stopping) || !pipe || !rxBuf[slot]) return false;
+        if(slot>=2u || !pipe || !rxBuf[slot] || !beginUse(true)) return false;
         rxComp[slot]={this, &GaokunCoverIf::onRxComplete, reinterpret_cast<void *>(uintptr_t(slot))};
         retain();
         IOReturn rc=receiveAsync(pipe,rxBuf[slot],64,&rxComp[slot],0);
+        bool abort;
+        { CoverGuard guard; abort=drain.submitted(); }
+        if(abort)(void)cancelIn(pipe,0,kIOReturnAborted,nullptr);
         if(rc!=kIOReturnSuccess) {
             if(!aux) {
                 __atomic_store_n(&pipeError,unsigned(rc),__ATOMIC_RELEASE);
                 bump(errors);
             }
-            release();
+            releaseUse();
             return false;
         }
         return true;
@@ -624,10 +683,83 @@ class GaokunCoverIf final:public IOService {
                 bump(errors);
                 self->allUp();
                 self->keyboardState(false);
-                __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
+                CoverGuard guard;
+                if(owners.primary==self)__atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
             }
         }
-        self->release();
+        self->releaseUse();
+    }
+    // Borrow the interface for a single control transfer. Never wait for
+    // termination while holding an interface open on behalf of this worker.
+    static GaokunCoverIf *borrow(unsigned epoch,unsigned packets) {
+        if(!fullWake() || epoch!=gaokun_cover_returned())return nullptr;
+        CoverGuard guard;
+        auto *c=owners.primary;
+        if(!c || c->boundAt>=epoch || get(rxPkts)!=packets || !c->drain.begin())
+            return nullptr;
+        return c;
+    }
+    static IOService *receiver(IOService *p) {
+        if(!p || p->isInactive() || !isCover(p) || !prop(p,"bInterfaceNumber",2))return nullptr;
+        auto *d=p->getProvider();
+        return d && d->metaCast("IOUSBHostDevice") && !d->isInactive() &&
+            prop(d,"locationID",0x03300000) ? d : nullptr;
+    }
+    static unsigned checkWake(unsigned epoch,unsigned packets) {
+        GaokunCoverWake check;
+        for(unsigned attempt=0;attempt<2;++attempt) {
+            auto *c=borrow(epoch,packets);
+            if(!c)return 2;
+            auto *p=c->ifaceRef;
+            auto *d=receiver(p);
+            if(!d) { c->finishUse(); return 3; }
+            d->retain();
+            Request status={0x80,0,0,0,2};
+            uint8_t data[4]={};
+            uint32_t n=0;
+            bump(wakeQueries);
+            IOReturn rc=control(p,status,data,n,1500);
+            __atomic_store_n(&wakeBytes,n,__ATOMIC_RELEASE);
+            __atomic_store_n(&wakeCode,unsigned(rc),__ATOMIC_RELEASE);
+            const bool same=!get(c->stopping) && !d->isInactive() && !p->isInactive() &&
+                p->getProvider()==d && get(rxPkts)==packets && fullWake();
+            const auto action=check.observe(same,unsigned(rc),n);
+            if(action==GaokunCoverWake::Retry || action==GaokunCoverWake::Reset)
+                bump(wakeTimeouts);
+            if(action!=GaokunCoverWake::Reset)d->release();
+            c->finishUse();
+            if(action==GaokunCoverWake::Retry) { IOSleep(2000); continue; }
+            if(action!=GaokunCoverWake::Reset)return action==GaokunCoverWake::Healthy?4:5;
+
+            // reset() may synchronously tear down both interfaces. Only the
+            // exact device from the second query is retained across that call.
+            auto *last=borrow(epoch,packets);
+            const bool current=last && receiver(last->ifaceRef)==d;
+            if(last)last->finishUse();
+            unsigned result=6;
+            if(current && !d->isInactive() && get(rxPkts)==packets && fullWake()) {
+                bump(wakeResets);
+                const IOReturn r=resetCoverDevice(d);
+                __atomic_store_n(&wakeCode,unsigned(r),__ATOMIC_RELEASE);
+                result=r?8:7;
+            }
+            d->release();
+            return result;
+        }
+        return 5;
+    }
+    static void wakeWorker(void *ctx,wait_result_t) {
+        thread_set_thread_name(current_thread(),"gaokun-cover-check");
+        unsigned epoch=unsigned(reinterpret_cast<uintptr_t>(ctx));
+        const unsigned packets=get(rxPkts);
+        IOSleep(3000); // allow the port's own re-enumeration to win
+        unsigned result=1;
+        if(gaokun_cover_claim(epoch)) {
+            result=checkWake(epoch,packets);
+            gaokun_cover_release();
+        }
+        __atomic_store_n(&wakeResult,result,__ATOMIC_RELEASE);
+        thread_terminate(current_thread());
     }
     static void delayedWake(void *ctx,wait_result_t) {
         auto *self=static_cast<GaokunCoverIf *>(ctx);
@@ -656,8 +788,18 @@ class GaokunCoverIf final:public IOService {
             if(!rcPr) __atomic_fetch_or(&configured,4u,__ATOMIC_RELEASE);
             n=0; (void)control(p,rGetPr,pro,n,1000);
             IOSleep(250);
-            if(auto *p0=__atomic_load_n(&gIf0Ref,__ATOMIC_ACQUIRE)) {
-                if(!p0->isInactive()) { n=0; (void)control(p0,rIdle0,nullptr,n,1000); }
+            GaokunCoverIf *peer=nullptr;
+            {
+                CoverGuard guard;
+                if(owners.primary==self && owners.auxiliary && owners.auxiliary->drain.begin())
+                    peer=owners.auxiliary;
+            }
+            if(peer) {
+                auto *p0=peer->ifaceRef;
+                if(!p0->isInactive() && p0->getProvider()==p->getProvider()) {
+                    n=0; (void)control(p0,rIdle0,nullptr,n,1000);
+                }
+                peer->finishUse();
             }
             n=0; (void)control(p,rIdle2,nullptr,n,1000);
             n=0; IOReturn rcM=control(p,rMode,mode,n,1000);
@@ -669,7 +811,7 @@ class GaokunCoverIf final:public IOService {
             unsigned info=(unsigned(st0[0])<<24)|(unsigned(st1[0])<<16)|(unsigned(pro[0])<<8)|flags;
             __atomic_store_n(&devStsInfo,info,__ATOMIC_RELEASE);
         }
-        self->release();
+        self->releaseUse();
         thread_terminate(current_thread());
     }
     static void ledWorker(void *ctx,wait_result_t) {
@@ -693,12 +835,16 @@ class GaokunCoverIf final:public IOService {
             uint32_t n=0;
             if(!control(p,rLed,pkt,n,1000)) bump(ledWrites);
         }
-        self->release();
+        self->releaseUse();
         thread_terminate(current_thread());
     }
     static void onLedChange(void *ctx,uint8_t caps) {
-        auto *self=static_cast<GaokunCoverIf *>(ctx);
-        if(!self || get(self->stopping)) return;
+        GaokunCoverIf *self;
+        {
+            CoverGuard guard;
+            self=owners.primary;
+            if(!self || self->hid!=ctx || !self->drain.begin())return;
+        }
         const uint32_t on=caps?1u:0u;
         __atomic_store_n(&self->ledLast,on,__ATOMIC_RELEASE);
         __atomic_store_n(&self->ledWant,2u|on,__ATOMIC_RELEASE);
@@ -709,17 +855,32 @@ class GaokunCoverIf final:public IOService {
             if(kernel_thread_start_priority(ledWorker,self,kGaokunPriUtility,&t)==KERN_SUCCESS) thread_deallocate(t);
             else {
                 __atomic_store_n(&self->ledRunning,0u,__ATOMIC_RELEASE);
-                self->release();
+                self->releaseUse();
             }
-        }
+        } else self->finishUse();
     }
     void stopReads() {
-        if(!__atomic_exchange_n(&stopping,1u,__ATOMIC_ACQ_REL)) {
-            if(hid) __atomic_store_n(&hid->ledSink,nullptr,__ATOMIC_RELEASE);
-            if(pipe) (void)cancelIn(pipe,0,kIOReturnAborted,nullptr);
+        bool abort;
+        {
+            CoverGuard guard;
+            __atomic_store_n(&stopping,1u,__ATOMIC_RELEASE);
+            unpublish();
+            abort=drain.stop();
         }
+        if(abort && pipe)(void)cancelIn(pipe,0,kIOReturnAborted,nullptr);
     }
 public:
+    // Called only by the desktop sampling thread, once per sample.
+    static void checkReturn() {
+        const unsigned epoch=gaokun_cover_returned();
+        if(!epoch || epoch<=get(wakeTicket) || !coverLock || !fullWake())return;
+        __atomic_store_n(&wakeTicket,epoch,__ATOMIC_RELEASE);
+        __atomic_store_n(&wakeResult,0u,__ATOMIC_RELEASE);
+        thread_t t=nullptr;
+        if(kernel_thread_start(wakeWorker,reinterpret_cast<void *>(uintptr_t(epoch)),&t)==KERN_SUCCESS)
+            thread_deallocate(t);
+        else __atomic_store_n(&wakeResult,9u,__ATOMIC_RELEASE);
+    }
     IOService *probe(IOService *p,SInt32 *score) override {
         if(!isCover(p))return nullptr;
         __atomic_fetch_or(&seen,prop(p,"bInterfaceNumber",2)?4u:1u,__ATOMIC_RELEASE);
@@ -727,7 +888,8 @@ public:
     }
     bool start(IOService *p) override {
         if(!isCover(p)||!IOService::start(p)||!p->open(this))return false;
-        opened=true;
+        ifaceRef=p;
+        bump(coverOpens);
         unsigned i=prop(p,"bInterfaceNumber",2)?2:0;
         aux=i==0;
         (void)setIfIdle(p,0);
@@ -739,14 +901,14 @@ public:
                     if(pipe) foundEp0=ep;
                 }
                 __atomic_store_n(&epIf0,foundEp0,__ATOMIC_RELEASE);
-                __atomic_store_n(&gIf0Ref,p,__ATOMIC_RELEASE);
-                __atomic_fetch_or(&bound,1u,__ATOMIC_RELEASE);
+                publish();
                 if(pipe) {
                     (void)setPipeIdle(pipe,0);
                     rxBuf[0]=createIfBuf(p,kIODirectionIn,64);
                     if(!rxBuf[0]) rxBuf[0]=IOBufferMemoryDescriptor::withCapacity(64,kIODirectionIn);
                     if(rxBuf[0]) (void)submitSlot(0);
                 }
+                finishUse();
                 return true;
             }
             unsigned foundEp=0, emask=0;
@@ -767,51 +929,56 @@ public:
                     rxBuf[s]=createIfBuf(p,kIODirectionIn,64);
                     if(!rxBuf[s]) rxBuf[s]=gaokun_cover_rx_buffer();
                 }
-                __atomic_store_n(&ifaceRef,p,__ATOMIC_RELEASE);
-                __atomic_store_n(&hid->ledCtx,this,__ATOMIC_RELEASE);
-                __atomic_store_n(&hid->ledSink,&GaokunCoverIf::onLedChange,__ATOMIC_RELEASE);
-                __atomic_fetch_or(&bound,4u,__ATOMIC_RELEASE);
+                publish();
                 if(rxBuf[0] && submitSlot(0)) {
                     if(rxBuf[1]) (void)submitSlot(1);
-                    thread_t waker=nullptr;
-                    retain();
-                    // Delayed wake housekeeping: BASEPRI_UTILITY (20 -> TH_BUCKET_SHARE_UT -> E-core).
-                    if(kernel_thread_start_priority(delayedWake,this,kGaokunPriUtility,&waker)==KERN_SUCCESS) thread_deallocate(waker);
-                    else release();
+                    __atomic_store_n(&hid->ledSink,&GaokunCoverIf::onLedChange,__ATOMIC_RELEASE);
+                    if(beginUse()) {
+                        thread_t waker=nullptr;
+                        retain();
+                        if(kernel_thread_start_priority(delayedWake,this,kGaokunPriUtility,&waker)==KERN_SUCCESS) thread_deallocate(waker);
+                        else releaseUse();
+                    }
+                    finishUse();
                     return true;
                 }
-                __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
                 hid->terminate();
             }
             if(trackpad)trackpad->terminate();
         }
         bump(errors);
-        p->close(this);
-        opened=false;
+        stopReads();
+        requestClose();
+        finishUse();
         return false;
     }
     bool willTerminate(IOService *p,IOOptionBits opts) override {
         stopReads();
         return IOService::willTerminate(p,opts);
     }
+    bool didTerminate(IOService *p,IOOptionBits opts,bool *defer) override {
+        // An open provider delays stop(). Closing it when the last I/O
+        // returns lets IOService::close schedule stop during phase three.
+        stopReads();
+        bump(coverTerms);
+        bool ok=IOService::didTerminate(p,opts,defer);
+        if(!*defer)requestClose();
+        return ok;
+    }
     void stop(IOService *p) override {
         stopReads();
-        if(aux) {
+        requestClose();
 #if GK3_MAIN
-            gaokun_pen_disconnected();
+        if(aux) gaokun_pen_disconnected();
 #endif
-            IOService *expected=p;
-            (void)__atomic_compare_exchange_n(&gIf0Ref,&expected,nullptr,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
-            __atomic_fetch_and(&bound,~1u,__ATOMIC_RELEASE);
-        } else {
-            __atomic_store_n(&ifaceRef,nullptr,__ATOMIC_RELEASE);
+        if(!aux) {
+            if(hid)__atomic_store_n(&hid->ledSink,nullptr,__ATOMIC_RELEASE);
             allUp();
             keyboardState(false);
-            __atomic_fetch_and(&bound,~4u,__ATOMIC_RELEASE);
             if(trackpad && !trackpad->isInactive()) trackpad->terminate();
             if(hid && !hid->isInactive()) hid->terminate();
         }
-        if(opened){p->close(this);opened=false;}
+        bump(coverStops);
         IOService::stop(p);
     }
     void free() override {
@@ -845,6 +1012,8 @@ extern "C" bool gaokun_input_init() {
 }
 extern "C" bool gaokun_cover_bind() {
     if(!__atomic_load_n(&ready,__ATOMIC_ACQUIRE))return false;
+    if(!coverLock)coverLock=IOSimpleLockAlloc();
+    if(!coverLock)return false;
     __atomic_store_n(&trackpadProduct,prepareTrackpad(),__ATOMIC_RELEASE);
     auto *arr=OSArray::withCapacity(2);
     if(!arr)return false;
@@ -877,6 +1046,15 @@ extern "C" void gaokun_hid_stats(char *s,size_t n) {
              get(keys),get(pads),get(errors),get(blocked),get(buttonEvents));
 }
 
+extern "C" void gaokun_cover_wake_sample(char *s,size_t n) {
+    GaokunCoverIf::checkReturn();
+    snprintf(s,n,"COVR turn=%u q=%u timeout=%u reset=%u result=%u rc=%x len=%u",
+        get(wakeTicket),get(wakeQueries),get(wakeTimeouts),get(wakeResets),get(wakeResult),get(wakeCode),get(wakeBytes));
+}
+extern "C" void gaokun_cover_drain_stats(char *s,size_t n) {
+    snprintf(s,n,"COVL open=%u term=%u close=%u stop=%u",
+        get(coverOpens),get(coverTerms),get(coverCloses),get(coverStops));
+}
 extern "C" void gaokun_cover_input_stats(char *s,size_t n) {
     snprintf(s,n,"PAD seen=%u cfg=%u rx=%u/%u epm=%x id=%x/%x st=%x pipe=%x",
         get(seen),get(configured),get(rxPkts),get(rx0Pkts),get(ep2Mask),unsigned(gInputModeId),unsigned(gSwitchId),get(devStsInfo),get(pipeError));
