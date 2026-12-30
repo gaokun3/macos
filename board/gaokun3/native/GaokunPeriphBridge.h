@@ -197,6 +197,10 @@ struct BtVoteSurvey {
   uint32_t dmaModeEn = 0;
   uint32_t hwParam0 = 0;
   uint32_t hwParam1 = 0;
+  // Optional detail is collected with the very same clock vote held.
+  uint32_t dmaDebug = 0, gsi = 0, txStatus = 0, rxStatus = 0;
+  uint32_t mclk = 0, sclk = 0, m = 0, n = 0, d = 0, dfs = 0;
+  bool sampled = false;
   uint32_t rcgCmd = 0;
   uint32_t rcgCfg = 0;
   bool voteConfirmed = false;
@@ -263,7 +267,9 @@ static inline BtSurveyResult surveyBtUart2WithClockVote(ReadGccFn readGcc,
                                                         ReadUartFn readUart,
                                                         const BridgePolicy &pol,
                                                         BtVoteSurvey &vs,
-                                                        unsigned pollLimit = 200u) {
+                                                        unsigned pollLimit = 200u, bool detail = false,
+                                                        bool (*run)(const BtSurveyResult &, const BtVoteSurvey &, void *) = nullptr,
+                                                        void *context = nullptr) {
   BtSurveyResult r{};
   r.physBase = kBtUart2Base;
   r.resetTouched = false;
@@ -271,6 +277,22 @@ static inline BtSurveyResult surveyBtUart2WithClockVote(ReadGccFn readGcc,
   if (pol.btMode == BringupMode::Disabled || !isAllowedBtBase(kBtUart2Base)) {
     return r;
   }
+
+  const auto inspect = [&]() {
+    if (!detail || !r.valid) return;
+    vs.dmaDebug = readUart(kBtUart2Base, 0xe40u);
+    vs.gsi = readUart(kBtUart2Base, 0xe18u);
+    // Only status, never dequeue data from the receive FIFO.
+    vs.txStatus = readUart(kBtUart2Base, 0x800u);
+    vs.rxStatus = readUart(kBtUart2Base, 0x804u);
+    vs.mclk = readUart(kBtUart2Base, 0x048u);
+    vs.sclk = readUart(kBtUart2Base, 0x04cu);
+    vs.m = readGcc(kGccBase, kUart2RcgCmdOff + 8u);
+    vs.n = readGcc(kGccBase, kUart2RcgCmdOff + 12u);
+    vs.d = readGcc(kGccBase, kUart2RcgCmdOff + 16u);
+    vs.dfs = readGcc(kGccBase, kUart2RcgCmdOff + 20u);
+    vs.sampled = true;
+  };
 
   vs.haltBefore = uart2ClockHaltedVoted(readGcc, 0u, &vs.hwcgMask);
   vs.haltAfter = vs.haltBefore;
@@ -284,6 +306,8 @@ static inline BtSurveyResult surveyBtUart2WithClockVote(ReadGccFn readGcc,
     vs.dmaModeEn = readUart(kBtUart2Base, kGeniDmaModeEn);
     vs.hwParam0 = readUart(kBtUart2Base, kSeHwParam0);
     vs.hwParam1 = readUart(kBtUart2Base, kSeHwParam1);
+    inspect();
+    if (vs.sampled && run && !run(r, vs, context)) vs.restored = false;
     return r;
   }
 
@@ -315,6 +339,9 @@ static inline BtSurveyResult surveyBtUart2WithClockVote(ReadGccFn readGcc,
       vs.dmaModeEn = readUart(kBtUart2Base, kGeniDmaModeEn);
       vs.hwParam0 = readUart(kBtUart2Base, kSeHwParam0);
       vs.hwParam1 = readUart(kBtUart2Base, kSeHwParam1);
+      inspect();
+      // An active engine must retain its clock until restart.
+      if (vs.sampled && run && !run(r, vs, context)) return r;
     }
   }
 

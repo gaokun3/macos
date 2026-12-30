@@ -20,6 +20,8 @@ its original revision. The development package is validated by digest
 before the build writes `.build/native/candidate-system-keychain`.
 The package directory is `.build/native/packages/<digest>/`.
 The normal `candidate` marker and deploy command still select the daily build.
+Enabling `GK3_BT_TTY=1` alongside `--system-keychain` writes a separate
+`candidate-bt-system-keychain` marker. See the [Bluetooth export example](BLUETOOTH.md#build-a-development-slot).
 
 [AppleKeyStoreState #4](https://github.com/UniXNU/AppleKeyStoreState/pull/4)
 includes the macOS system Keychain handle distinction, the configuration

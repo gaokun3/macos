@@ -45,6 +45,9 @@ def main() -> None:
     ap.add_argument("--iris-arp-check",action="store_true",help="add a root-only one-shot memory ownership test")
     ap.add_argument("--iris-encode","--iris-avc",dest="iris_avc", action="store_true", help="enable the Gen1 H.264 and HEVC VideoToolbox encoders")
     args = ap.parse_args()
+    bt_tty = os.environ.get("GK3_BT_TTY") == "1"
+    if bt_tty and (args.package_only or args.variant not in (None, "stable")):
+        ap.error("GK3_BT_TTY=1 requires a full stable board build")
     if args.iris_avc and (not args.iris_vt or args.iris_arp_check):
         ap.error("--iris-avc requires --iris-vt and excludes --iris-arp-check")
     if args.iris_arp_check and not args.iris_vt:
@@ -73,12 +76,11 @@ def main() -> None:
             dev_args.append("--assertions")
         if args.system_keychain:
             dev_args.append("--system-keychain")
-        if args.system_keychain or args.assertions:
+        _run_lib("device.py", *dev_args)
+        if bt_tty or args.system_keychain or args.assertions:
             # device.build already validates and packages by digest. Running
             # package-only here would pick up the unrelated daily candidate.
-            _run_lib("device.py", *dev_args)
             return
-        _run_lib("device.py", *dev_args)
     _run_lib("device_package.py")
 
 

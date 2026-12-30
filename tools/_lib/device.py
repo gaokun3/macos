@@ -118,6 +118,16 @@ def modules(tree, out, cc):
     )
     shutil.copyfile(X / "src/UniXNU-sheng/package/BootPower.h", out / "BootPower.h")
     extra = []
+    if os.environ.get("GK3_BT_TTY") == "1":
+        require(kind == "stable", "WCN6855 requires the D39 desktop build")
+        qbt = SOURCE / "qbt"
+        includes.extend(["-DGK3_BT_TTY=1", f"-I{qbt}/include"])
+        for unit in ("qbt_core", "gk_runtime", "qbt_tty"):
+            source = qbt / "src" / (unit + ".c")
+            obj = out / (unit + ".o")
+            cc(tree, source, obj, [*includes, "-DBSD_KERNEL_PRIVATE", "-Wno-sign-compare"])
+            extra.append(obj)
+
     cover_links = {}
     board_hid = None
     hid_sensors = None
@@ -329,6 +339,17 @@ def xnu_base_patches(*, assertions=False):
 
 
 def configure(*, assertions=False):
+    # The resident transport is a module option, not a board profile.
+    # Keep the mixed-profile check strict and restore the caller's setting.
+    bt_tty = os.environ.pop("GK3_BT_TTY", None)
+    try:
+        _configure_board(assertions=assertions)
+    finally:
+        if bt_tty is not None:
+            os.environ["GK3_BT_TTY"] = bt_tty
+
+
+def _configure_board(*, assertions=False):
     require(
         not any(k.startswith("GK3_") and v == "1" for k, v in os.environ.items()),
         "mixed build profile",
@@ -410,6 +431,8 @@ def configure(*, assertions=False):
 
 
 def build(kind="stable", *, iris_vt=False, iris_arp_check=False, iris_avc=False, system_keychain=False, assertions=False):
+    bt_tty = os.environ.get("GK3_BT_TTY") == "1"
+    require(not bt_tty or kind == "stable", "WCN6855 requires the D39 desktop build")
     require(not system_keychain or (kind == "stable" and rebuild.BUILD == "26C62"),
             "system Keychain development requires stable 26C62")
     os.environ.pop("GK3_SYSTEM_KEYCHAIN", None)
@@ -560,15 +583,24 @@ def build(kind="stable", *, iris_vt=False, iris_arp_check=False, iris_avc=False,
         "title"
     ]
     require(" - " + VARIANTS[kind] + " " in release, "build variant mismatch")
-    marker = OUT / ("candidate" if kind == "stable" else "candidate-" + kind)
-    if system_keychain:
-        marker = OUT / "candidate-system-keychain"
-    if assertions:
-        marker = OUT / (marker.name + "-assertions")
-    if system_keychain or assertions:
+    _promote_candidate(kind, dest.name, bt_tty=bt_tty,
+                       system_keychain=system_keychain, assertions=assertions)
+    if bt_tty or system_keychain or assertions:
         print("Development package", root)
+
+
+def _promote_candidate(kind, build_id, *, bt_tty=False, system_keychain=False, assertions=False):
+    """Publish a verified fileset without changing other profiles' exports."""
+    name = "candidate" if kind == "stable" else "candidate-" + kind
+    if bt_tty:
+        name += "-bt"
+    if system_keychain:
+        name += "-system-keychain"
+    if assertions:
+        name += "-assertions"
+    marker = OUT / name
     tmp = marker.with_suffix(".new")
-    tmp.write_text(dest.name + "\n")
+    tmp.write_text(build_id + "\n")
     tmp.replace(marker)
 
 

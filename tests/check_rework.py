@@ -8,6 +8,31 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def host_flags():
+    return ["-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+            "-fno-sanitize-recover=all", "-I", ROOT / "board/gaokun3/native"]
+
+
+def bluetooth(work):
+    flags = host_flags()
+    board = ROOT / "board/gaokun3"
+    qbt = board / "native/qbt"
+    common = [*flags, "-I", qbt / "include", "-Wno-unused-parameter", "-Wno-sign-compare"]
+    objects = []
+    for unit in ("gk_runtime", "qbt_core"):
+        obj = work / (unit + ".o")
+        sp.run(["clang", "-std=gnu11", *common, "-c", qbt / "src" / (unit + ".c"),
+                "-o", obj], check=True)
+        objects.append(obj)
+    for name in ("gaokun_bt_uart", "gaokun_bt_core"):
+        sp.run(["clang++", "-std=c++17", *common, ROOT / "tests" / (name + ".cpp"),
+                *objects, "-o", work / name], check=True)
+        sp.run([work / name], check=True)
+    sp.run(["clang", "-std=gnu11", *flags, board / "bluetooth/test.c",
+            "-o", work / "bt_standby"], check=True)
+    sp.run([work / "bt_standby"], check=True)
+
+
 def hosts(work):
     # Exercise both storage providers before an APFS image has been built.
     (work / "GaokunImages.h").write_text(
@@ -37,8 +62,7 @@ def hosts(work):
         "void hx_track_report_pos(const struct hx_algo *, const struct hx_track *, s32 *, s32 *);\n"
         "#ifdef __cplusplus\n}\n#endif\n"
     )
-    flags = ["-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-             "-fno-sanitize-recover=all", "-I", ROOT / "board/gaokun3/native"]
+    flags = host_flags()
     sp.run(["clang", "-std=c11", *flags, "-I", ROOT / "efi/usb",
             ROOT / "tests/gaokun_usb_efi_host.c", "-o", work / "usb_efi"], check=True)
     sp.run([work / "usb_efi"], check=True)
@@ -91,6 +115,7 @@ def hosts(work):
             "-o", work / "gaokun_touch_latency_host"], check=True)
     sp.run([work / "gaokun_touch_latency_host"], check=True)
     print("PASS gaokun_touch_latency_host", flush=True)
+    bluetooth(work)
     sp.run(["clang++", "-std=c++17", *flags, "-I", work,
             ROOT / "tests/touch_spi_host.cpp", work / "HimaxFrame.o",
             "-o", work / "touch_spi_host"], check=True)
@@ -135,6 +160,13 @@ def hosts(work):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--bluetooth"]:
+        sp.run([sys.executable, "-B", ROOT / "tests/test_gaokun_bt_build.py"], check=True)
+        sp.run([sys.executable, "-B", ROOT / "tests/test_gaokun_bt_adt.py"], check=True)
+        sp.run([sys.executable, "-B", ROOT / "tests/test_gaokun_bt_job.py"], check=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            bluetooth(Path(tmp))
+        sys.exit(0)
     sp.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", ROOT / "tests"], check=True)
     sp.run([sys.executable, "-B", ROOT / "tests/usb_c_recovery.py"], check=True)
     with tempfile.TemporaryDirectory() as tmp:

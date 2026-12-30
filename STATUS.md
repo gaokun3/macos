@@ -19,7 +19,7 @@ The internal test system uses the [daily flags](board/gaokun3/configs/rework-dai
 | [Video encode](board/gaokun3/VIDEO.md#videotoolbox-编码实验) | VideoToolbox H.264 and HEVC Main on 26C62. Concurrent 720p AVC and 1080p HEVC passed 900 frames each. ScreenCaptureKit recordings and AVAssetWriter files passed hardware playback checks. | Opt in with `--iris-vt --iris-encode`. NV12 input, 8-bit, no B frames. Short 4K tests do not establish sustained throughput. Standard Screen Sharing used a separate path in testing. [High Performance](board/gaokun3/VIDEO.md#低延迟编码与高性能屏幕共享) delivered HEVC over UDP with local network permission. Image quality and sustained performance remain experimental. |
 | [Built-in speakers](board/gaokun3/AUDIO.md) | Stereo CoreAudio output at 48 kHz. Both channels were heard. Audio and HEVC Main10 passed playback in both start orders. | Internal speaker EFI entry and HAL required. The speaker driver remains output only. |
 | [Built-in microphone](board/gaokun3/AUDIO.md#内置麦克风) | WCD9380 MICB1 and VA DMIC1. 48 kHz mono input, live macOS input meter and concurrent playback and capture in both start orders. | Optional internal boot with `--speaker-efi`, `--microphone` and the separate GaokunMic HAL. Array processing and headset capture remain untested. |
-| Bluetooth | No verified controller for daily use. | Work is paused. |
+| Bluetooth | [Experimental WCN6855 UART and H4 driver](board/gaokun3/BLUETOOTH.md), disabled by default. | System integration, pairing persistence and audio need testing. |
 
 ## Internal verification
 

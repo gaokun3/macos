@@ -168,6 +168,8 @@ def main() -> None:
     ap.add_argument("--microphone", action="store_true",
                     help="enable the separate GaokunMic HAL endpoint on the internal speaker entry")
     args = ap.parse_args()
+    if args.package is not None and not args.package.strip():
+        ap.error("--package requires a non-empty digest or candidate name")
     if sum(bool(x) for x in (args.speaker_efi, args.slpi_efi, args.nsp0_efi)) > 1:
         ap.error("--speaker-efi, --slpi-efi, and --nsp0-efi are mutually exclusive (combine in AdspTrial.efi)")
     if args.microphone and not args.speaker_efi:
