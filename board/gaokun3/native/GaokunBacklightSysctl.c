@@ -278,18 +278,18 @@ static int gaokun_queues_sysctl SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, gaokun_queues, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
             NULL, 0, gaokun_queues_sysctl, "A", "NVMe doorbell pairs and boot journal status");
 
-extern int gaokun_rsc_read(char *, size_t);
-static int gaokun_rsc_sysctl SYSCTL_HANDLER_ARGS {
+extern int gaokun_rsc_sleep_read(char *, size_t);
+static int gaokun_rsc_sleep_sysctl SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if (req->newptr || kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
     char text[224];
     if (!req->oldptr) return SYSCTL_OUT(req, NULL, sizeof(text));
-    const int n = gaokun_rsc_read(text, sizeof(text));
+    const int n = gaokun_rsc_sleep_read(text, sizeof(text));
     return gaokun_snapshot_out(req, text, sizeof(text), n);
 }
 // Explicit reads only. Skip the hardware probe during sysctl enumeration.
-SYSCTL_PROC(_kern, OID_AUTO, gaokun_rsc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
-            NULL, 0, gaokun_rsc_sysctl, "A", "Awake SC8280XP DRV2 command masks and cached PSCI features");
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_rsc_sleep, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
+            NULL, 0, gaokun_rsc_sleep_sysctl, "A", "Awake SC8280XP DRV2 command masks and cached PSCI features");
 
 extern int gaokun_alarm_read(char *, size_t);
 static int gaokun_alarm_sysctl SYSCTL_HANDLER_ARGS {

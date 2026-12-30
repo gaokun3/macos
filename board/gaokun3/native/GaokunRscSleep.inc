@@ -30,8 +30,8 @@ static __attribute__((noinline)) bool capture(Sample &sample) {
 // query has no bearing on feature support. Never invoke firmware here.
 extern "C" volatile int32_t armcpu_psci[4];
 extern "C" uint32_t gaokun_resume_check;
-extern "C" int gaokun_rsc_read(char *,size_t);
-extern "C" int gaokun_rsc_read(char *text,size_t cap) {
+extern "C" int gaokun_rsc_sleep_read(char *,size_t);
+extern "C" int gaokun_rsc_sleep_read(char *text,size_t cap) {
     thread_t empty=THREAD_NULL;
     if (!gaokun_nap_native() ||
         !__atomic_compare_exchange_n(&napOwner,&empty,current_thread(),false,

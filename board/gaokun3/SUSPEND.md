@@ -22,6 +22,9 @@ can stall the machine or lose Wi-Fi. Keep a known-good boot entry available.
   combination with SPI spreading, SMART and APST needs a fresh device run.
   DDR low-power residency remains unverified.
 
+The read-only DRV2 snapshot is available to root at `kern.gaokun_rsc_sleep`.
+This leaves `kern.gaokun_rsc` available for the RPMh voter in #155.
+
 ## 实验范围
 
 范围为 SC8280XP 内存保持待机，比较 Linux s2idle 和 XNU CI130 至 CI147。当前优先补齐设备挂起、失败撤销和恢复。
