@@ -12,7 +12,11 @@
 #include <IOKit/IOLib.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
-extern "C" void gaokun_dcvs_notify_policy(void);
+extern "C" void     gaokun_dcvs_notify_policy(void);
+extern "C" uint32_t gaokun_llcc_mode(void);
+extern "C" void     gaokun_llcc_gpu_cold(int (*)(void *, uint32_t, uint32_t *),
+                                         int (*)(void *, uint32_t, uint32_t), void *);
+extern "C" void     gaokun_llcc_gpu_ifpc(int (*)(void *, uint32_t, uint32_t *), void *, uint32_t);
 #endif
 extern "C" void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
 #endif
@@ -26,6 +30,11 @@ NativeAdrenoRing *gIfpcRing = nullptr;
 const volatile uint32_t *gIfpcFenceWord = nullptr;
 uint32_t gIfpcActive = 0u;
 uint32_t gIfpcArmErrs = 0u;
+#if GK3_MAIN
+uint32_t gLlccIfpcNeed = 0u;
+int readRegRaw(void *ctx, uint32_t reg, uint32_t *v);
+int writeRegRaw(void *ctx, uint32_t reg, uint32_t value);
+#endif
 
 uint64_t ifpcNowNs() {
     uint64_t ns = 0;
@@ -46,7 +55,22 @@ bool ifpcAcquire(Platform &p) {
         const uint32_t waitUs = (t1 >= t0) ? uint32_t((t1 - t0) / 1000ULL) : 0u;
         return {st == A690GmuSuccess, wasOff != 0u, waitUs, polls};
     });
+#if GK3_MAIN
+    const uint32_t gxOff = ok ? gIfpcLease.snapshot().gxWasOff : 0u;
+#endif
     IOLockUnlock(lock);
+#if GK3_MAIN
+    if (__builtin_expect(__atomic_load_n(&gLlccIfpcNeed, __ATOMIC_RELAXED) != 0u, 0) &&
+        ok && gxOff > 0u) {
+        uint32_t expected = 1u;
+        if (__atomic_compare_exchange_n(&gLlccIfpcNeed, &expected, 0u, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            // Caller already holds a live BurstLease ref (OOB held, GX awake).
+            // Strictly read-only sample; never re-enters ifpcAcquire.
+            gaokun_llcc_gpu_ifpc(readRegRaw, &p, gxOff);
+        }
+    }
+#endif
     return ok;
 }
 
@@ -83,6 +107,23 @@ int writeReg(void *ctx, uint32_t reg, uint32_t value) {
 #endif
     return io.write32(io.cookie, size_t(reg)*4, value);
 }
+#if GK3_DEVICE && GK3_MAIN
+int readRegRaw(void *ctx, uint32_t reg, uint32_t *v) {
+    auto &p = board(ctx);
+    auto &io = p.io[7];
+    if (!p.gpuAllowed || reg >= 0x10000 || !healthy(p)) return -1;
+    if (io.read32(io.cookie, size_t(reg)*4, v)) return -1;
+    return synchronize(ctx);
+}
+int writeRegRaw(void *ctx, uint32_t reg, uint32_t value) {
+    auto &p = board(ctx);
+    auto &io = p.io[7];
+    // Defense-in-depth: raw GPU write hook permits GBIF_SCACHE_CNTL0/1 ONLY.
+    if (!p.gpuAllowed || (reg != 0x3c01u && reg != 0x3c02u) || !healthy(p)) return -1;
+    if (io.write32(io.cookie, size_t(reg)*4, value)) return -1;
+    return synchronize(ctx);
+}
+#endif
 int readReg(void *ctx, uint32_t reg, uint32_t *v) {
     auto &p = board(ctx);
     auto &io = p.io[7];
@@ -261,6 +302,15 @@ Failure startHardware(Device &d, Platform &p, Cp &cp) {
         d.detail = -93;
         return d.error = Failure::Smmu;
     }
+#if GK3_DEVICE && GK3_MAIN
+    if (gaokun_llcc_mode() >= 1u) {
+        // Cold GX/CX are awake, gIfpcActive == 0, single-threaded bring-up.
+        // Serializes after LLCC slice activation; writes 0x3c01/0x3c02 only for
+        // gk-llcc>=2 when LLCC_GPU (SCID 12) is verified ACTIVE.
+        gaokun_llcc_gpu_cold(readRegRaw, writeRegRaw, &p);
+        __atomic_store_n(&gLlccIfpcNeed, 1u, __ATOMIC_RELEASE);
+    }
+#endif
     return Failure::None;
 }
 } // namespace gaokun

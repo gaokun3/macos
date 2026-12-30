@@ -190,6 +190,8 @@ def modules(tree, out, cc):
                 compile_obj(SOURCE / "GaokunAppleSmc.cpp", True),
                 compile_obj(SOURCE / "GaokunTelemetrySysctl.c"),
                 compile_obj(SOURCE / "GaokunRscSysctl.c"),
+                compile_obj(SOURCE / "GaokunLlcc.cpp"),
+                compile_obj(SOURCE / "GaokunLlccSysctl.c"),
                 compile_obj(SOURCE / "GaokunPmPolicy.cpp"),
                 compile_obj(SOURCE / "GaokunDpuPcc.cpp"),
                 compile_obj(SOURCE / "GaokunThermal.cpp", True),

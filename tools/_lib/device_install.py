@@ -22,7 +22,7 @@ from device_package import (
     validate_gpu_options,
     validate_video_options,
     BACKUP,
-    CA_PACE, APP_METAL, DISP_REP, NVME_APST, WIFI_PS, GMU_BW, UNCORE_POWER, GK_PT, PRESENT_KEEP, PROFILE, PROFILE_BASE, PROFILE_KEY, compact, effective, expand, SWAP_DISPATCH, FLEX_MODES, CPU8, CPUFREQ, WIFI_EARLY,
+    CA_PACE, APP_METAL, DISP_REP, NVME_APST, WIFI_PS, GMU_BW, UNCORE_POWER, LLCC, GK_PT, PRESENT_KEEP, PROFILE, PROFILE_BASE, PROFILE_KEY, compact, effective, expand, SWAP_DISPATCH, FLEX_MODES, CPU8, CPUFREQ, WIFI_EARLY,
     D31,
     DISPLAY_IRQ,
     GPU_FENCE,
@@ -946,6 +946,9 @@ def macos_plan(nm_test=None, *, controls=None, identity_hash=None):
     if WIFI_PS in effective(flags):
         require(all(m in paths[newslot].read_bytes() for m in (b"gk-wifi-ps\0", b"GaokunWifiPs\0")),
                 "kernel lacks Wi-Fi WMI STA BMPS support")
+    if LLCC in effective(flags):
+        require(all(m in paths[newslot].read_bytes() for m in (b"gk-llcc\0", b"gaokun_llcc\0")),
+                "kernel lacks SC8280XP LLCC/GBIF activation support")
     if PRESENT_KEEP in effective(flags):
         require(all(m in paths[newslot].read_bytes() for m in (b"gkp\0", b" keep=%u parks=%u")),
                 "kernel lacks the persistent post-submit handoff")

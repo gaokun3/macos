@@ -130,6 +130,7 @@ void gaokun_video_probe(void);
 void gaokun_speaker_start(void);
 void gaokun_slpi_start(void);
 void gaokun_cdsp_start(void);
+void gaokun_llcc_start(void);
 void gaokun_slpi_als_poll_start(void);
 bool gaokun_desktop_live(void);
 #if GK3_IRIS_VT
@@ -1306,6 +1307,7 @@ extern "C" void gaokun_session_start(void) {
     gaokun_speaker_start();
     gaokun_slpi_start();
     gaokun_cdsp_start();
+    gaokun_llcc_start();
 #endif
     unsigned enabled=0;
     if (!GK_BOOT_ARG("gaokun-log",&enabled,sizeof(enabled)) || enabled!=1) return;

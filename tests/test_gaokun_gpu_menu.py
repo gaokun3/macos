@@ -268,6 +268,23 @@ class TestGpuMenu(unittest.TestCase):
             with self.assertRaises(ValueError):
                 package.options(bad)
 
+    def test_llcc_staged_switch(self):
+        self.assertEqual(package.LLCC, "gk-llcc")
+        daily = (ROOT / "board/gaokun3/configs/rework-daily.args").read_text().strip()
+        self.assertNotIn("gk-llcc", daily)
+        self.assertNotIn("gk-llcc", self.arguments(daily))
+        for value in ("0", "1", "2", "3"):
+            self.assertEqual(self.arguments(f"{UBWC} gk-llcc={value}")["gk-llcc"], value)
+        for bad in ("gk-llcc=4", "gk-llcc=01", "gk-llcc=yes", "gk-llcc=1 gk-llcc=2"):
+            with self.assertRaises(ValueError):
+                package.options(bad)
+        kernel = mock.Mock()
+        kernel.read_bytes.return_value = b"gk-ubwc-scan\0uflips=%u uerr=%u gpu-ttbr\0GKPT checkCpSwitch="
+        with self.assertRaises(ValueError):
+            package.validate_gpu_options(package.effective(UBWC + " gk-llcc=2"), kernel)
+        kernel.read_bytes.return_value += b" gk-llcc\0gaokun_llcc\0"
+        package.validate_gpu_options(package.effective(UBWC + " gk-llcc=2"), kernel)
+
     def test_selected_kernel_must_support_both_options(self):
         kernel = mock.Mock()
         package.validate_gpu_options(package.effective(M9), kernel)

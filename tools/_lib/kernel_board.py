@@ -27,7 +27,8 @@ def kernel_cpp(tree, src, obj, extra):
     )
     # As in gts8wifi's build-gop-legacy-display-27.py, sysctl_io_number
     # requires the target BSD headers and flags, not the osfmk startup TU.
-    if src.name in ("GaokunBacklightSysctl.c", "GaokunTelemetrySysctl.c", "GaokunRscSysctl.c"):
+    if src.name in ("GaokunBacklightSysctl.c", "GaokunTelemetrySysctl.c",
+                    "GaokunRscSysctl.c", "GaokunLlccSysctl.c"):
         record = base / "bsd/DEVELOPMENT/bsd_init.o.json"
     r = json.loads(record.read_text().strip().rstrip(","))
     args = iter(r["arguments"])
