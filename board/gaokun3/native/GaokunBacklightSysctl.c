@@ -278,6 +278,18 @@ static int gaokun_queues_sysctl SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, gaokun_queues, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
             NULL, 0, gaokun_queues_sysctl, "A", "NVMe doorbell pairs and boot journal status");
 
+extern int gaokun_smart_pm_read(char *, size_t);
+static int gaokun_smart_pm_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (req->newptr || kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
+    char text[128];
+    if (!req->oldptr) return SYSCTL_OUT(req, NULL, sizeof(text));
+    const int n = gaokun_smart_pm_read(text, sizeof(text));
+    return gaokun_snapshot_out(req, text, sizeof(text), n);
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_smart_pm, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_MASKED,
+            NULL, 0, gaokun_smart_pm_sysctl, "A", "SMART admin command ownership for suspend admission");
+
 extern int gaokun_rsc_sleep_read(char *, size_t);
 static int gaokun_rsc_sleep_sysctl SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)

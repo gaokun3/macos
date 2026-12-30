@@ -19,6 +19,11 @@
 #undef TARGET_OS_OSX
 #define TARGET_OS_OSX 1
 #include "GaokunNvmeBlock.h"
+#if GK3_MAIN
+#include "GaokunSmartDrain.h"
+static GaokunSmartDrain smartDrain{};
+static unsigned smartNapPhase();
+#endif
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOKitKeys.h>
@@ -571,7 +576,12 @@ struct NvmeSmartPoller {
 
     bool dueNow() const {
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
-        return active() && state.due(nvmeNowUs(), intervalUs);
+        if (!active() || !state.due(nvmeNowUs(), intervalUs)) return false;
+#if GK3_MAIN
+        if (smartDrain.state() != GaokunSmartDrain::Idle ||
+            GaokunSmartDrain::paused(smartNapPhase())) return false;
+#endif
+        return true;
     }
 
     void sleep(IOLock *l, void *ev) const {
@@ -580,7 +590,13 @@ struct NvmeSmartPoller {
             return;
         }
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
-        const uint32_t ms = state.sleepMs(nvmeNowUs(), intervalUs);
+        uint32_t ms = state.sleepMs(nvmeNowUs(), intervalUs);
+#if GK3_MAIN
+        // A due but paused poll must neither spin nor miss rollback. A pending
+        // CQE still needs the normal 1 ms reap cadence until it is consumed.
+        if (!inFlight() && ms == 1 && GaokunSmartDrain::paused(smartNapPhase()))
+            ms = 250;
+#endif
         if (!ms) {
             IOLockSleep(l, ev, THREAD_UNINT);
             return;
@@ -593,6 +609,9 @@ struct NvmeSmartPoller {
     void finishTerminal(GaokunNvmeSmart::ReadStatus rc, uint32_t cqe,
                         const uint8_t *raw, uint64_t doneUs) {
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
+#if GK3_MAIN
+        smartDrain.finish(rc, state.pending.active);
+#endif
         const bool newlyHalted = state.noteResult(rc, doneUs, intervalUs);
         if (rc == GaokunNvmeSmart::ReadStatus::Ok && raw) {
             GaokunNvmeSmart::SmartSample sample{};
@@ -620,6 +639,9 @@ struct NvmeSmartPoller {
         const uint64_t now = nvmeNowUs();
         const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
         if (!state.due(now, intervalUs)) return;
+#if GK3_MAIN
+        if (!smartDrain.begin(smartNapPhase())) return;
+#endif
         const auto rc = q.submitSmartLog(state.pending, now);
         if (rc != GaokunNvmeSmart::ReadStatus::Pending) {
             finishTerminal(rc, 0u, nullptr, nvmeNowUs());
@@ -1647,6 +1669,11 @@ bool deferPeriodicLog() {
 }
 } // namespace
 
+// Use the same absolute counter as the sleep ticket, not mach_absolute_time.
+static unsigned smartNapPhase() {
+    return gNap.phase(DrainClock{19200000}.us());
+}
+
 extern "C" int gaokun_pon_request(int);
 extern "C" int gaokun_pon_nap_ready(void);
 extern "C" unsigned gaokun_nap_seconds(void);
@@ -1727,7 +1754,8 @@ static bool alarmAllowsSleep() {
 }
 static bool gaokun_nap_ready() {
     const auto &s=armcpu_sleep_stats;
-    return gaokun_nap_enabled() && arm64_platform_sleep_hook && alarmAllowsSleep() &&
+    return gaokun_nap_enabled() && smartDrain.ready(NvmeSmartPoller::quiesced()) &&
+        arm64_platform_sleep_hook && alarmAllowsSleep() &&
         armcpu_smp_conduit==1 && armcpu_smp_running==7 && armcpu_cpu_init_completed &&
         ((gaokun_nap_seconds()==20 || gaokun_nap_seconds()==120) ? gaokun_pon_nap_ready() : !gaokun_pon_request(0)) &&
         s.entries==gNap.previous() && !s.unarmed && !s.cpu_off_failures &&
@@ -1980,6 +2008,10 @@ static bool napPrepareDemand() {
     // An explicit alarm request must finish programming before PM admission.
     for (unsigned i=0;i<100 && (gaokun_alarm_action(0)&255)==4;++i) IOSleep(5);
     __atomic_store_n(&napStage,3u,__ATOMIC_RELAXED);
+    // Wait outside the PM gate. Never cancel an outstanding admin command
+    // or treat the shutdown-only quiesce flag as a completion.
+    for (unsigned i=0; i<GaokunNvmeSmart::kSmartTimeoutMs+50 && smartDrain.state()==GaokunSmartDrain::Pending; ++i)
+        IOSleep(1);
     if (!gaokun_nap_ready()) return false;
     for (unsigned retry=0;retry<4;retry++) {
         __atomic_store_n(&napStage,4u,__ATOMIC_RELAXED);
@@ -2109,6 +2141,16 @@ extern "C" void gaokun_drain_check(void) {
     DrainClock clock = {};
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(clock.hz));
     (void)gSleepIo.drain.probe(clock);
+}
+
+// Diagnostic snapshot only. Admission checks the live state on the worker.
+extern "C" int gaokun_smart_pm_read(char *,size_t);
+extern "C" int gaokun_smart_pm_read(char *text,size_t cap) {
+    const unsigned state = smartDrain.state();
+    const int n = snprintf(text, cap, "v=1 state=%u completed=%u paused=%u shutdown=%u",
+        state, smartDrain.completions(), unsigned(GaokunSmartDrain::paused(smartNapPhase())),
+        unsigned(NvmeSmartPoller::quiesced()));
+    return n > 0 && size_t(n) < cap ? n+1 : 0;
 }
 
 extern "C" int gaokun_queues_read(char *,size_t);

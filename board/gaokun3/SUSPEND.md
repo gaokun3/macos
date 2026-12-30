@@ -14,8 +14,11 @@ can stall the machine or lose Wi-Fi. Keep a known-good boot entry available.
   `GAOKUN_WLFW_RELOAD=1` and `GAOKUN_WIFI_D3=1`. Rebuild the ath11k
   archive and board objects with consistent settings. The release step
   must restore D0 and verify the saved configuration before restarting MHI.
-- The NVMe queue samples cover the block and journal paths. The upstream
-  SMART admin poller also needs to be drained before controller shutdown.
+- The NVMe worker defers new SMART requests from sleep preparation through
+  wake. Pending requests must complete before admission. Timeouts and
+  mismatched completions block the trial until reboot. Read the root-only
+  `kern.gaokun_smart_pm` snapshot to distinguish idle (0), pending (1) and
+  uncertain (2). The completion counter includes matched command errors.
   APST controls SSD idle states independently. Both PCIe roots stay powered.
 - The CI numbers below identify development runs before integration with
   rework. Those tests established RTC wake and device recovery. The new
@@ -165,4 +168,4 @@ XNU [napPostFlush](native/GaokunNvme.cpp#L1621) 和 [GaokunSleepDrain](native/Ga
 
 ## 下一轮验收
 
-下一步对照 Linux 的 NVMe 冻结顺序，先验证磁盘和日志两条提交路径都能在睡前停止接单、唤醒后恢复。新合入的 SMART 管理队列也需停止轮询并收齐完成项。保留根端口和系统盘的供电。系统盘重建和时钟关闭期间的 MMIO 隔离仍需单独验证。最终以重复的 RTC 唤醒、同次启动恢复、系统盘读写一致和 DDR 驻留增量验收。
+下一步对照 Linux 的 NVMe 冻结顺序，先验证磁盘和日志两条提交路径都能在睡前停止接单、唤醒后恢复。SMART 轮询已接入待机准备，旧命令必须收到匹配的完成项，超时或回包不匹配时拒绝入睡。可用 root 读取 `kern.gaokun_smart_pm`，核对待机前后的完成计数和暂停标志。保留根端口和系统盘的供电。系统盘重建和时钟关闭期间的 MMIO 隔离仍需单独验证。最终以重复的 RTC 唤醒、同次启动恢复、系统盘读写一致和 DDR 驻留增量验收。
