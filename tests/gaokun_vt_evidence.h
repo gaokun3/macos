@@ -35,9 +35,18 @@ static inline bool gk_stats_idle(const struct GkVtStats *s) {
            s->created==s->closed && !s->maps && !s->bytes;
 }
 
+// A clean pre-power refusal can precede a new attempt. A completed test
+// still needs an error-free, idle final state and all frame counter deltas.
+static inline bool gk_stats_can_start(const struct GkVtStats *s) {
+    if (!s || s->result != -102) return gk_stats_idle(s);
+    struct GkVtStats copy=*s;
+    copy.result=0;
+    return gk_stats_idle(&copy);
+}
+
 static inline bool gk_stats_match(const struct GkVtStats *a,const struct GkVtStats *b,
                                   unsigned count,bool hevc) {
-    if (!gk_stats_idle(a) || !gk_stats_idle(b) || !count || count>2048 ||
+    if (!gk_stats_can_start(a) || !gk_stats_idle(b) || !count || count>2048 ||
         (hevc ? (a->mask&7)!=7 : !(a->mask&1)) || a->mask!=b->mask) return false;
     return b->runs>a->runs && b->opens && b->messages>a->messages && b->rx>a->rx &&
            b->created>a->created && b->late==a->late && b->errors==a->errors &&

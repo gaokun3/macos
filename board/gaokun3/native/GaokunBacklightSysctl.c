@@ -89,7 +89,7 @@ extern int gaokun_dcvs_read(char *, size_t);
 static int gaokun_dcvs_sysctl SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if(req->newptr)return EPERM;
-    char text[256];
+    char text[384];
     int n=gaokun_dcvs_read(text,sizeof(text));
     return gaokun_snapshot_out(req, text, sizeof(text), n);
 }
@@ -162,6 +162,31 @@ SYSCTL_PROC(_kern, OID_AUTO, gaokun_video_probe, CTLTYPE_INT | CTLFLAG_RW | CTLF
             NULL, 0, gaokun_video_probe_sysctl, "I",
             "Write 1 to run strictly read-only SC8280XP VPU2 V1 hardware snapshot");
 
+#if defined(GK3_IRIS_ARP_TRIAL) && GK3_IRIS_VT
+extern int gaokun_video_arp_try(unsigned);
+static int gaokun_video_arp_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
+    int value=0,changed=0;
+    const int error=sysctl_io_number(req,value,sizeof value,&value,&changed);
+    if (error || !changed) return error;
+    if (value<1 || value>5) return EINVAL;
+    return gaokun_video_arp_try((unsigned)value)==0 ? 0 : EIO;
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_video_arp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, gaokun_video_arp_sysctl, "I", "Iris trial (1 ownership, 2 read-only CB15 survey, 3 quiescent map after survey, 4 empty H.264 encoder, 5 synthetic frame)");
+extern unsigned gaokun_avc_fixture(const uint8_t **);
+static int gaokun_avc_sample_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
+    const uint8_t *bytes = NULL;
+    unsigned length = gaokun_avc_fixture(&bytes);
+    if (!length || !bytes || length>16384) return ENOENT;
+    return SYSCTL_OUT(req,bytes,length);
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_avc_sample, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, gaokun_avc_sample_sysctl, "S", "Completed synthetic AVC frame only");
+#endif
 extern int gaokun_video_power_now(unsigned);
 static int gaokun_video_power_sysctl SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
@@ -191,6 +216,18 @@ SYSCTL_PROC(_kern, OID_AUTO, gaokun_vt_boot, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_
             NULL, 0, gaokun_vt_boot_sysctl, "I",
             "Iris auto startup: 0 inactive, 1 starting, 2 registered, negative error.");
 
+#ifdef GK3_IRIS_AVC
+extern int gaokun_avc_info_read(char *,size_t);
+static int gaokun_avc_info_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (req->newptr) return EPERM;
+    char text[512];
+    const int n=gaokun_avc_info_read(text,sizeof(text));
+    return gaokun_snapshot_out(req,text,sizeof(text),n);
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_avc_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, gaokun_avc_info_sysctl, "A", "Aggregate H.264/HEVC encoder counts, no user data");
+#endif
 extern int gaokun_vt_info_read(char *,size_t);
 static int gaokun_vt_info_sysctl SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
@@ -201,6 +238,18 @@ static int gaokun_vt_info_sysctl SYSCTL_HANDLER_ARGS {
 }
 SYSCTL_PROC(_kern, OID_AUTO, gaokun_vt_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
             NULL, 0, gaokun_vt_info_sysctl, "A", "Aggregate counters of the optional decoder host.");
+
+extern int gaokun_video_dvfs_read(char *,size_t);
+static int gaokun_video_dvfs_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (req->newptr) return EPERM;
+    char text[256];
+    const int n=gaokun_video_dvfs_read(text,sizeof(text));
+    return gaokun_snapshot_out(req,text,sizeof(text),n);
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_video_dvfs, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, gaokun_video_dvfs_sysctl, "A",
+            "SC8280XP Iris VPU2 VideoCC OPP scaling and media-burst warm-up counters.");
 #endif
 
 extern int gaokun_adsp_info_read(char *, size_t);
@@ -228,4 +277,86 @@ static int gaokun_adsp_probe_sysctl SYSCTL_HANDLER_ARGS {
 SYSCTL_PROC(_kern, OID_AUTO, gaokun_adsp_probe, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
             NULL, 0, gaokun_adsp_probe_sysctl, "I",
             "Root-only ADSP attach-only probe: 1 read-only SMEM survey, 2 GLINK adsp_apps + SPF, 3 PRM vote/release, 4 VA/WSA readback, 5 WSA clocks only, 6 silent playback graph, 7 read-only Q6APM route, 8 map/unmap, 9 enumerate, 10 muted WSA setup, 11 silent PCM, 12 L/R, 13 publish HAL");
+
+extern int gaokun_slpi_info_read(char *, size_t);
+static int gaokun_slpi_info_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (req->newptr) return EPERM;
+    char text[768];
+    int n = gaokun_slpi_info_read(text, sizeof(text));
+    return gaokun_snapshot_out(req, text, sizeof(text), n);
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_slpi_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, gaokun_slpi_info_sysctl, "A",
+            "SC8280XP SLPI attach-only SMEM/GLINK/QRTR/FastRPC/ALS diagnostic status");
+
+extern int gaokun_cdsp_info_read(char *, size_t);
+extern int gaokun_cdsp_probe_now(unsigned);
+static int gaokun_cdsp_info_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (req->newptr) return EPERM;
+    char text[768];
+    int n = gaokun_cdsp_info_read(text, sizeof(text));
+    return gaokun_snapshot_out(req, text, sizeof(text), n);
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_cdsp_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, gaokun_cdsp_info_sysctl, "A",
+            "SC8280XP CDSP0 (nsp0) attach-only SMEM/GLINK/FastRPC/SMMU diagnostic status");
+
+static int gaokun_cdsp_probe_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    int value = 0, changed = 0;
+    const int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+    if (error || !changed) return error;
+    if (kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
+    if (value < 1 || value > 4) return EINVAL;
+    int rc = gaokun_cdsp_probe_now((unsigned)value);
+    return rc == 0 ? 0 : (rc < 0 ? -rc : EIO);
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_cdsp_probe, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, gaokun_cdsp_probe_sysctl, "I",
+            "Root-only CDSP0 attach-only probe: 1 SMEM/SMP2P, 2 GLINK fastrpcglink-apps-dsp, 3 Root PD INIT_ATTACH+GET_DSP_INFO+RELEASE, 4 Reverse-VFS/SMMU readiness");
+
+extern uint32_t gaokun_pm_p0_mask(void);
+extern int gaokun_pm_p0_set_mask(uint32_t);
+extern uint32_t gaokun_pm_p0_usb_idle_ms(void);
+extern int gaokun_pm_p0_set_usb_idle_ms(uint32_t);
+extern int gaokun_pm_p0_info_read(char *, size_t);
+
+static int gaokun_pm_mask_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (req->newptr && kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
+    int value = (int)gaokun_pm_p0_mask(), changed = 0;
+    const int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+    if (error || !changed) return error;
+    if (value < 0 || value > 0x3F) return EINVAL;
+    return gaokun_pm_p0_set_mask((uint32_t)value);
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_pm_mask, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, gaokun_pm_mask_sysctl, "I",
+            "Power P0-A bitmask (0x01 usb-empty, 0x02 usb-idle, 0x04 usb-nou3, 0x08 wifi-fb, 0x10 epss-q, 0x20 nvme-idle; default 0x3f)");
+
+static int gaokun_pm_usb_ms_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (req->newptr && kauth_cred_getuid(kauth_cred_get()) != 0) return EPERM;
+    int value = (int)gaokun_pm_p0_usb_idle_ms(), changed = 0;
+    const int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+    if (error || !changed) return error;
+    if (value < 2 || value > 50) return EINVAL;
+    return gaokun_pm_p0_set_usb_idle_ms((uint32_t)value);
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_pm_usb_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            NULL, 0, gaokun_pm_usb_ms_sysctl, "I",
+            "Power P0-A2 active USB secondary watcher idle backoff cap in ms (2..50, default 16)");
+
+static int gaokun_pm_info_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    if (req->newptr) return EPERM;
+    char text[256];
+    int n = gaokun_pm_p0_info_read(text, sizeof(text));
+    return gaokun_snapshot_out(req, text, sizeof(text), n);
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_pm_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+            NULL, 0, gaokun_pm_info_sysctl, "A",
+            "Power P0-A active policy bitmask, boot override, and effective wakeup/poll intervals");
 #endif // GK3_MAIN

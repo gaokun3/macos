@@ -11,9 +11,17 @@
 #include "GaokunSpiRetry.h"
 #include "GaokunTouchStats.h"
 #if GK3_MAIN
+#include <kern/sched_prim.h>
+#include <kern/thread.h>
 #include "../GaokunGeniSpi.h"
 #include "GaokunGeniFrame.h"
 #include "GaokunHimaxRate.h"
+#include "GaokunTouchIrq.h"
+#include "GaokunTouchPitchPalm.h"
+extern "C" {
+IOReturn armcpu_spi_share(uint32_t, void (*)(void *), void *) __attribute__((weak_import));
+IOReturn armcpu_spi_mask(uint32_t, bool) __attribute__((weak_import));
+}
 #endif
 extern "C" {
 #include "himax_protocol.h"
@@ -36,6 +44,7 @@ struct GeniMmioBus {
     IOMemoryMap *window=nullptr;
     uint32_t mappedBase=0, mappedLen=0;
     bool readOnly=true;
+    bool allowGpll0Vote=false;
     void unmap() {
         OSSafeReleaseNULL(window);
         mappedBase=0;
@@ -73,7 +82,12 @@ struct GeniMmioBus {
     }
     void write(uint32_t offset,uint32_t value) {
         if(readOnly || !window || (offset&3U) || offset+4U>mappedLen)return;
-        if(mappedBase==GaokunGeniSpi::kGccVotePage && offset!=GaokunGeniSpi::kGccAppsVoteOff)return;
+        if(mappedBase==GaokunGeniSpi::kGccVotePage &&
+           offset!=GaokunGeniSpi::kGccAppsVoteOff &&
+           (!allowGpll0Vote || offset!=GaokunGeniSpi::kGccGpll0VoteOff))return;
+        if(mappedBase==GaokunGeniSpi::kGccBase &&
+           offset!=GaokunGeniSpi::kGccSe6RcgCmdOff &&
+           offset!=GaokunGeniSpi::kGccSe6RcgCfgOff)return;
         if(mappedBase==GaokunGeniSpi::kQup0Se6Base &&
            ((offset>=0xc00U && offset<0xe00U) ||
             (offset==GaokunGeniSpi::kSeGsiEventEn && value) ||
@@ -85,6 +99,79 @@ struct GeniMmioBus {
     }
     void delayUs(unsigned us) { IODelay(us); }
 };
+
+// Single-instruction 32-bit MMIO helpers for TLMM IRQ scan and permanent pin page.
+static inline uint32_t tlmmRead32(volatile uint32_t *base, unsigned word) {
+    uint32_t val;
+    volatile uint32_t *addr = base + word;
+#if defined(__aarch64__)
+    __asm__ volatile("ldr %w0, [%1]" : "=r"(val) : "r"(addr) : "memory");
+#else
+    val = *addr;
+#endif
+    return val;
+}
+static inline void tlmmWrite32(volatile uint32_t *base, unsigned word, uint32_t val) {
+    volatile uint32_t *addr = base + word;
+#if defined(__aarch64__)
+    __asm__ volatile("str %w0, [%1]" : : "r"(val), "r"(addr) : "memory");
+#else
+    *addr = val;
+#endif
+}
+
+// Permanent GPIO175 4 KiB MMIO mapping (0x0f1af000) and lock-free IRQ state.
+// armcpu_spi_share(240) retains handlers until platform shutdown, so this page
+// and state MUST remain permanently mapped across closeSpi()/openSpi() resyncs.
+IOMemoryMap *gTouchPinMap = nullptr;
+volatile uint32_t *gTouchPinRegs = nullptr;
+touch_irq::IrqState gTouchIrq{};
+bool gTouchIrqStormLogged = false;
+
+void syncTouchIrqStats() {
+    GaokunTouchStats::set(gTouch.irqFired, gTouchIrq.loadFired());
+    GaokunTouchStats::set(gTouch.irqSpurious, gTouchIrq.loadSpuriousTotal());
+    const bool storm = gTouchIrq.isStorm();
+    GaokunTouchStats::set(gTouch.irqStorm, unsigned(storm));
+    if (storm) {
+        GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModeStormFallback);
+        if (!gTouchIrqStormLogged) {
+            gTouchIrqStormLogged = true;
+            IOLog("GK3Touch: GPIO175 IRQ storm breaker tripped (fired=%u spurious=%u), falling back to polled latch\n",
+                  gTouchIrq.loadFired(), gTouchIrq.loadSpuriousTotal());
+        }
+    }
+}
+
+void touchIrqPrimary(void *ctx) {
+    auto &st = *static_cast<touch_irq::IrqState *>(ctx);
+    volatile uint32_t *regs = __atomic_load_n(&gTouchPinRegs, __ATOMIC_ACQUIRE);
+    if (!regs) return;
+    (void)touch_irq::handlePrimaryIrq(
+        st,
+        [&]() -> uint32_t {
+            const uint32_t v = tlmmRead32(regs, touch_irq::kWordIntrStatus);
+            __asm__ volatile("dsb ld" ::: "memory");
+            return v;
+        },
+        [&]() {
+            tlmmWrite32(regs, touch_irq::kWordIntrStatus, 0U);
+            __asm__ volatile("dsb sy" ::: "memory");
+        },
+        [&]() {
+            const uint32_t cfg = tlmmRead32(regs, touch_irq::kWordIntrCfg);
+            __asm__ volatile("dsb ld" ::: "memory");
+            const uint32_t masked = (cfg & ~touch_irq::kIntrCfgMask) | touch_irq::kCfgFallingMasked;
+            tlmmWrite32(regs, touch_irq::kWordIntrCfg, masked);
+            __asm__ volatile("dsb sy" ::: "memory");
+        },
+        [&]() {
+            if (armcpu_spi_mask) (void)armcpu_spi_mask(touch_irq::kTlmmSummaryIntId, true);
+        },
+        [&]() {
+            thread_wakeup(reinterpret_cast<event_t>(&st.seq));
+        });
+}
 #endif
 
 struct Spi {
@@ -94,9 +181,11 @@ struct Spi {
     uint32_t irqIntrCfg;
     bool claimed;
 #if GK3_MAIN
-    bool useGeni, chunked, singleScan, timedFilter, rawChanged, irqLatch, hasLastHash;
+    bool useGeni, chunked, singleScan, timedFilter, rawChanged, irqLatch, hasLastHash, lastFrameIdle;
+    GeniFrameMeta frameMeta;
     uint64_t lastContact, lastFrameHash;
     unsigned geniErrLogs, dupeStreak;
+    uint32_t seenIrqSeq;
     GeniMmioBus gcc, voteBus, wrapper, se;
     GaokunGeniSpi::Session geni;
     geni_frame::ScanMailbox mailbox;
@@ -163,32 +252,51 @@ struct Spi {
         }
         irqIntrCfg=at(irq,2);
         claimed=true;
+#if GK3_MAIN
+        // Read-only hardware panel vendor probe (sc8280xp-huawei-gaokun3.dts
+        // panel-id-gpios: GPIO102=id0, GPIO91=id1). Trust only pins already
+        // configured by UEFI as GPIO inputs; never mutate them.
+        const uint32_t pid0Ctl=at(102u,0), pid1Ctl=at(91u,0);
+        auto pitch=gaokun::touch_opt::PanelPitchKind::Even;
+        if(!((pid0Ctl|pid1Ctl)&(out|mux))) {
+            const uint32_t a=at(102u,1), b=at(91u,1);
+            if(a!=~0u && b!=~0u)
+                pitch=gaokun::touch_opt::classifyPanelPitch(uint8_t(a&1u),uint8_t(b&1u));
+        }
+        GaokunTouchStats::set(gTouch.panelPitch,unsigned(pitch));
+#endif
         return configureGpioSpiPins();
     }
 #if GK3_MAIN
     void releaseGeni() {
-        GaokunGeniSpi::releaseFifoSession(voteBus, geni);
+        GaokunGeniSpi::releaseFifoSession(gcc, voteBus, se, geni);
         se.unmap();
         wrapper.unmap();
         voteBus.unmap();
         gcc.unmap();
         useGeni=false;
     }
-    const char *tryEnableGeni() {
-        gcc.readOnly=true;
+    const char *tryEnableGeni(bool allow12M) {
+        // When gk-touch-12m=0, gcc stays strictly read-only and GPLL0 vote is blocked
+        // (zero RCG/GPLL0 writes). When enabled, GeniMmioBus::write() still whitelists
+        // ONLY SE6 CMD/CFG RCG and GPLL0 vote bit.
+        gcc.readOnly=!allow12M;
         voteBus.readOnly=false;
+        voteBus.allowGpll0Vote=allow12M;
         wrapper.readOnly=true;
         se.readOnly=false;
         geniErrLogs=0U;
         chunked=false;
-        // 19.2 MHz BI_TCXO / 2 = 9.6 MHz SPI Mode 0 (CPOL=0, CPHA=0; zero GPLL0/RCG writes).
+        const uint32_t targetHz = allow12M ? GaokunGeniSpi::kSpiTargetHz12M
+                                           : GaokunGeniSpi::kSpiFallbackHz9M6;
         const char *err=GaokunGeniSpi::acquireFifoSession(
             gcc, voteBus, wrapper, se, geni,
-            0U, 0U, 9600000U, 19200000U);
+            0U, 0U, targetHz, GaokunGeniSpi::kSpiTcxoHz);
         unsigned verboseSpi=0;
         if(err || (PE_parse_boot_argn("gaokun-verbose",&verboseSpi,sizeof(verboseSpi)) && verboseSpi==1))
-            IOLog("GK3Touch: SE6 %s dmaMode=%x gsi=%x activity=%x rx=%u\n",
-                  err?err:"fifo",geni.info.dmaModeEn,geni.info.gsiBefore,
+            IOLog("GK3Touch: SE6 %s hz=%u mode=%u sel=%u div=%u dmaMode=%x gsi=%x activity=%x rx=%u\n",
+                  err?err:"fifo",geni.actualSpeedHz,unsigned(geni.clockMode),
+                  geni.clkSel,geni.clkDiv,geni.info.dmaModeEn,geni.info.gsiBefore,
                   geni.info.dmaDebug,geni.info.rxFifoDepth);
         if(err) {
             releaseGeni();
@@ -200,6 +308,147 @@ struct Spi {
         }
         useGeni=true;
         return nullptr;
+    }
+    void disableTouchIrq() {
+        __atomic_store_n(&gTouchIrq.armed, 0U, __ATOMIC_RELEASE);
+        volatile uint32_t *pinRegs = __atomic_load_n(&gTouchPinRegs, __ATOMIC_ACQUIRE);
+        if (pinRegs) {
+            const uint32_t cur = tlmmRead32(pinRegs, touch_irq::kWordIntrCfg);
+            __asm__ volatile("dsb ld" ::: "memory");
+            const uint32_t masked = (cur & ~touch_irq::kIntrCfgMask) | touch_irq::kCfgFallingMasked;
+            tlmmWrite32(pinRegs, touch_irq::kWordIntrCfg, masked);
+            __asm__ volatile("dsb sy" ::: "memory");
+            tlmmWrite32(pinRegs, touch_irq::kWordIntrStatus, 0U);
+            __asm__ volatile("dsb sy" ::: "memory");
+        }
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        thread_wakeup(reinterpret_cast<event_t>(&gTouchIrq.seq));
+        if (!gTouchIrq.isStorm() &&
+            GaokunTouchStats::get(gTouch.irqMode) == touch_irq::kIrqModeArmed) {
+            GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModePolled);
+        }
+        syncTouchIrqStats();
+    }
+    void enableTouchIrq() {
+        unsigned irqArg = 1U;
+        PE_parse_boot_argn("gk-touch-irq", &irqArg, sizeof(irqArg));
+        if (irqArg == 0U) {
+            GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModePolled);
+            IOLog("GK3Touch: GPIO175 IRQ disabled (gk-touch-irq=0), using polled latch\n");
+            return;
+        }
+        if (gTouchIrq.isStorm()) {
+            syncTouchIrqStats();
+            return;
+        }
+        if (!armcpu_spi_share || !armcpu_spi_mask) {
+            GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModePolled);
+            IOLog("GK3Touch: GPIO175 IRQ unavailable (no armcpu_spi_share), using polled latch\n");
+            return;
+        }
+        // Guard 1: Pre-attach read-only scan of all non-reserved TLMM GPIO pages (0..227,
+        // skipping GPIO175 and TZ XPU reserved GPIOs). Zero mutation of foreign pins.
+        touch_irq::ScanResult scan{false, UINT32_MAX, 0U, 0U};
+        {
+            IODeviceMemory *scanMem = IODeviceMemory::withRange(
+                touch_irq::kTlmmBase, touch_irq::kTlmmScanSpan);
+            IOMemoryMap *scanMap = scanMem ? scanMem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+            if (scanMem) scanMem->release();
+            if (!scanMap || scanMap->getPhysicalAddress() != touch_irq::kTlmmBase ||
+                scanMap->getLength() != touch_irq::kTlmmScanSpan || !scanMap->getVirtualAddress()) {
+                OSSafeReleaseNULL(scanMap);
+                GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModePolled);
+                IOLog("GK3Touch: GPIO175 IRQ scan map failed, using polled latch\n");
+                return;
+            }
+            auto *scanRegs = reinterpret_cast<volatile uint32_t *>(scanMap->getVirtualAddress());
+            scan = touch_irq::scanForeignKpssSummaryPins([&](unsigned pin) -> uint32_t {
+                const uint32_t v = tlmmRead32(scanRegs, pin * 1024U + touch_irq::kWordIntrCfg);
+                __asm__ volatile("dsb ld" ::: "memory");
+                return v;
+            });
+            OSSafeReleaseNULL(scanMap);
+        }
+        if (!scan.clean) {
+            GaokunTouchStats::set(gTouch.irqForeignPin, scan.foreignPin);
+            GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModeForeignBypass);
+            IOLog("GK3Touch: GPIO175 IRQ bypassed (foreign KPSS pin=%u cfg=%x scanned=%u), using polled latch\n",
+                  scan.foreignPin, scan.foreignCfg, scan.scannedPins);
+            return;
+        }
+        // Guard 3: Permanent 4 KiB mapping for GPIO175 (0x0f1af000), never unmapped across resyncs.
+        volatile uint32_t *pinRegs = __atomic_load_n(&gTouchPinRegs, __ATOMIC_ACQUIRE);
+        if (!pinRegs) {
+            IODeviceMemory *pinMem = IODeviceMemory::withRange(
+                touch_irq::kTouchPinBase, touch_irq::kTouchPinSpan);
+            IOMemoryMap *pinMap = pinMem ? pinMem->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+            if (pinMem) pinMem->release();
+            if (!pinMap || pinMap->getPhysicalAddress() != touch_irq::kTouchPinBase ||
+                pinMap->getLength() != touch_irq::kTouchPinSpan || !pinMap->getVirtualAddress()) {
+                OSSafeReleaseNULL(pinMap);
+                GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModePolled);
+                IOLog("GK3Touch: GPIO175 IRQ pin map failed, using polled latch\n");
+                return;
+            }
+            gTouchPinMap = pinMap;
+            pinRegs = reinterpret_cast<volatile uint32_t *>(pinMap->getVirtualAddress());
+            __atomic_store_n(&gTouchPinRegs, pinRegs, __ATOMIC_RELEASE);
+        }
+        // Program TARGET_PROC=3 (KPSS) + falling edge + RAW_STATUS_EN with INTR_ENABLE=0 (0x7a),
+        // clear INTR_STATUS=0, arm storm breaker before GIC unmask, then set INTR_ENABLE=1 (0x7b) last.
+        const uint32_t curCfg = tlmmRead32(pinRegs, touch_irq::kWordIntrCfg);
+        __asm__ volatile("dsb ld" ::: "memory");
+        const uint32_t maskedCfg = (curCfg & ~touch_irq::kIntrCfgMask) | touch_irq::kCfgFallingMasked;
+        tlmmWrite32(pinRegs, touch_irq::kWordIntrCfg, maskedCfg);
+        __asm__ volatile("dsb sy" ::: "memory");
+        const uint32_t verifyMasked = tlmmRead32(pinRegs, touch_irq::kWordIntrCfg);
+        __asm__ volatile("dsb ld" ::: "memory");
+        if ((verifyMasked & touch_irq::kIntrCfgMask) != touch_irq::kCfgFallingMasked) {
+            GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModePolled);
+            IOLog("GK3Touch: GPIO175 IRQ cfg verify failed (%x), using polled latch\n", verifyMasked);
+            return;
+        }
+        tlmmWrite32(pinRegs, touch_irq::kWordIntrStatus, 0U);
+        __asm__ volatile("dsb sy" ::: "memory");
+        __atomic_store_n(&gTouchIrq.spurious, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&gTouchIrq.armed, 1U, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&gTouchIrq.attached, __ATOMIC_ACQUIRE) == 0U) {
+            const IOReturn rc = armcpu_spi_share(touch_irq::kTlmmSummaryIntId, touchIrqPrimary, &gTouchIrq);
+            if (rc != kIOReturnSuccess) {
+                __atomic_store_n(&gTouchIrq.armed, 0U, __ATOMIC_RELEASE);
+                GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModePolled);
+                IOLog("GK3Touch: GPIO175 IRQ share(%u) rc=%x, using polled latch\n",
+                      touch_irq::kTlmmSummaryIntId, unsigned(rc));
+                return;
+            }
+            __atomic_store_n(&gTouchIrq.attached, 1U, __ATOMIC_RELEASE);
+        }
+        if (gTouchIrq.isStorm()) {
+            syncTouchIrqStats();
+            return;
+        }
+        seenIrqSeq = gTouchIrq.loadSeq();
+        const uint32_t armedCfg = (curCfg & ~touch_irq::kIntrCfgMask) | touch_irq::kCfgFallingArmed;
+        tlmmWrite32(pinRegs, touch_irq::kWordIntrCfg, armedCfg);
+        __asm__ volatile("dsb sy" ::: "memory");
+        const uint32_t verifyArmed = tlmmRead32(pinRegs, touch_irq::kWordIntrCfg);
+        __asm__ volatile("dsb ld" ::: "memory");
+        if (gTouchIrq.isStorm()) {
+            syncTouchIrqStats();
+            return;
+        }
+        if ((verifyArmed & touch_irq::kIntrCfgMask) != touch_irq::kCfgFallingArmed) {
+            disableTouchIrq();
+            GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModePolled);
+            IOLog("GK3Touch: GPIO175 IRQ arm verify failed (%x), using polled latch\n", verifyArmed);
+            return;
+        }
+        irqLatch = true;
+        GaokunTouchStats::set(gTouch.irqLatch, 1U);
+        GaokunTouchStats::set(gTouch.irqMode, touch_irq::kIrqModeArmed);
+        syncTouchIrqStats();
+        IOLog("GK3Touch: GPIO175 IRQ armed (intid=%u cfg=%x scanned=%u)\n",
+              touch_irq::kTlmmSummaryIntId, verifyArmed & touch_irq::kIntrCfgMask, scan.scannedPins);
     }
     int readTrunks() {
         static_assert(geni_frame::wireBytes == HIMAX_STREAM_BYTES);
@@ -268,17 +517,26 @@ struct Spi {
             return;
         }
 #if GK3_MAIN
+        disableTouchIrq();
         if(useGeni && (se.read(GaokunGeniSpi::kGeniStatus) & GaokunGeniSpi::kStatusMActive)) {
             GaokunGeniSpi::cancelCommand(se, 64U);
         }
 #endif
         level(rst,false);IOSleep(20);
         // Return the original pinmux (including GPIO174 MODE) before releasing GENI clocks or reset.
+#if GK3_MAIN
+        const uint32_t restoredIrqCfg = __atomic_load_n(&gTouchIrq.attached, __ATOMIC_ACQUIRE)
+            ? (irqIntrCfg & ~touch_irq::kIntrEnableBit) : irqIntrCfg;
+        at(irq,2)=restoredIrqCfg;
+#else
         at(irq,2)=irqIntrCfg;
+#endif
         at(irq,3)=0u;
 #if GK3_MAIN
         irqLatch=false;
         hasLastHash=false;
+        lastFrameIdle=false;
+        frameMeta={};
         dupeStreak=0;
 #endif
         for(unsigned i=0;i<6;++i) {
@@ -299,9 +557,16 @@ int readAndDecodeOnce(GkContact contacts[10], uint16_t hdr[2], bool dedupe = fal
 #if GK3_MAIN
     // Clear the hardware falling-edge latch right before reading the event stack
     // so any edge arriving after this read starts is preserved for the next frame.
-    if(bus.useGeni && bus.irqLatch) {
-        bus.at(irq,3)=0u;
-        __asm__ volatile("dsb st":::"memory");
+    // Sole-clearer rule: while GPIO175 IRQ is armed, only touchIrqPrimary() clears
+    // INTR_STATUS; snapshot seq instead so edges arriving during SPI transfer wake immediately.
+    if(bus.useGeni) {
+        if(gTouchIrq.isArmed()) {
+            bus.seenIrqSeq=gTouchIrq.loadSeq();
+        } else if(bus.irqLatch) {
+            bus.at(irq,3)=0u;
+            __asm__ volatile("dsb st":::"memory");
+        }
+        syncTouchIrqStats();
     }
 #endif
     const uint64_t start=mach_absolute_time();
@@ -315,7 +580,13 @@ int readAndDecodeOnce(GkContact contacts[10], uint16_t hdr[2], bool dedupe = fal
     absolutetime_to_nanoseconds(mach_absolute_time()-start,&ns);
     GaokunTouchStats::set(gTouch.rawUs,unsigned(ns/1000));
     if(rc==-10)GaokunTouchStats::bump(gTouch.ioErrors);
-    if(rc)return rc;
+    if(rc) {
+#if GK3_MAIN
+        bus.lastFrameIdle=false;
+        bus.frameMeta={};
+#endif
+        return rc;
+    }
     if(hdr){hdr[0]=bus.wire[0];hdr[1]=bus.wire[1];}
 #if GK3_MAIN
     uint64_t frameHash=0;
@@ -366,6 +637,17 @@ int readAndDecodeOnce(GkContact contacts[10], uint16_t hdr[2], bool dedupe = fal
             bus.dupeStreak=0;
         }
     }
+    if(bus.useGeni && rc>=0) {
+        bus.lastFrameIdle=(bus.wire[geni_frame::kStatusIdleWordIdx]==1U);
+        bus.frameMeta.stylusNoise=bus.wire[geni_frame::kStatusStylusNoiseWordIdx];
+        bus.frameMeta.noiseF0=bus.wire[geni_frame::kStatusNoiseF0WordIdx];
+        bus.frameMeta.noiseF1=bus.wire[geni_frame::kStatusNoiseF1WordIdx];
+        bus.frameMeta.freqSlot=bus.wire[geni_frame::kStatusFreqSlotWordIdx];
+        bus.frameMeta.freqShiftDone=(bus.wire[geni_frame::kStatusFreqShiftDoneWordIdx]!=0U);
+    } else {
+        bus.lastFrameIdle=false;
+        bus.frameMeta={};
+    }
     // Do not consume an interval for a rejected or torn frame. A real UP
     // ends the series so a long idle never changes the next DOWN.
     if(bus.useGeni && bus.timedFilter && rc>=0) {
@@ -383,16 +665,112 @@ int readAndDecodeOnce(GkContact contacts[10], uint16_t hdr[2], bool dedupe = fal
 bool geniTrunks() {return bus.useGeni && bus.chunked;}
 bool geniPending() {
     if(!bus.useGeni)return false;
+    if(gTouchIrq.isArmed()) {
+        return gTouchIrq.loadSeq()!=bus.seenIrqSeq || !(bus.at(irq,1)&1U);
+    }
     return (bus.irqLatch && (bus.at(irq,3)&1U)) || !(bus.at(irq,1)&1U);
 }
 void geniAckPending() {
-    if(bus.useGeni && bus.irqLatch) {
+    if(!bus.useGeni)return;
+    if(gTouchIrq.isArmed()) {
+        bus.seenIrqSeq=gTouchIrq.loadSeq();
+    } else if(bus.irqLatch) {
         bus.at(irq,3)=0u;
         __asm__ volatile("dsb st":::"memory");
     }
 }
 bool geniIrqLatched() {return bus.useGeni && bus.irqLatch;}
+bool geniIrqArmed() {return bus.useGeni && gTouchIrq.isArmed();}
+bool waitForGeniIrq(unsigned limitMs, bool (*externalWake)(void *), void *ctx, bool &externalWoke) {
+    externalWoke=false;
+    if(!bus.useGeni || !gTouchIrq.isArmed()) {
+        syncTouchIrqStats();
+        return false;
+    }
+    volatile uint32_t *pinRegs=__atomic_load_n(&gTouchPinRegs,__ATOMIC_ACQUIRE);
+    const auto res=touch_irq::waitForEdgeDekker(
+        gTouchIrq,
+        bus.seenIrqSeq,
+        limitMs,
+        [&]() -> bool {
+            if(!pinRegs)return false;
+            const uint32_t v=tlmmRead32(pinRegs,touch_irq::kWordInOut);
+            __asm__ volatile("dsb ld":::"memory");
+            return (v&1U)==0U;
+        },
+        [&]() -> bool { return externalWake && externalWake(ctx); },
+        []() -> uint64_t {
+            uint64_t ns=0;
+            absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+            return ns;
+        },
+        [](unsigned remMs) -> bool {
+            return assert_wait_timeout(reinterpret_cast<event_t>(&gTouchIrq.seq),
+                                       THREAD_UNINT, remMs, kMillisecondScale)==THREAD_WAITING;
+        },
+        []() { clear_wait(current_thread(),THREAD_AWAKENED); },
+        []() { thread_block(THREAD_CONTINUE_NULL); });
+    syncTouchIrqStats();
+    if(res==touch_irq::WaitResult::kExternal)
+        externalWoke=(externalWake && externalWake(ctx));
+    return res==touch_irq::WaitResult::kEdge;
+}
+void wakeSpiWaiter() {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    thread_wakeup(reinterpret_cast<event_t>(&gTouchIrq.seq));
+}
 bool geniStartingContact() {return bus.useGeni && gk_hx_starting(bus.solver);}
+bool geniFrameIdle() {return bus.useGeni && bus.lastFrameIdle;}
+bool geniFrameQuiet() {return bus.useGeni && bus.solver && gk_hx_frame_quiet(bus.solver);}
+GeniFrameMeta geniFrameMeta() {return bus.useGeni ? bus.frameMeta : GeniFrameMeta{};}
+static bool mailboxReady() {
+    return bus.claimed && bus.useGeni && bus.singleScan && bus.solver &&
+        bus.dev.ic_id==HIMAX_IC_ID && !geniStartingContact() &&
+        !(bus.se.read(GaokunGeniSpi::kGeniStatus)&GaokunGeniSpi::kStatusMActive);
+}
+static int sendMailboxCmd(uint8_t cmd, uint8_t param) {
+    using Mailbox=geni_frame::ScanMailbox;
+    if(!mailboxReady()) return 0;
+    const auto result=bus.mailbox.send(
+        cmd, param,
+        [](uint32_t reg,const uint8_t *p,size_t len){return !himax_reg_write(&bus.dev,reg,p,len);},
+        [](uint32_t reg,uint8_t *p,size_t len){return !himax_reg_read(&bus.dev,reg,p,len);});
+    return result==Mailbox::Sent ? 1 : -1;
+}
+int requestEnterIdle() {
+    return sendMailboxCmd(geni_frame::ScanMailbox::kCmdEnterIdle, 0U);
+}
+int requestExitIdle() {
+    return sendMailboxCmd(geni_frame::ScanMailbox::kCmdForceExitIdle, 0U);
+}
+int requestFreqPoint(uint8_t slot) {
+    if(slot>=2U) return 0;
+    return sendMailboxCmd(geni_frame::ScanMailbox::kCmdForceFreqPoint, slot);
+}
+int requestClearStatus(uint8_t statusMask) {
+    if(statusMask==0U) return 0;
+    return sendMailboxCmd(geni_frame::ScanMailbox::kCmdClearStatus, statusMask);
+}
+// Discard up to 3 stale/transient buffered frames after HX83121A hard or warm
+// reset without feeding hx-algo or HID (matches EGoTouchRev HimaxChipLifecycle.cpp).
+static void drainResetFrames() {
+    if(!bus.claimed || !bus.useGeni) return;
+    const unsigned drained=drainPostResetFrames(
+        3U, 20U,
+        []{return geniPending();},
+        []{
+            geniAckPending();
+            if(bus.chunked) return bus.readTrunks()!=-10;
+            return himax_read_frame(&bus.dev,reinterpret_cast<uint8_t *>(bus.wire))==0;
+        },
+        [](unsigned ms){IOSleep(ms);});
+    if(drained) __atomic_fetch_add(&gTouch.resetDrained, drained, __ATOMIC_RELAXED);
+    memset(bus.wire, 0, sizeof(bus.wire));
+    bus.hasLastHash=false;
+    bus.lastFrameIdle=false;
+    bus.frameMeta={};
+    bus.dupeStreak=0;
+}
 bool requestScan120() {
     using Mailbox=geni_frame::ScanMailbox;
     auto result=Mailbox::Ineligible;
@@ -426,9 +804,12 @@ static bool restartRaw(bool report) {
     bus.rawChanged=false;
     bus.lastContact=0;
     bus.hasLastHash=false;
+    bus.lastFrameIdle=false;
+    bus.frameMeta={};
     bus.dupeStreak=0;
     gk_hx_begin(bus.solver);
     IOSleep(25);
+    drainResetFrames();
     return true;
 }
 bool reprobeScan120() {
@@ -541,13 +922,22 @@ bool openSpi() {
     unsigned timed=0,extra=0;
     bus.lastContact=0;
     bus.hasLastHash=false;
+    bus.lastFrameIdle=false;
+    bus.frameMeta={};
     bus.dupeStreak=0;
     bus.irqLatch=false;
     bus.timedFilter=bus.singleScan && GK_BOOT_ARG("gaokun-touch-sync",&timed,sizeof(timed))
         && timed==1 && !(PE_parse_boot_argn("gaokun-touch-filter",&extra,sizeof(extra)) && extra==1);
     if(bus.singleScan) {
-        const char *gerr=bus.tryEnableGeni();
-        if(!gerr) {
+        unsigned fast12M=1U;
+        PE_parse_boot_argn("gk-touch-12m",&fast12M,sizeof(fast12M));
+        bool try12M=(fast12M!=0U);
+        for(unsigned attempt=0U; attempt<2U; ++attempt) {
+            const char *gerr=bus.tryEnableGeni(try12M);
+            if(gerr) {
+                IOLog("GK3Touch: GENI SPI skipped (%s), falling back to GPIO SPI\n",gerr);
+                break;
+            }
             bus.dev={};
             bus.dev.bus={Spi::transferGeni,&bus};
             bus.dev.reset=Spi::reset;bus.dev.delay_us=Spi::delay;bus.dev.hw_ctx=&bus;
@@ -555,23 +945,48 @@ bool openSpi() {
             unsigned verboseSpi=0;
             if(grc || bus.dev.ic_id!=HIMAX_IC_ID ||
                (PE_parse_boot_argn("gaokun-verbose",&verboseSpi,sizeof(verboseSpi)) && verboseSpi==1))
-                IOLog("GK3Touch: GENI SPI probe=%d chip=%x stage=%s hw=%x fw=%x depth=%u div=%u hwcg=%x rcg=%x/%x/%x\n",
+                IOLog("GK3Touch: GENI SPI probe=%d chip=%x stage=%s hw=%x fw=%x depth=%u hz=%u mode=%u sel=%u div=%u hwcg=%x rcg=%x/%x/%x\n",
                       grc,bus.dev.ic_id,bus.dev.stage?bus.dev.stage:"unknown",
                       bus.geni.info.qupHwVer,bus.geni.info.fwRev,bus.geni.info.txFifoDepth,
-                      bus.geni.clkDiv,bus.geni.hwcgMask,
+                      bus.geni.actualSpeedHz,unsigned(bus.geni.clockMode),
+                      bus.geni.clkSel,bus.geni.clkDiv,bus.geni.hwcgMask,
                       bus.geni.rcgCmd,bus.geni.rcgCfg,bus.geni.rcgDfsr);
             if(!grc && bus.dev.ic_id==HIMAX_IC_ID) {
                 bus.rawChanged=false;
                 bus.mailbox={};
+                const uint32_t clkCfg = (uint32_t(bus.geni.dfsActiveLevel) << 24) |
+                                        ((bus.geni.clkSel & 0xffU) << 16) |
+                                        (bus.geni.clkDiv & 0xffffU);
+                IOLog("GK3Touch: SE6 clk mode=%u hz=%u sclk=%u sel=%u div=%u dfsr=%x->%x act=%u perf=%x/%x/%x pll=%x/%x/%x\n",
+                      unsigned(bus.geni.clockMode),bus.geni.actualSpeedHz,
+                      bus.geni.sclkHz,bus.geni.clkSel,bus.geni.clkDiv,
+                      bus.geni.rcgDfsr,bus.geni.rcgDfsrAfter,unsigned(bus.geni.dfsActiveLevel),
+                      bus.geni.dfsPerfCfg,bus.geni.dfsPerfM,bus.geni.dfsPerfN,
+                      bus.geni.gpll0L,bus.geni.gpll0Alpha,bus.geni.gpll0UserCtl);
+                GaokunTouchStats::set(gTouch.spiHz,bus.geni.actualSpeedHz);
+                GaokunTouchStats::set(gTouch.spiClkMode,unsigned(bus.geni.clockMode));
+                GaokunTouchStats::set(gTouch.spiSclkHz,bus.geni.sclkHz);
+                GaokunTouchStats::set(gTouch.spiClkCfg,clkCfg);
                 IOSleep(25);
+                drainResetFrames();
+                bus.enableTouchIrq();
                 GaokunTouchStats::set(gTouch.bus,3);
                 return true;
             }
-            IOLog("GK3Touch: GENI SPI probe failed, falling back to GPIO SPI\n");
+            const bool wasFast=(bus.geni.actualSpeedHz>GaokunGeniSpi::kSpiFallbackHz9M6);
             bus.releaseGeni();
-        } else {
-            IOLog("GK3Touch: GENI SPI skipped (%s), falling back to GPIO SPI\n",gerr);
+            if(wasFast && try12M) {
+                IOLog("GK3Touch: GENI SPI 12 MHz probe failed, retrying at 9.6 MHz\n");
+                try12M=false;
+                continue;
+            }
+            IOLog("GK3Touch: GENI SPI probe failed, falling back to GPIO SPI\n");
+            break;
         }
+        GaokunTouchStats::set(gTouch.spiHz,0U);
+        GaokunTouchStats::set(gTouch.spiClkMode,0U);
+        GaokunTouchStats::set(gTouch.spiSclkHz,0U);
+        GaokunTouchStats::set(gTouch.spiClkCfg,0U);
         if(!bus.configureGpioSpiPins()) {
             closeSpi();return false;
         }
@@ -589,3 +1004,6 @@ bool openSpi() {
     return true;
 }
 } // namespace gaokun
+#if GK3_MAIN
+extern "C" void gaokun_touch_wake_waiter(void) { gaokun::wakeSpiWaiter(); }
+#endif

@@ -1,0 +1,18 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -66,6 +66,7 @@
+ // [9] swaps held back until the GPU had written the frame (the compositor submits the swap when the command buffer is scheduled), [10] total
+ // and [11] longest wait (us), [12] waits that reached 250 ms, [13] waits of 8 ms or more (longer than a refresh at 120 Hz: the frame missed a flip).
+ extern "C" {volatile uint32_t native_legacy_direct[14]; volatile uint64_t native_legacy_last_display_wait;}
++extern "C" __attribute__((weak)) void gaokun_dcvs_observe_fence_complete(uint32_t) {}
+ // Direct scanout v3 (40 u64, backward-compatible prefix [0..34] with v2):
+ // [0]=3; [19..25] active confirmed intervals in units of period; [26..30] 5 paths;
+ // [31] first confirmations; [32] rate changes; [33] invalid clock intervals;
+@@ -949,6 +950,7 @@
+                 native_legacy_direct[10]=native_legacy_direct[10]+us;
+                 if(us>native_legacy_direct[11])native_legacy_direct[11]=us;
+                 if(us>=8000)native_legacy_direct[13]=native_legacy_direct[13]+1;
++                gaokun_dcvs_observe_fence_complete(us);
+             }
+             if(e1HaveSurf) {
+                 uint16_t f=e1Flags;

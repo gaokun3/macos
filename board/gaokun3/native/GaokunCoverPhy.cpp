@@ -430,26 +430,40 @@ int prepareExternalUsbC(unsigned index,Window &core,char *diag,size_t diagLen) {
         return 0;
     }
     // Don't replace the working UTMI source until the PHY reports ready.
-    // Match Linux dwc3_ss_phy_setup + GaokunUsbStore dwc3HostQuirks: clear
-    // PHYSOFTRST/UX_EXIT_PX/DEPOCHANGE/SUSPHY and assert DISRXDETINP3.
+    // Match Linux dwc3_ss_phy_setup + QcomDwc3 host quirks: clear
+    // PHYSOFTRST/UX_EXIT_PX/DEPOCHANGE/SUSPHY, assert DISRXDETINP3, disable
+    // SS/HS/FSLS park mode, and keep USB2 PHY awake across CORESOFTRESET.
+    constexpr unsigned kU2phyMask=(1u<<31)|(1u<<8)|(1u<<6);
+    const auto u2phy0=core.read(0xc200);
+    const unsigned wantedU2phy=(u2phy0!=UINT32_MAX) ? (u2phy0&~kU2phyMask) : 0u;
+    auto u2phySettled=[&](unsigned want) {
+        for(unsigned t=0;t<20u;++t) {
+            if(((core.read(0xc200)^want)&kU2phyMask)==0u)return true;
+            IODelay(50);
+        }
+        return ((core.read(0xc200)^want)&kU2phyMask)==0u;
+    };
     const unsigned wantedPipe=(pipe&~((1u<<31)|(1u<<27)|(1u<<18)|(1u<<17)))|(1u<<28);
     const unsigned wantedGctl=(gctl0&~((3u<<12)|(1u<<11)|(3u<<4)|(1u<<3)))|
                               (1u<<12)|(1u<<2)|1u;
-    const unsigned wantedGuctl1=(guctl10&~(1u<<26))|(1u<<17)|(1u<<10);
+    const unsigned wantedGuctl1=(guctl10&~(1u<<26))|(1u<<17)|(1u<<16)|(1u<<15)|(1u<<10);
     int rc=-9;
     unsigned failStep=0;
     const bool phyOk=needReinit ? qmpReinitOrientation(gcc,index,qmp,state,&failStep) :
         (inherited || qmpInit(gcc,index,qmp,state,&failStep));
     if(phyOk) {
         rc=-10;
-        // Pulse GCTL.CORESOFTRESET + GUSB3PIPECTL.PHYSOFTRST across the
-        // UTMI->PIPE clock switch so DWC3 SS MAC/link locks to QMP PIPE.
+        // Pulse GCTL.CORESOFTRESET + both PHYSOFTRSTs across the
+        // UTMI->PIPE clock switch so DWC3 SS/HS MACs lock cleanly.
         (void)qwrite(core,0xc110,gctl0|(1u<<11));
+        if(u2phy0!=UINT32_MAX) (void)qwrite(core,0xc200,wantedU2phy|(1u<<31));
         (void)qwrite(core,0xc2c0,wantedPipe|(1u<<31));
         IODelay(100);
         if(qclear(gcc,b+0x64,3u) && !(gcc.read(b+0x64)&3u) &&
            qclear(gcc,b+0x60,3u) && !(gcc.read(b+0x60)&3u) &&
-           selectPipe(scratch,0) && qwrite(core,0xc2c0,wantedPipe) &&
+           selectPipe(scratch,0) &&
+           (u2phy0==UINT32_MAX || (qwrite(core,0xc200,wantedU2phy) && u2phySettled(wantedU2phy))) &&
+           qwrite(core,0xc2c0,wantedPipe) &&
            !((core.read(0xc2c0)^wantedPipe)&((1u<<31)|(1u<<17)))) {
             IOSleep(10);
             (void)qwrite(core,0xc110,wantedGctl);
@@ -457,7 +471,7 @@ int prepareExternalUsbC(unsigned index,Window &core,char *diag,size_t diagLen) {
             for(unsigned t=0;t<50u && (core.read(sts)&(1u<<11));++t) IOSleep(1);
             if(usbHost(core) && (core.read(sts)&1u) && !(core.read(0xc110)&(1u<<11)) &&
                qwrite(core,0xc11c,wantedGuctl1) &&
-               !((core.read(0xc11c)^wantedGuctl1)&((1u<<26)|(1u<<17)|(1u<<10)))) {
+               !((core.read(0xc11c)^wantedGuctl1)&((1u<<26)|(1u<<17)|(1u<<16)|(1u<<15)|(1u<<10)))) {
                 const int gen=applyGen1();
                 votes.count=0;
                 if(diag && diagLen)
@@ -469,6 +483,7 @@ int prepareExternalUsbC(unsigned index,Window &core,char *diag,size_t diagLen) {
             }
             failStep=9;
         }
+        if(u2phy0!=UINT32_MAX) qwrite(core,0xc200,u2phy0);
         qwrite(core,0xc2c0,pipe);
         qwrite(core,0xc110,gctl0);
         qwrite(core,0xc11c,guctl10);
@@ -488,7 +503,8 @@ int prepareExternalUsbC(unsigned index,Window &core,char *diag,size_t diagLen) {
        core.read(0xc110)!=gctl0 || core.read(0xc11c)!=guctl10 ||
        (scratch.read(8)&0x109u)!=(oldSel&0x109u) || (gcc.read(b+0x60)&3u)!=(mux&3u) ||
        (gcc.read(b+0x64)&3u)!=(mux64&3u) ||
-       core.read(0xc2c0)!=pipe)return -12;
+       core.read(0xc2c0)!=pipe ||
+       (u2phy0!=UINT32_MAX && !u2phySettled(u2phy0)))return -12;
     return rc;
 }
 
@@ -502,8 +518,10 @@ void serviceExternalUsbC(unsigned index,Window &core,unsigned &attempted) {
         return;
     }
     if(state==attempted || !freeSsLane(core))return;
-    const auto p1=core.read(portsc(1));
-    if(!idleCompanion(p1))return;
+    // Allow QMP SuperSpeed orientation switch even when the companion USB2
+    // port is active (e.g. a flipped USB-C dock/hub brings up its USB2.1 hub
+    // on p1 immediately while p2 waits for the right SuperSpeed lane).
+    // qmpReinitOrientation only resets the QMP SS PHY and never touches USB2.
     Window gcc,qmp;
     if(!gcc.open(kGccBase,kGccSpan,false) ||
        (gcc.read(kGccBcrPhy[index])&1u) || (gcc.read(kGccBcrCom[index])&1u) ||
@@ -514,7 +532,6 @@ void serviceExternalUsbC(unsigned index,Window &core,unsigned &attempted) {
     if((ctl&3u)==wanted) { attempted=state; return; }
     unsigned fresh=0,step=0;
     if(!ecOrientation(index,fresh) || fresh!=state || !freeSsLane(core) ||
-       !idleCompanion(core.read(portsc(1))) ||
        (qmp.read(kPhyMode)&7u)!=kUsb3Mode || (core.read(cmd)&3u)!=1u ||
        (core.read(sts)&(fatal|1u)))return;
     attempted=state; // one attempt per direction, no reset loop on timeout
@@ -523,7 +540,7 @@ void serviceExternalUsbC(unsigned index,Window &core,unsigned &attempted) {
         return;
     }
     // Best effort restore only while no link or alternate mode took over.
-    const bool restored=idleCompanion(core.read(portsc(1))) && freeSsLane(core) && (qmp.read(kPhyMode)&7u)==kUsb3Mode &&
+    const bool restored=freeSsLane(core) && (qmp.read(kPhyMode)&7u)==kUsb3Mode &&
         qmpInit(gcc,index,qmp,(ctl&1u)?3u:1u);
     gaokun_usb_log("GK3USBC-QMP c%u switch failed step=%u restored=%u",
                    index,step,unsigned(restored));

@@ -7,11 +7,38 @@
 namespace gaokun {
 namespace geni_frame {
 constexpr size_t wireBytes = 5132, checkedBytes = 4 + 4800 + 256;
+// Base offset (in 16-bit words) of the 128-word master suffix status table
+// inside the 5132-byte raw frame: 2 header words + 2400 capacitance pixels.
+// Word indices match stock himax_thp_drv / EGoTouchRev MasterSuffixView.
+constexpr size_t kStatusBaseWordIdx          = 2U + 2400U;
+constexpr size_t kStatusIdleWordIdx          = kStatusBaseWordIdx + 0U;  // == 1: IC in IDLE
+constexpr size_t kStatusFreqShiftDoneWordIdx = kStatusBaseWordIdx + 2U;  // != 0: freq switch done (sticky)
+constexpr size_t kStatusFreqSlotWordIdx      = kStatusBaseWordIdx + 10U; // 0 -> 75, != 0 -> 113
+constexpr size_t kStatusNoiseF0WordIdx       = kStatusBaseWordIdx + 14U; // > 1499 (0x5db): charger noise
+constexpr size_t kStatusNoiseF1WordIdx       = kStatusBaseWordIdx + 16U; // > 1499 (0x5db): charger noise
+constexpr size_t kStatusStylusNoiseWordIdx   = kStatusBaseWordIdx + 24U; // >= 3000: suppress slave stylus
+static_assert(kStatusIdleWordIdx * 2U + 2U <= checkedBytes);
+static_assert(kStatusStylusNoiseWordIdx * 2U + 2U <= checkedBytes);
+
+constexpr uint16_t kChargerNoiseThreshold = 1499U; // 0x5db
+constexpr uint16_t kStylusNoiseThreshold  = 3000U;
+constexpr uint16_t kScanFreq75            = 75U;
+constexpr uint16_t kScanFreq113           = 113U;
+constexpr uint8_t  kClearStatusFreqShift  = 0x04U;
 
 // gaokun3-linux fc0dc32e1 himax_cmd_clear / himax_send_command.
 // HakiOS cd0835c himax_sense_on: ForceToScanRate(0x0e, 0) selects 120 Hz.
+// gaokun3-linux himax-spi-core.c: HIMAX_CMD_ENTER_IDLE(0x0a, 0) enters ~0.33 Hz
+// hardware IDLE scan (auto-wakes on finger or pen contact).
+// Stock himax_thp_drv / EGoTouchRev mailbox opcodes:
+//   0x06 ClearStatus(mask), 0x0b ForceExitIdle(0), 0x0c ForceToFreqPoint(0|1).
 // Single SPI owner, after the VFP latch. Never calibrate or reset a live panel.
 struct ScanMailbox {
+    static constexpr uint8_t kCmdClearStatus    = 0x06U;
+    static constexpr uint8_t kCmdEnterIdle      = 0x0aU;
+    static constexpr uint8_t kCmdForceExitIdle  = 0x0bU;
+    static constexpr uint8_t kCmdForceFreqPoint = 0x0cU;
+    static constexpr uint8_t kCmdScan120        = 0x0eU;
     enum Result : unsigned { NotSent, Sent, Ineligible, Slots, Pointer, Packet, Trigger, Reply, Uncertain };
     unsigned slot = 0;
     bool initialized = false, failed = false;
@@ -29,7 +56,7 @@ struct ScanMailbox {
     }
 
     template<class Write, class Read>
-    Result scan120(Write write, Read read) {
+    Result send(uint8_t cmd, uint8_t param, Write write, Read read) {
         if (failed) return Uncertain; // a lost response could have consumed the slot
         failed = true;
         constexpr uint32_t base = 0x10007550U;
@@ -40,7 +67,7 @@ struct ScanMailbox {
             initialized = true;
         }
         const uint32_t address = base + 16 * slot;
-        uint8_t packet[16] = {0xa8, 0x8a, 0x0e, 0, 0}, response[16] = {};
+        uint8_t packet[16] = {0xa8, 0x8a, cmd, 0, param}, response[16] = {};
         uint32_t sum = 0;
         for (unsigned i = 0; i < 14; i += 2)
             sum += uint32_t(packet[i]) | (uint32_t(packet[i+1]) << 8);
@@ -55,6 +82,34 @@ struct ScanMailbox {
         slot = (slot + 1) % 5;
         failed = false;
         return Sent; // transport only. Require checksummed scans separately.
+    }
+
+    template<class Write, class Read>
+    Result scan120(Write write, Read read) {
+        return send(kCmdScan120, 0U, write, read);
+    }
+
+    template<class Write, class Read>
+    Result enterIdle(Write write, Read read) {
+        return send(kCmdEnterIdle, 0U, write, read);
+    }
+
+    template<class Write, class Read>
+    Result forceExitIdle(Write write, Read read) {
+        return send(kCmdForceExitIdle, 0U, write, read);
+    }
+
+    template<class Write, class Read>
+    Result forceFreqPoint(uint8_t freqSlot, Write write, Read read) {
+        // HX83121A on gaokun3 supports exactly two mutual-cap frequency points (0=75, 1=113).
+        if (freqSlot >= 2U) return Ineligible;
+        return send(kCmdForceFreqPoint, freqSlot, write, read);
+    }
+
+    template<class Write, class Read>
+    Result clearStatus(uint8_t statusMask, Write write, Read read) {
+        if (statusMask == 0U) return Ineligible;
+        return send(kCmdClearStatus, statusMask, write, read);
     }
 };
 

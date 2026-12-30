@@ -19,6 +19,14 @@ bool gk_hx_starting(const void *state) {
         if(a->tracks[i].active && !a->tracks[i].palm)return true;
     return false;
 }
+bool gk_hx_frame_quiet(const void *state) {
+    const struct hx_algo *a=state;
+    if(!a || a->fw_finger || a->zone_count!=0 || a->touch_active || a->touch_start_frames!=0)
+        return false;
+    for(unsigned i=0;i<HIMAX_MAX_TOUCH;++i)
+        if(a->tracks[i].active)return false;
+    return true;
+}
 unsigned gk_hx_set_interval(void *state,uint64_t ns) {
     struct hx_algo *a=state;
     if(!ns) {a->filter_rate_hz=0;return 0;}

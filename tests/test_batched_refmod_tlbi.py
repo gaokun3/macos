@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Offline checks for batched-refmod-tlbi.patch (BCM2837 ARMv8.2-A TLBI safety & patch apply)."""
 
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -33,11 +35,23 @@ class TestBatchedRefmodTlbi(unittest.TestCase):
     def test_patch_applies_cleanly_to_xnu_work_if_present(self):
         if not (XNU_WORK / ".git").exists():
             self.skipTest("xnu-work checkout not staged")
-        rev = subprocess.run(["git", "-C", XNU_WORK, "apply", "--reverse", "--check", str(PATCH)], capture_output=True)
-        if rev.returncode == 0:
-            return
-        fwd = subprocess.run(["git", "-C", XNU_WORK, "apply", "--check", str(PATCH)], capture_output=True, text=True)
-        self.assertEqual(fwd.returncode, 0, fwd.stderr)
+        # The later accounting patch extends the same BCM2837.h hunk.
+        # Undo it only on an isolated copy before checking the full TLBI patch.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for line in PATCH.read_text().splitlines():
+                if line.startswith("--- a/"):
+                    rel = line.removeprefix("--- a/")
+                    (work / rel).parent.mkdir(exist_ok=True, parents=True)
+                    shutil.copyfile(XNU_WORK / rel, work / rel)
+            header = work / "pexpert/pexpert/arm64/BCM2837.h"
+            if "#define HAS_FAST_CNTVCT" in header.read_text():
+                later = PATCH.with_name("precise-user-kernel-time.patch")
+                subprocess.run(["git", "apply", "--reverse", str(later)], cwd=work, check=True)
+            rev = subprocess.run(["git", "apply", "--reverse", "--check", str(PATCH)],
+                                 cwd=work, capture_output=True)
+            if rev.returncode:
+                subprocess.run(["git", "apply", "--check", str(PATCH)], cwd=work, check=True)
 
 
 if __name__ == "__main__":

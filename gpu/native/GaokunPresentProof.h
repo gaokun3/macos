@@ -208,14 +208,33 @@ struct Recovery {
 // source of eligibility.  Observe the existing VM high-water mark (as in
 // NativeAdrenoSubmit::submit) and the serial CP sequence under g.lock.
 // A regular capture contributes one producer and one packed rotation.
+// When target != 0 (gk-post-resize=1), narrow the NewHandle veto from the
+// global VM watermark to the verified 2560x1600 scanout target set (4-slot
+// ring) so per-frame child IOSurface creation during resize does not veto
+// GK_POST, while preserving RingGap (producer-last==2) and unseen-scanout vetoes.
 struct Stream {
+    static constexpr unsigned targetCap=4;
     uint64_t last=0,water=0,changed=0;
+    uint64_t targets[targetCap]{};
+    unsigned targetPos=0;
     unsigned run=0;
-    bool regular(uint64_t now,uint64_t producer,uint64_t next,bool eligible) {
+    bool hasTarget(uint64_t handle) const {
+        if(!handle)return false;
+        for(uint64_t t : targets)if(t==handle)return true;
+        return false;
+    }
+    void noteTarget(uint64_t handle) {
+        if(!handle || hasTarget(handle))return;
+        targets[targetPos]=handle;
+        targetPos=(targetPos+1u)%targetCap;
+    }
+    bool regular(uint64_t now,uint64_t producer,uint64_t next,bool eligible,uint64_t target=0) {
+        const bool handleSteady=target ? hasTarget(target) : (water && next==water);
         const bool stable=eligible && now && now>=changed && last && producer>last &&
-            producer-last==2 && water && next==water;
+            producer-last==2 && handleSteady;
         last=eligible && producer<=UINT32_MAX ? producer:0;
         water=next;
+        if(eligible && last && target)noteTarget(target);
         if(!stable || !last) {
             changed=now;
             run=0;

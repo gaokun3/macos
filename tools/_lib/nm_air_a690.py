@@ -17,6 +17,12 @@ M2V = upstream_repo("metal2vulkan-latest")
 SIMD = M2V / "crates/metal2vulkan/src/lower/simd/group.rs"
 CHIP = "0x06090000"
 BASELINE = ROOT / "evidence/26c62-nm-air.json"
+IR3_POLICY = {
+    "NM_AIR_W128_MAX_REG": "0",
+    "NM_AIR_NO_W8_OCC_RETRY": "1",
+    "NM_AIR_CS_SINGLE_LOW_OCC": "0",
+    "NM_AIR_CS_SINGLE_ON_SPILL": "0",
+}
 
 
 def a690_compiler_flags():
@@ -71,6 +77,30 @@ SYSTEM_LIBS = ("Frameworks/CoreImage", "PrivateFrameworks/RenderBox",
                "Frameworks/QuartzCore", "PrivateFrameworks/SkyLight")
 
 
+def stage_compiler_policy(cabi, pipeline, *, direct_constants=False):
+    # NativeMetal reads the same knobs independently in the cache revision
+    # and IR3 retry selection. Host seeds and the plugin must agree on both.
+    def replace_once(src, old, new):
+        if src.count(old) != 1:
+            raise ValueError("NativeMetal compiler policy mismatch: " + old)
+        return src.replace(old, new)
+
+    for key, value in IR3_POLICY.items():
+        get = f'std::getenv("{key}")'
+        pipeline = replace_once(pipeline, get, json.dumps(value))
+        if key in ("NM_AIR_W128_MAX_REG", "NM_AIR_NO_W8_OCC_RETRY"):
+            cabi = replace_once(cabi, get, json.dumps(value))
+        elif key == "NM_AIR_CS_SINGLE_LOW_OCC":
+            cabi = replace_once(cabi, f'env_off("{key}")', "true" if value == "0" else "false")
+    # The legacy v34 early return bypasses the normal tag builder. Namespace
+    # the final revision instead, including the separate c0 upload ABI.
+    prefix = "gk3-ir3-a690-cp-" if direct_constants else "gk3-ir3-a690-"
+    cabi = replace_once(cabi, "    return sRev.c_str();",
+                        f'    static const std::string revision = "{prefix}" + sRev;\n'
+                        '    return revision.c_str();')
+    return cabi, pipeline
+
+
 def stage(work, *, direct_constants=False):
     # Only change temporary sources. Do not advertise support to the A7xx
     # packet backend, or let a host-only build read the desktop's cache.
@@ -88,12 +118,27 @@ def stage(work, *, direct_constants=False):
     if "s_allow_preamble_hoist" not in ir3_patched:
         raise ValueError("nm-air-weather.patch did not take effect on ir3_pipeline.cpp")
     text = (patched_air / "cpp/air-to-nir/src/air_to_nir_cabi.cpp").read_text()
+    text, ir3_patched = stage_compiler_policy(text, ir3_patched, direct_constants=direct_constants)
     for old, new in (
         ("chip_id != NM_AIR_CHIP_ADRENO_740 && chip_id != NM_AIR_CHIP_ADRENO_750",
          f"chip_id != {CHIP}u"),
         ("fd_dev_gen(&ctx->dev_id) != 7", "fd_dev_gen(&ctx->dev_id) != 6 || info->chip != 6"),
-        ('const size_t pos = base.find("-a750r3");', 'tag = "gk3-ir3-a690-" + tag;\n'
-         '        const size_t pos = base.find("-a750r3");'),
+        ("    ctx->dev_info = *info;", """#ifdef GK_VERIFY_FD690
+    // Check the raw Mesa profile before NativeMetal makes compiler-local
+    // copies (including the deliberate no-SALU compute fallback).
+    const auto &p = info->props;
+    if (info->num_sp_cores != 8 || info->num_vsc_pipes != 32 ||
+        info->cs_shared_mem_size != 32768 || p.instr_cache_size != 127 ||
+        p.max_sets != 5 || !p.storage_16bit || !p.has_movs ||
+        !p.has_dp2acc || !p.has_dp4acc || !p.has_scalar_alu ||
+        !p.has_isam_v || !p.has_ssbo_imm_offsets || !p.mov_half_shared_quirk ||
+        !p.prede_nop_quirk || !p.predtf_nop_quirk || !p.broken_ds_ubwc_quirk ||
+        p.has_early_preamble) {
+        std::free(ctx);
+        return NM_AIR_ERR_UNSUPPORTED_CHIP;
+    }
+#endif
+    ctx->dev_info = *info;"""),
     ):
         if text.count(old) != 1:
             raise ValueError("NativeMetal 6e484f5 source mismatch: " + old)
@@ -107,12 +152,9 @@ def stage(work, *, direct_constants=False):
         if text.count(push) != 1:
             raise ValueError("unexpected NativeMetal UBO push option")
         text = text.replace(push, "opts.push_ubo_with_preamble = false;")
-        text = text.replace("gk3-ir3-a690-", "gk3-ir3-a690-cp-")
     src = work / "air_to_nir_cabi.cpp"
     src.write_text(text)
-    (work / "ir3_pipeline.cpp").write_bytes(
-        (patched_air / "cpp/air-to-nir/src/ir3_pipeline.cpp").read_bytes()
-    )
+    (work / "ir3_pipeline.cpp").write_text(ir3_patched)
     # Compile metal2vulkan 0c9db497's measured constant-modulo rule directly.
     # No SPIR-V generation, Vulkan loader or device access is needed.
     group = SIMD.read_text()
@@ -164,7 +206,7 @@ def build(work, *, direct_constants=False):
     flags, link = a690_compiler_flags()
     mesa = ROOT / ".build/build/mesa-tu/src/freedreno"
     src = ROOT / ".build/.cache/mesa-work/src"
-    flags += ["-DNM_AIR_HAS_MESA=1", "-DNDEBUG", "-I", AIR / "include", "-I", AIR / "src"]
+    flags += ["-DNM_AIR_HAS_MESA=1", "-DGK_VERIFY_FD690=1", "-DNDEBUG", "-I", AIR / "include", "-I", AIR / "src"]
     # Mesa 85fda3b3 compiler/list.h uses &((t *)p)->field in C++. The NIR
     # first/last helpers pass null for an empty block. Reuse its C offsetof
     # implementation for these plain C structures, retaining UBSan.
@@ -199,8 +241,7 @@ def compiler_env():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("NM_AIR_", "NATIVE_METAL_"))}
     # Keep Mesa's Gen6 decisions. The W128/occupancy retries in NativeMetal
     # ir3_pipeline.cpp:11627 are tuned for A7xx register files.
-    env.update(NM_AIR_W128_MAX_REG="0", NM_AIR_NO_W8_OCC_RETRY="1",
-               NM_AIR_CS_SINGLE_LOW_OCC="0", NM_AIR_CS_SINGLE_ON_SPILL="0")
+    env.update(IR3_POLICY)
     return env
 
 

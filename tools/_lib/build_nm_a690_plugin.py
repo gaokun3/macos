@@ -83,6 +83,42 @@ def pinned_unixnu_script(name: str) -> bytes:
                                     PINS["UniXNU-latest"] + ":scripts/" + name])
 
 
+def stage_gmem_layout(layout: str) -> str:
+    """Keep Rust's hazard/fusion tile count in sync with the FD690 emitter."""
+    layout = must_replace(layout, "    if chip_id == ADRENO750_CHIP_ID {",
+                          """    if chip_id == native_metal_schema::ADRENO690_CHIP_ID {
+        0x003e_0000 // 4 MiB minus the 128 KiB CCU reservation
+    } else if chip_id == ADRENO750_CHIP_ID {""", "A690 usable GMEM")
+    layout = must_replace(layout, "    let mut tile_align_w = ADRENO740_TILE_ALIGN_W;",
+                          """    let (mut tile_align_w, limit_w, limit_h) =
+        if chip_id == native_metal_schema::ADRENO690_CHIP_ID {
+            (64u32, 1024u32, 1024u32)
+        } else {
+            (ADRENO740_TILE_ALIGN_W, ADRENO740_TILE_MAX_W, ADRENO740_TILE_MAX_H)
+        };""", "A690 planning geometry")
+    for axis in ("W", "H"):
+        layout = must_replace(layout, f"ADRENO740_TILE_MAX_{axis}.min(",
+                              f"limit_{axis.lower()}.min(", "A690 tile limit " + axis)
+    return layout
+
+
+def stage_memoryless(mm: str) -> str:
+    # Check the actual attachment after any single-sample resolve swap. Keep
+    # real tokens for late store actions and the planner's legal fallback.
+    for anchor, texture, load, store in (
+        ("        dst.store_action = cStore;", "tex", "dst.load_action", "cStore"),
+        ("        rp.depth_stencil.store_action = dStore;", "dtex", "rp.depth_stencil.load_action", "dStore"),
+        ("        const uint32_t sLoad = nm_v2_map_load_action(stencilAtt.loadAction);",
+         "stex", "sLoad", "sStore"),
+    ):
+        mm = must_replace(mm, anchor, anchor + f"""
+        if (!sForceSysmem && a690Sysmem && passSampleCount == 1u && {load} != NM_LOAD_ACTION_LOAD &&
+            {store} == NM_STORE_ACTION_DONT_CARE && {texture}.storageMode == MTLStorageModeMemoryless)
+            rp.render_mode = NM_RENDER_MODE_GMEM;""", "A690 memoryless " + texture)
+    return mm
+
+
+
 def stage_full_a690_tree(work_root: Path, *, ws_compute_blur: bool = False) -> tuple[Path, Path]:
     src = work_root / "src"
     if src.exists():
@@ -108,12 +144,6 @@ def stage_full_a690_tree(work_root: Path, *, ws_compute_blur: bool = False) -> t
     air_cpp = src / "cpp/air-to-nir/src"
     for f in (cabi, frontend, gen6_dir / "ir3_pipeline.cpp", ROOT / "gpu/nativemetal_a690_fill.inc"):
         shutil.copyfile(f, air_cpp / f.name)
-    ir3_pipe = air_cpp / "ir3_pipeline.cpp"
-    ir3_txt = ir3_pipe.read_text(encoding="utf-8")
-    for k, v in air_a690.compiler_env().items():
-        if k.startswith("NM_AIR_"):
-            ir3_txt = must_replace(ir3_txt, f'std::getenv("{k}")', json.dumps(v), f"ir3_pipeline {k}")
-    ir3_pipe.write_text(ir3_txt, encoding="utf-8")
 
     # Apply Weather/VFX Tier-2 bindless eager-init, safe MTLResourceID{0}, argbuf sync,
     # and A690 supportsNonUniformThreadgroupSize=NO patch to ObjC runtime.
@@ -125,6 +155,12 @@ def stage_full_a690_tree(work_root: Path, *, ws_compute_blur: bool = False) -> t
     subprocess.run(["git", "apply", "--no-index", str(bicubic_patch)], cwd=src, check=True)
     res_comp_patch = ROOT / "gpu/native/nm-objc-resource-completion.patch"
     subprocess.run(["git", "apply", "--no-index", str(res_comp_patch)], cwd=src, check=True)
+    a690_props_patch = ROOT / "gpu/native/nm-objc-a690-device-props.patch"
+    subprocess.run(["git", "apply", "--no-index", str(a690_props_patch)], cwd=src, check=True)
+    ws_shadow_patch = ROOT / "gpu/native/nm-objc-ws-async-ro-shadow.patch"
+    subprocess.run(["git", "apply", "--no-index", str(ws_shadow_patch)], cwd=src, check=True)
+    lockfree_patch = ROOT / "gpu/native/nm-objc-lockfree-contents.patch"
+    subprocess.run(["git", "apply", "--no-index", str(lockfree_patch)], cwd=src, check=True)
     mm_check = (src / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm").read_text(encoding="utf-8")
     if "failed to initialize Tier-2 bindless descriptor heaps" not in mm_check:
         raise RuntimeError("nm-objc-weather.patch did not take effect on NativeAdrenoMetalV2.mm")
@@ -134,6 +170,12 @@ def stage_full_a690_tree(work_root: Path, *, ws_compute_blur: bool = False) -> t
         raise RuntimeError("nm-objc-bicubic-linear.patch did not take effect on NativeAdrenoMetalV2.mm")
     if "nm_v2_gpu_use_pending(self)" not in mm_check:
         raise RuntimeError("nm-objc-resource-completion.patch did not take effect on NativeAdrenoMetalV2.mm")
+    if "nm_v2_a690_clamp_working_set_bytes(" not in mm_check:
+        raise RuntimeError("nm-objc-a690-device-props.patch did not take effect on NativeAdrenoMetalV2.mm")
+    if "nm_v2_sync_shadow_read_enabled()" not in mm_check:
+        raise RuntimeError("nm-objc-ws-async-ro-shadow.patch did not take effect on NativeAdrenoMetalV2.mm")
+    if "_fastGetterState.load(std::memory_order_acquire) == 1u" not in mm_check:
+        raise RuntimeError("nm-objc-lockfree-contents.patch did not take effect on NativeAdrenoMetalV2.mm")
 
     # 3. Patch Rust schema: accept ADRENO690_CHIP_ID (0x0609_0000) & 4 MiB GMEM constant.
     res_rs = src / "schema/rust/src/resource.rs"
@@ -163,6 +205,8 @@ def stage_full_a690_tree(work_root: Path, *, ws_compute_blur: bool = False) -> t
         "schema/rust/src/resource.rs ADRENO690_CHIP_ID",
     )
     res_rs.write_text(res_txt, encoding="utf-8")
+    layout = src / "rust/metal-plan/src/layout.rs"
+    layout.write_text(stage_gmem_layout(layout.read_text(encoding="utf-8")), encoding="utf-8")
 
     # Track stores that follow an aliased in-pass read of another UBWC mip.
     patch = ROOT / "gpu/native/nm-ubwc-store.patch"
@@ -554,6 +598,16 @@ pub extern "C" fn nm_v2_a690_ensure_event_scratch_va(dev: *mut NmV2Device) -> u6
     # 6. Patch ObjC driver (`NativeAdrenoMetalV2.mm`): Adreno 690 naming + UBWC OFF by default on A690.
     mm_path = src / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm"
     mm_txt = mm_path.read_text(encoding="utf-8")
+    shutil.copyfile(ROOT / "gpu/native/GaokunAirCache.h", mm_path.parent / "GaokunAirCache.h")
+    mm_txt = stage_air_cache(mm_txt)
+    import nm_archive_a690
+    mm_txt = nm_archive_a690.stage(mm_txt, air_cpp)
+    mm_txt = stage_memoryless(mm_txt)
+    direct_mip = (ROOT / "gpu/native/GaokunA2D.inc").read_text(encoding="utf-8")
+    stage_anchor = "    if ((uint64_t)sourceSize.width > (UINT64_MAX - 63ULL) / (uint64_t)bpp) return NO;"
+    mm_txt = must_replace(mm_txt, stage_anchor, direct_mip + stage_anchor, "direct A690 mip copy")
+    import nm_counters_a690
+    mm_txt = nm_counters_a690.stage(mm_txt)
     mm_txt = must_replace(
         mm_txt,
         """        gNmCaSetDebugOption(gNmCaTripleBufOptIdx, wantTriple);
@@ -649,6 +703,12 @@ pub extern "C" fn nm_v2_a690_ensure_event_scratch_va(dev: *mut NmV2Device) -> u6
     # Disable UBWC by default on A690 (linear SYSMEM-first for M2/M3).
     mm_txt = must_replace(
         mm_txt,
+        "    return (chipId == NM_ADRENO750_CHIP_ID) ? NO : YES;\n",
+        "    return (chipId == NM_ADRENO750_CHIP_ID || chipId == 0x06090000u) ? NO : YES;\n",
+        "NativeAdrenoMetalV2.mm enable native 2x/4x MSAA on A690",
+    )
+    mm_txt = must_replace(
+        mm_txt,
         "    static BOOL sDisableUbwc = NO;\n"
         "    static dispatch_once_t sDisableUbwcOnce;\n"
         "    dispatch_once(&sDisableUbwcOnce, ^{\n"
@@ -691,13 +751,50 @@ pub extern "C" fn nm_v2_a690_ensure_event_scratch_va(dev: *mut NmV2Device) -> u6
         "    const char *e = getenv(\"NATIVE_METAL_DISABLE_UBWC\");\n"
         "    return (e && e[0] == '0' && e[1] == '\\0') ? YES : NO;\n"
         "}\n"
+        "static inline BOOL nm_v2_a690_allow_ds_ubwc(void) {\n"
+        "    static const BOOL sAllow = []() {\n"
+        "        const char *e = getenv(\"NATIVE_METAL_A690_ALLOW_DS_UBWC\");\n"
+        "        return (e && e[0] == '1' && e[1] == '\\0') ? YES : NO;\n"
+        "    }();\n"
+        "    return sAllow;\n"
+        "}\n"
     )
+    ws_proc = "static inline BOOL nm_v2_is_window_server_proc(void) {"
+    mm_txt = must_replace(mm_txt, ws_proc, "static std::atomic<uint32_t> gGkM9Flags{0u};\n" + ws_proc, "A690 M9 flags decl")
     marker = "static inline BOOL nm_v2_multimip_ubwc_enabled(void) {"
     mm_txt = must_replace(mm_txt, marker, heap_policy + marker, "A690 heap batch policy")
-    for condition in ("!sDisableHeapUbwc && !isSmallHeapRt &&",
-                      "!sDisableHeapDepthUbwc && !is3D && mips == 1 &&"):
-        mm_txt = must_replace(mm_txt, condition, "nm_v2_heap_batch_ubwc(chipId) && " + condition,
-                              "A690 heap layout " + condition)
+    m9_heap = (
+        "((gGkM9Flags.load(std::memory_order_acquire) & 2u) != 0u && "
+        "(chipId != 0x06090000u || !nm_v2_is_window_server_proc()))"
+    )
+    mm_txt = must_replace(
+        mm_txt,
+        "!sDisableHeapUbwc && !isSmallHeapRt &&",
+        f"(nm_v2_heap_batch_ubwc(chipId) || {m9_heap}) && !(chipId == 0x06090000u && (isStorage || usage == 0x10005u)) && !sDisableHeapUbwc && !isSmallHeapRt &&",
+        "A690 heap color layout (M9 UBWC unlock for non-compositor, no ShaderWrite)",
+    )
+    mm_txt = must_replace(
+        mm_txt,
+        "!sDisableHeapDepthUbwc && !is3D && mips == 1 &&",
+        "(chipId != 0x06090000u || nm_v2_a690_allow_ds_ubwc()) && (nm_v2_heap_batch_ubwc(chipId) || nm_v2_a690_allow_ds_ubwc()) && !sDisableHeapDepthUbwc && !is3D && mips == 1 &&",
+        "A690 heap depth layout (broken_ds_ubwc_quirk)",
+    )
+    mm_txt = must_replace(
+        mm_txt,
+        "if (nm_v2_multimip_ubwc_enabled() && !sDisableHeapUbwc && !isSmallHeapMipRt &&",
+        f"if ((nm_v2_multimip_ubwc_enabled() || {m9_heap}) && !(chipId == 0x06090000u && (isStorage || usage == 0x10005u)) && !sDisableHeapUbwc && !isSmallHeapMipRt &&",
+        "A690 multimip heap color layout (M9 UBWC unlock for non-compositor, no ShaderWrite)",
+    )
+    a690_standalone_ok = (
+        "(chipId != 0x06090000u || "
+        "(desc.usage != 0x10005u && (desc.usage & MTLTextureUsageShaderWrite) == 0))"
+    )
+    mm_txt = must_replace(
+        mm_txt,
+        "isRtOrStorage && !isSmallCsOnlyMip && (isPrivOrMem || isSharedRtUbwc) &&",
+        f"isRtOrStorage && !isSmallCsOnlyMip && (isPrivOrMem || isSharedRtUbwc) && {a690_standalone_ok} &&",
+        "A690 standalone multimip UBWC exclusion (0x10005u & ShaderWrite)",
+    )
     # Preserve the pinned WindowServer-only implementation when requested.
     # It checks both upstream kill switches and never enables tile shaders.
     apple4 = "        case MTLGPUFamilyApple4: {\n"
@@ -735,7 +832,7 @@ pub extern "C" fn nm_v2_a690_ensure_event_scratch_va(dev: *mut NmV2Device) -> u6
         "        const char *gen = getenv(\"NATIVE_METAL_FORCE_GMEM\");\n"
         "        sForceGmem = (gen != nullptr && gen[0] == '1');\n"
         "    });\n"
-        "    const BOOL a690Sysmem = (_device && nm_v2_state_chip_id(nm_v2_state(_device)) == 0x06090000u && !sForceGmem);\n"
+        "    const BOOL a690Sysmem = (_device && nm_v2_state_chip_id(nm_v2_state(_device)) == 0x06090000u && !sForceGmem && rp.sample_count <= 1u);\n"
         "    rp.render_mode = (sForceSysmem || a690Sysmem) ? NM_RENDER_MODE_SYSMEM : NM_RENDER_MODE_GMEM;\n",
         "NativeAdrenoMetalV2.mm A690 default SYSMEM render_mode",
     )
@@ -780,6 +877,41 @@ def test_private_memory(work_root: Path, src: Path) -> None:
                     str(pvt_src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True, env=dict(os.environ, NATIVE_METAL_MAX_PVTMEM_MIB="256"))
     print("[m4] PASS: A690 private memory layout and budget (ASan/UBSan)", flush=True)
+
+
+
+def test_heap_ubwc(work_root: Path, src: Path) -> None:
+    """ASan/UBSan test of staged A690 MTLHeap color layout selector (0x10005 / 0x7 / 0x5)."""
+    test_src = ROOT / "tests/nm_a690_heap_ubwc.mm"
+    pm4_lib = work_root / "pm4_host/libpm4_a690.a"
+    if not test_src.is_file() or not pm4_lib.is_file():
+        return
+    mm = (src / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm").read_text()
+    start = mm.index("static inline BOOL nm_v2_heap_batch_ubwc(")
+    fn_start = mm.index("static inline uint16_t nm_v2_heap_color_layout_for_desc(", start)
+    end = mm.index("\n}", fn_start) + 2
+    # Also verify standalone 1-mip and 3-mip UBWC exclusions are present in staged NativeAdrenoMetalV2.mm
+    standalone_guard = "(chipId != 0x06090000u || (desc.usage != 0x10005u && (desc.usage & MTLTextureUsageShaderWrite) == 0))"
+    if standalone_guard not in mm:
+        raise RuntimeError("missing A690 standalone UBWC guard in staged NativeAdrenoMetalV2.mm")
+    has_m9_standalone = "const BOOL a690ColorUbwcOk =" in mm
+    (work_root / "heap_ubwc.inc").write_text(
+        "static BOOL gTestIsWindowServer = NO;\n"
+        f"#define NM_TEST_HAS_M9_STANDALONE {1 if has_m9_standalone else 0}\n"
+        "#define nm_v2_is_window_server_proc() gTestIsWindowServer\n"
+        + mm[start:end] + "\n#undef nm_v2_is_window_server_proc\n"
+    )
+    exe = work_root / "heap_ubwc_test"
+    subprocess.run(
+        [
+            "xcrun", "clang++", "-std=c++20", "-fsanitize=address,undefined",
+            "-fno-sanitize-recover=all", "-framework", "Foundation", "-framework", "Metal",
+            "-I", str(work_root), "-I", str(src / "cpp/pm4-a740/include"), "-I", str(src / "schema/include"),
+            str(test_src), str(pm4_lib), "-o", str(exe),
+        ],
+        check=True,
+    )
+    subprocess.run([str(exe)], check=True)
 
 
 def run_tier_a_host_e2e(work_root: Path, src: Path) -> None:
@@ -854,6 +986,41 @@ def run_tier_a_host_e2e(work_root: Path, src: Path) -> None:
     subprocess.run([str(e2e_bin), "--e2e", str(ib_dir)], check=True, env=run_env)
     pm4_a690.validate_ibs(ib_dir)
     print("[m2-tierA] PASS: Rust host-mock (0x06090000 + real 4KiB scratch BO) -> pm4-a690 -> Mesa XML/a690_protect", flush=True)
+
+
+def stage_air_cache(mm: str) -> str:
+    # Keep explicit, read-only, system, seed, PSO and MSL cache policy intact.
+    anchor = "static const char *nm_v2_air_cache_dir_ex(BOOL *outMetalSandboxNaming) {"
+    mm = must_replace(mm, anchor, '#include "GaokunAirCache.h"\n' + anchor, "AIR cache helper")
+    mm = must_replace(mm,
+        "                        // layout probed by nm_v2_pick_writable_cache_dir() (never touch read-only seedDir).\n"
+        "                        (void)nm_air_cache_store_ex(cacheDir, &cacheKey, cacheMetalNaming ? 1 : 0, &compiled);",
+        r'''                        // layout selected by the AIR resolver. Keep the seed read-only.
+                        const auto stored = nm_air_cache_store_ex(
+                            cacheDir, &cacheKey, cacheMetalNaming ? 1 : 0, &compiled);
+                        if (stored < 0 && nm_v2_log_cache_enabled())
+                            fprintf(stderr, "[NM-V2 pid=%d] AIR cache store failed status=%d dir=%s\n",
+                                    (int)getpid(), (int)stored, cacheDir);''', "AIR store diagnostics")
+    return must_replace(
+        mm,
+        '        NSString *picked = nm_v2_pick_writable_cache_dir(airSubName,\n'
+        '                                                         "functions", NO, &metalNaming);',
+        r'''        NSString *picked = gk_air_cache_dir(airSubName, &metalNaming);
+        if (nm_v2_log_cache_enabled()) {
+            fprintf(stderr, "[NM-V2 pid=%d] AIR cache -> %s (metal_naming=%d)\n",
+                    (int)getpid(), picked.fileSystemRepresentation ?: "NONE", (int)metalNaming);
+        }''',
+        "A690 sandbox AIR cache probe",
+    )
+
+
+def test_air_cache(work_root: Path, src: Path) -> None:
+    exe = work_root / "air_cache_test"
+    subprocess.run(["clang++", "-std=c++20", "-fobjc-arc", "-framework", "Foundation",
+                    "-I", str(src / "objc/NativeAdrenoMetalV2"),
+                    str(ROOT / "tests/nm_a690_air_cache.mm"), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
 
 
 def build_signed_arm64e_bundle(work_root: Path, src: Path) -> Path:
@@ -1296,7 +1463,7 @@ def stage_ws_gmem(src: Path) -> None:
         mm_txt,
         anchor,
         '#include "GaokunPrivateTile.h"\n'
-        'extern "C" void nm_v2_a690_set_m9_flags(uint32_t flags);\nstatic std::atomic<uint32_t> gGkM9Flags{0u};\nstatic std::atomic<uint32_t> gGkM9Counters[4]{}; // [0]=ubwc_alloc [1]=gmem_req [2]=sysmem_req [3]=ds_blocked\n'
+        'extern "C" void nm_v2_a690_set_m9_flags(uint32_t flags);\nstatic std::atomic<uint32_t> gGkM9Counters[4]{}; // [0]=ubwc_alloc [1]=gmem_req [2]=sysmem_req [3]=ds_blocked\n'
         + anchor,
         'M9 NativeAdrenoMetalV2.mm atomic flags & counters',
     )
@@ -1321,9 +1488,10 @@ def stage_ws_gmem(src: Path) -> None:
     mm_txt = must_replace(
         mm_txt,
         '    const BOOL ubwcEligible =\n        !sDisableUbwc &&\n        (is2dOrMsaa || isDepthArrayUbwc || is3dUbwc) &&\n        mips == 1 && (layers == 1 || isDepthArrayUbwc || is3dUbwc) &&\n        desc.width >= NM_A740_UBWC_MIN_WIDTH &&\n        ((isDepthStencil && nm_v2_is_depth_ubwc_format(fmt) && (isPrivOrMem || isSharedRtUbwc)) ||\n         is3dUbwc ||\n         (!isDepthStencil && sampleCount == 1 && desc.height >= 16 &&\n          (isA750 || (uint64_t)desc.width * (uint64_t)desc.height >= 16384ULL) &&\n          !isSmallCsOnlyColor && (isPrivOrMem || isSharedRtUbwc || isSharedSrTiled)));\n',
-        """    const BOOL a690DsBlocked = (chipId == 0x06090000u) && isDepthStencil;
+        """    const BOOL a690DsBlocked = (chipId == 0x06090000u) && isDepthStencil && !nm_v2_a690_allow_ds_ubwc();
     if (a690DsBlocked && !sDisableUbwc) gGkM9Counters[3].fetch_add(1u, std::memory_order_relaxed);
     const BOOL a690ColorUbwcOk = (chipId != 0x06090000u) ||
+        (isDepthStencil && nm_v2_a690_allow_ds_ubwc()) ||
         gk_m9_ubwc_target(desc, fmt, chipId, gkM9Ubwc, nm_v2_is_window_server_proc()) ||
         ((desc.pixelFormat == MTLPixelFormatBGRA8Unorm || desc.pixelFormat == MTLPixelFormatRGBA8Unorm) &&
          !isDepthStencil && !is3D && isPrivOrMem && sampleCount == 1 && mips == 1 && layers == 1 &&
@@ -1332,6 +1500,7 @@ def stage_ws_gmem(src: Path) -> None:
          ((desc.usage & (MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView)) == 0));
     const BOOL ubwcEligible =
         !sDisableUbwc && !a690DsBlocked && a690ColorUbwcOk &&
+        (chipId != 0x06090000u || (desc.usage != 0x10005u && (desc.usage & MTLTextureUsageShaderWrite) == 0)) &&
         (is2dOrMsaa || isDepthArrayUbwc || is3dUbwc) &&
         mips == 1 && (layers == 1 || isDepthArrayUbwc || is3dUbwc) &&
         desc.width >= NM_A740_UBWC_MIN_WIDTH &&
@@ -1351,10 +1520,18 @@ def stage_ws_gmem(src: Path) -> None:
     )
     mm_txt = must_replace(
         mm_txt,
-        '    const BOOL a690Sysmem = (_device && nm_v2_state_chip_id(nm_v2_state(_device)) == 0x06090000u && !sForceGmem);\n    rp.render_mode = (sForceSysmem || a690Sysmem) ? NM_RENDER_MODE_SYSMEM : NM_RENDER_MODE_GMEM;\n',
-        '    const BOOL gkM9Gmem = ((gGkM9Flags.load(std::memory_order_acquire) & 1u) != 0u);\n    const BOOL a690Sysmem = (_device && nm_v2_state_chip_id(nm_v2_state(_device)) == 0x06090000u && !sForceGmem && !gkM9Gmem);\n    rp.render_mode = (sForceSysmem || a690Sysmem) ? NM_RENDER_MODE_SYSMEM : NM_RENDER_MODE_GMEM;\n    if (_device && nm_v2_state_chip_id(nm_v2_state(_device)) == 0x06090000u) {\n        gGkM9Counters[rp.render_mode == NM_RENDER_MODE_GMEM ? 1u : 2u].fetch_add(1u, std::memory_order_relaxed);\n    }\n',
+        '    const BOOL a690Sysmem = (_device && nm_v2_state_chip_id(nm_v2_state(_device)) == 0x06090000u && !sForceGmem && rp.sample_count <= 1u);\n    rp.render_mode = (sForceSysmem || a690Sysmem) ? NM_RENDER_MODE_SYSMEM : NM_RENDER_MODE_GMEM;\n',
+        '    const BOOL gkM9Gmem = ((gGkM9Flags.load(std::memory_order_acquire) & 1u) != 0u);\n    const BOOL a690Sysmem = (_device && nm_v2_state_chip_id(nm_v2_state(_device)) == 0x06090000u && !sForceGmem && !gkM9Gmem && rp.sample_count <= 1u);\n    rp.render_mode = (sForceSysmem || a690Sysmem) ? NM_RENDER_MODE_SYSMEM : NM_RENDER_MODE_GMEM;\n    if (_device && nm_v2_state_chip_id(nm_v2_state(_device)) == 0x06090000u) {\n        gGkM9Counters[rp.render_mode == NM_RENDER_MODE_GMEM ? 1u : 2u].fetch_add(1u, std::memory_order_relaxed);\n    }\n',
         'M9 NativeAdrenoMetalV2.mm request NM_RENDER_MODE_GMEM on A690',
     )
+    # Count after the final attachment has had a chance to request GMEM.
+    counters = """
+    if (_device && nm_v2_state_chip_id(nm_v2_state(_device)) == 0x06090000u) {
+        gGkM9Counters[rp.render_mode == NM_RENDER_MODE_GMEM ? 1u : 2u].fetch_add(1u, std::memory_order_relaxed);
+    }"""
+    mm_txt = must_replace(mm_txt, counters, "", "move M9 render mode counters")
+    sample_count = '    rp.sample_count = passSampleCount ? passSampleCount : 1u;'
+    mm_txt = must_replace(mm_txt, sample_count, sample_count + counters, "count final M9 render mode requests")
     mm_path.write_text(mm_txt, encoding="utf-8")
     print('Staged A690 M9 (gkh=8): 4 MiB on-chip GMEM binning + standalone private 2D color UBWC 4.0', flush=True)
 
@@ -1381,17 +1558,7 @@ def report_ws_compute_blur(src: Path) -> None:
     marker = '        fprintf(fp, "  GK_M9:'
     report = ('        fprintf(fp, "  GK_BLUR: enabled=%u img=%u ok=%u other=%u\\n", '
               'gGkCvBlur[0].load(), gGkCvBlur[1].load(), gGkCvBlur[2].load(), gGkCvBlur[3].load());\n')
-    # Adreno 690 (A6XX Gen4) lacks supports_uav_ubwc (Mesa tu_image.cc:349-359).
-    # Under --ws-compute-blur, QuartzCore binds WindowServer private-usage 0x10005u
-    # FP16 backdrop textures as writable compute outputs (stib), which faults A690
-    # UBWC Flag cache (mid=5 wr=1 far=0). Exclude 0x10005u from UBWC while keeping
-    # all other M9 private 2D color UBWC targets enabled.
-    text = must_replace(
-        text,
-        "gk_m9_ubwc_target(desc, fmt, chipId, gkM9Ubwc, nm_v2_is_window_server_proc())",
-        "(desc.usage != 0x10005u && gk_m9_ubwc_target(desc, fmt, chipId, gkM9Ubwc, nm_v2_is_window_server_proc()))",
-        "A690 --ws-compute-blur exclude 0x10005u from UBWC (no supports_uav_ubwc)",
-    )
+    # Standalone 0x10005u and ShaderWrite UBWC exclusions are enforced in common M6/M9 staging.
     path.write_text(must_replace(text, marker, report + marker, "WindowServer compute blur report"))
 
 
@@ -1454,7 +1621,9 @@ def main() -> None:
         if args.sync_video_planes:
             test_recycled_planes(work_root, src)
         test_private_memory(work_root, src)
+        test_air_cache(work_root, src)
         run_tier_a_host_e2e(work_root, src)
+        test_heap_ubwc(work_root, src)
         if args.ws_tiles or args.ws_gmem:
             test_ws_tiles(work_root, src)
     if not args.skip_tier_b:

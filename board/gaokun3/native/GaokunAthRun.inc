@@ -98,8 +98,10 @@
             }
         }
         if (!busy) {
-            const unsigned requested = gMsi.live() ? nw_wifi_wait_ms(1000) : 1;
-            const unsigned wait = gMsi.waitBudget(nowMs(), requested);
+            const unsigned fbMs = gaokun::power_p0::wifiFallbackMs(gaokun_pm_p0_mask());
+            const unsigned maxWait = fbMs > 1000u ? fbMs : 1000u;
+            const unsigned requested = gMsi.live() ? nw_wifi_wait_ms(maxWait) : 1;
+            const unsigned wait = gMsi.waitBudget(nowMs(), requested, fbMs);
             if (wait) msiWait(wait);
             slice = nowNs();
         } else if (nowNs() - slice >= 2000000) {

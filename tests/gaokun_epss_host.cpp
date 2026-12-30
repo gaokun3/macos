@@ -674,6 +674,184 @@ void testThermalAndLmhPClusterThrottleSignal() {
     assert(d.sensorBad && !d.pClusterThrottled);
 }
 
+void testSingleBoostLutProbeAndFastInteractiveRamp() {
+    // 1. Read-only Table::sample() single-core boost LUT probe: records core_count==1 rows
+    //    strictly above max multi-core rate while keeping level[slot]==0 so PerfLadder stays multi-core only.
+    {
+        struct FakeBus {
+            uint32_t regs[0x4000 / 4]{};
+            uint32_t read(unsigned off) const { return regs[off / 4u]; }
+        } bus{};
+        auto loadDomain = [&](unsigned idx, const uint32_t *rows, unsigned n, bool perCore) {
+            const unsigned base = idx * 0x1000u;
+            bus.regs[(base + 0x00u) / 4u] = 1u;
+            bus.regs[(base + 0xb0u) / 4u] = perCore ? 1u : 0u;
+            for (unsigned i = 0; i < n; ++i) bus.regs[(base + 0x100u + 4u * i) / 4u] = rows[i];
+            bus.regs[(base + 0x100u + 4u * n) / 4u] = rows[n - 1]; // terminator
+        };
+        const uint32_t l3Rows[] = {
+            (1u << 30) | 66u, (1u << 30) | 78u, (1u << 30) | 88u
+        };
+        const uint32_t littleRows[] = {
+            (1u << 30) | (4u << 16) | 43u, (1u << 30) | (4u << 16) | 58u,
+            (1u << 30) | (4u << 16) | 76u, (1u << 30) | (4u << 16) | 87u,
+            (1u << 30) | (4u << 16) | 110u, (1u << 30) | (4u << 16) | 125u
+        };
+        const uint32_t bigRows[] = {
+            (1u << 30) | (4u << 16) | 50u, (1u << 30) | (4u << 16) | 67u,
+            (1u << 30) | (4u << 16) | 81u, (1u << 30) | (4u << 16) | 91u,
+            (1u << 30) | (4u << 16) | 125u, (1u << 30) | (4u << 16) | 140u,
+            (1u << 30) | (1u << 16) | 156u // 2995200 kHz single-core boost at slot 6
+        };
+        loadDomain(0, l3Rows, 3, false);
+        loadDomain(1, littleRows, 6, true);
+        loadDomain(2, bigRows, 7, true);
+
+        gkepss::Table l3{}, little{}, big{};
+        assert(l3.sample(bus, 0));
+        assert(little.sample(bus, 1));
+        assert(big.sample(bus, 2));
+        assert(!l3.hasSingleBoost && l3.singleBoostKHz == 0u);
+        assert(!little.hasSingleBoost && little.singleBoostKHz == 0u);
+        assert(big.hasSingleBoost && big.singleBoostSlot == 6u && big.singleBoostKHz == 2995200u);
+        assert(big.level[6] == 0u);
+        gkepss::PerfLadder ladder{};
+        assert(ladder.build(little, big, l3));
+        assert(ladder.gear[gkepss::kBurstGear].pSlot == 5u);
+        assert(ladder.gear[gkepss::kBurstGear].pKHz == 2688000u);
+
+        // If a core_count==1 row sits below a higher multi-core row, ignore it as single-core boost.
+        const uint32_t weirdRows[] = {
+            (1u << 30) | (4u << 16) | 50u,
+            (1u << 30) | (1u << 16) | 100u,
+            (1u << 30) | (4u << 16) | 140u
+        };
+        loadDomain(2, weirdRows, 3, true);
+        gkepss::Table weird{};
+        assert(weird.sample(bus, 2));
+        assert(!weird.hasSingleBoost && weird.singleBoostKHz == 0u && weird.level[1] == 0u);
+    }
+
+    auto settleSplit = [](gkepss::Governor &gov) {
+        for (uint64_t t = 1000; t <= 6000; t += 100) {
+            gkepss::Sample idle{};
+            idle.nowMs = t; idle.tempDeciC = 400;
+            idle.splitClusters = true; idle.splitFresh = true;
+            gov.step(idle);
+        }
+        assert(gov.currentPTier == gkepss::kQuietGear && gov.currentETier == gkepss::kQuietGear);
+    };
+
+    // 2. Cross-core migration anti-dilution: UI thread moves across cpu4 (520) and cpu5 (460)
+    //    -> pMax=520 (<620, <880) but pAvg=245 (>=240, ~0.98 core total) during drag/frame.
+    //    Fast ramp (default) hits G5 on the 1st fresh tick; gk-epss-fast=0 stays at <= G4!
+    {
+        gkepss::Governor fastGov{};
+        gkepss::Governor legacyGov{};
+        legacyGov.fastInteractiveRamp = false;
+        settleSplit(fastGov);
+        settleSplit(legacyGov);
+
+        gkepss::Sample migrated{};
+        migrated.nowMs = 6100; migrated.tempDeciC = 420;
+        migrated.inputSeq = 1; // drag input starts
+        migrated.splitClusters = true; migrated.splitFresh = true;
+        migrated.pMaxCorePermille = 520; migrated.pAvgPermille = 245;
+        auto df = fastGov.step(migrated);
+        auto dl = legacyGov.step(migrated);
+        assert(df.pTier == gkepss::kBurstGear);
+        assert(dl.pTier == gkepss::kForegroundGear);
+
+        // Input hold duration: fast holds 320 ms (still in interactive hold at +200 ms),
+        // whereas legacy 150 ms hold has already expired at +200 ms.
+        gkepss::Sample at200{};
+        at200.nowMs = 6300; at200.tempDeciC = 420; at200.inputSeq = 1;
+        at200.splitClusters = true; at200.splitFresh = true;
+        at200.pMaxCorePermille = 620; at200.pAvgPermille = 155;
+        assert(fastGov.step(at200).pTier == gkepss::kBurstGear);
+        assert(legacyGov.step(at200).pTier < gkepss::kBurstGear);
+    }
+
+    // 3. Programmatic 22 FPS resize (44 ms frame gap, no HID input): mid-layout poll has
+    //    frameDelta == 0 while still within kQuietFrameIdleMs (100 ms) of last frame ->
+    //    single-core 620 permille hits G5 on tick 1!
+    {
+        gkepss::Governor gov{};
+        settleSplit(gov);
+
+        gkepss::Sample f1{};
+        f1.nowMs = 6100; f1.tempDeciC = 420; f1.frameDelta = 1;
+        f1.splitClusters = true; f1.splitFresh = true;
+        f1.pMaxCorePermille = 200; f1.pAvgPermille = 50;
+        (void)gov.step(f1);
+
+        // 20 ms later: between two 44 ms frames (frameDelta == 0), app layout thread at 620 permille.
+        gkepss::Sample midLayout{};
+        midLayout.nowMs = 6120; midLayout.tempDeciC = 420; midLayout.frameDelta = 0;
+        midLayout.splitClusters = true; midLayout.splitFresh = true;
+        midLayout.pMaxCorePermille = 620; midLayout.pAvgPermille = 155;
+        assert(gov.step(midLayout).pTier == gkepss::kBurstGear);
+    }
+
+    // 4. Non-interactive background single-core compute (700 permille, no input, no frames)
+    //    MUST NOT leak boostUntilMs into interactive fast-ramp across subsequent ticks!
+    {
+        gkepss::Governor gov{};
+        settleSplit(gov);
+        for (uint64_t t = 6100; t <= 6300; t += 20) {
+            gkepss::Sample bg{};
+            bg.nowMs = t; bg.tempDeciC = 420;
+            bg.splitClusters = true; bg.splitFresh = true;
+            bg.pMaxCorePermille = 700; bg.pAvgPermille = 175;
+            auto d = gov.step(bg);
+            assert(d.pTier == gkepss::kForegroundGear);
+            assert(d.eTier == gkepss::kQuietGear);
+        }
+    }
+
+    // 5. Over-budget frame (lastFrameCostUs >= overUs) from Gear 0 jumps straight to G5
+    //    when fastInteractiveRamp=true, vs G4 when fastInteractiveRamp=false.
+    {
+        gkepss::Governor fastGov{}, legacyGov{};
+        legacyGov.fastInteractiveRamp = false;
+        settleSplit(fastGov);
+        settleSplit(legacyGov);
+
+        gkepss::Sample over{};
+        over.nowMs = 6100; over.tempDeciC = 420; over.frameDelta = 1;
+        over.lastFrameCostUs = 7500u; over.lastGapUs = 8333u;
+        over.splitClusters = true; over.splitFresh = true;
+        assert(fastGov.step(over).pTier == gkepss::kBurstGear);
+        assert(legacyGov.step(over).pTier == gkepss::kForegroundGear);
+    }
+
+    // 6. Safety invariants: thermal cap (61 C -> G4), GPU yield (G3), and LMh (G4)
+    //    strictly override fastInteractiveRamp!
+    {
+        gkepss::Governor gov{};
+        settleSplit(gov);
+        gkepss::Sample hot{};
+        hot.nowMs = 6100; hot.tempDeciC = 610; hot.inputSeq = 1;
+        hot.splitClusters = true; hot.splitFresh = true;
+        hot.pMaxCorePermille = 800; hot.pAvgPermille = 300;
+        assert(gov.step(hot).pTier == gkepss::kForegroundGear);
+
+        gkepss::Sample yld{};
+        yld.nowMs = 6120; yld.tempDeciC = 550; yld.gpuTempDeciC = 580; yld.gpuLevel = 5;
+        yld.lastFlushUs = 1000; yld.inputSeq = 2;
+        yld.splitClusters = true; yld.splitFresh = true;
+        yld.pMaxCorePermille = 800; yld.pAvgPermille = 300;
+        assert(gov.step(yld).pTier == gkepss::kNormalGear);
+
+        gkepss::Sample lmh{};
+        lmh.nowMs = 6140; lmh.tempDeciC = 450; lmh.gpuTempDeciC = 450; lmh.gpuLevel = 1;
+        lmh.requestedBigKHz = 2688000u; lmh.observedBigKHz = 2400000u; lmh.inputSeq = 3;
+        lmh.splitClusters = true; lmh.splitFresh = true;
+        lmh.pMaxCorePermille = 800; lmh.pAvgPermille = 300;
+        assert(gov.step(lmh).pTier == gkepss::kForegroundGear);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -688,6 +866,7 @@ int main() {
     testClusterBusySamplerAndDecoupledDvfs();
     testClusterStaleExpiryAndRollbackRejoin();
     testThermalAndLmhPClusterThrottleSignal();
-    puts("PASS gaokun_epss_host (6-gear LUT, 120Hz deadline, joint thermal, GPU yield, LMh backoff/release, unmeasured/mid-band decay, standby, staticPin, split E/P DVFS, stale expiry, rollback/rejoin & thermal STP backoff)");
+    testSingleBoostLutProbeAndFastInteractiveRamp();
+    puts("PASS gaokun_epss_host (6-gear LUT, 120Hz deadline, joint thermal, GPU yield, LMh backoff/release, unmeasured/mid-band decay, standby, staticPin, split E/P DVFS, stale expiry, rollback/rejoin, thermal STP backoff, LUT single-boost probe & interactive fast ramp)");
     return 0;
 }

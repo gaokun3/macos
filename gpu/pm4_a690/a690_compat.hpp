@@ -32,7 +32,7 @@ inline constexpr uint32_t kA690TileAlignH        = 32u;
 inline constexpr uint32_t kA690TileMaxW          = 1024u;
 inline constexpr uint32_t kA690TileMaxH          = 1024u;
 // Fallback non-zero 4 KiB-aligned scratch VA used only in host offline tests when no runtime
-// event scratch VA has been configured via nm_pm4_a690_set_event_scratch_va() or IbLimits.
+// event scratch VA has been configured via nm_pm4_a690_set_event_scratch_va().
 inline constexpr uint64_t kDefaultOfflineEventScratchVa = 0x00000000FFFFF000ULL;
 
 inline std::atomic<uint64_t> g_event_scratch_va{0ULL};
@@ -233,6 +233,7 @@ inline constexpr bool should_drop_pkt7(uint32_t opcode) {
 
 struct TranslatedEvent {
     bool emit = false;
+    bool unsupported = false;
     uint32_t count = 0u;
     uint32_t words[4] = {0u, 0u, 0u, 0u};
 };
@@ -248,9 +249,13 @@ inline TranslatedEvent translate_event_write7(const uint32_t *payload, uint32_t 
     const uint32_t ev = w0 & 0xFFu;
     const bool irq = (w0 & (1u << 31)) != 0u;
     const bool write_en = (w0 & (1u << 27)) != 0u;
-    const uint32_t write_src = (w0 >> 20) & 0x7u; // 1 == EV_WRITE_ALWAYSON
+    // A7xx EV_WRITE_USER_64B (1) and EV_WRITE_ALWAYSON (3) have no
+    // equivalent 64-bit write here. Timestamp commands use CP_REG_TO_MEM.
+    if (write_en && (w0 & ((7u << 20) | (1u << 24)))) {
+        out.unsupported = true;
+        return out;
+    }
     const uint32_t irq_bit = irq ? (1u << 31) : 0u;
-    const uint32_t ts_bit = (write_src == 1u) ? (1u << 30) : 0u;
 
     const uint64_t dst_va = (write_en && count >= 3u)
         ? (static_cast<uint64_t>(payload[1]) | (static_cast<uint64_t>(payload[2]) << 32))
@@ -342,11 +347,13 @@ inline TranslatedEvent translate_event_write7(const uint32_t *payload, uint32_t 
         // Native 4-dword TS / fence / GPU timestamp writes.
         case 0x04u: // CACHE_FLUSH_TS
         case 0x16u: // RB_DONE_TS
-            emit4(ev, dst_va, dst_val, ts_bit);
+            emit4(ev, dst_va, dst_val, 0u);
             return out;
 
+        case 0x15u: // Gen6 ZPASS_DONE samples into RB_SAMPLE_COUNTER_BASE.
+            emit1(ev);
+            return out;
         // Native 3-dword address-bearing events.
-        case 0x15u: // ZPASS_DONE
         case 0x09u: // WRITE_PRIMITIVE_COUNTS
             if (count >= 3u) {
                 const uint64_t va = static_cast<uint64_t>(payload[1]) |

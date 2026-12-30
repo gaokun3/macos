@@ -11,7 +11,7 @@ static uint32_t *ring(unsigned n) {
 }
 enum Mode { Good, Missing, Short, BadId, Rejected, Watchdog, Fatal, ShortEvent,
             ShortVersion, EmptyVersion, WrongProperty, ShortInit, ShortEnd,
-            StaleEnd, EarlyEnd, RejectLastEnd, MissingEnd };
+            StaleEnd, EarlyEnd, RejectLastEnd, MissingEnd, RejectEncOpen, WrongEncId, RejectEncEnd, NoEncEnd };
 static Mode mode;
 static unsigned calls,interframe;
 
@@ -32,7 +32,7 @@ static void writeReg(void *,uint32_t off,uint32_t value) {
         ++interframe;
         return;
     }
-    if (mode==Missing || (mode==MissingEnd && calls==5)) return;
+    if ((mode==NoEncEnd && calls==7) || mode==Missing || (mode==MissingEnd && calls==5)) return;
     uint32_t *p = ring(1)+h[1].write_idx;
     p[0]=16;
     switch (calls++) {
@@ -50,22 +50,25 @@ static void writeReg(void *,uint32_t off,uint32_t value) {
         if (mode==ShortVersion) p[0]=140;
         if (mode==WrongProperty) p[3]=7;
         break;
-    case 2: case 4: {
+    case 2: case 4: case 6: {
         // Check independent wire values, not the serializer's own macros.
         const unsigned sid=(calls-1)/2;
         assert(cmd[0]==20 && cmd[1]==0x10007 && cmd[2]==sid);
-        assert(cmd[3]==2); // decoder only
+        assert(cmd[3]==(sid==3 ? 1u : 2u));
         assert(cmd[4]==(sid%2 ? 2u : 0x2000u));
         p[0]=mode==ShortInit ? 16 : 20;
         p[1]=mode==EarlyEnd ? 0x20007 : 0x20006;
         p[2]=mode==BadId ? 0x100 : sid;
         p[3]=mode==Rejected ? 0x101 : 0;
+        if(sid==3 && mode==RejectEncOpen) p[3]=0x101;
+        if(sid==3 && mode==WrongEncId) p[2]=1;
         break;
     }
-    case 3: case 5:
+    case 3: case 5: case 7:
         assert(cmd[0]==12 && cmd[1]==0x10008 && cmd[2]==(calls-2)/2);
         p[1]=0x20007; p[2]=cmd[2];
         if (mode==ShortEnd) p[0]=12;
+        if (mode==RejectEncEnd && calls==8) p[3]=0x101;
         if (mode==StaleEnd && calls==6) p[2]=1;
         if (mode==RejectLastEnd && calls==6) p[3]=0x101;
         break;
@@ -95,6 +98,24 @@ static int run(Mode m, unsigned stage = 6, bool hw = false) {
     } else assert(!report.sessions);
     return result;
 }
+#if defined(GK3_IRIS_ARP_TRIAL) && GK3_IRIS_VT
+static void checkEnc(Mode m,int expected) {
+    mode=m;calls=interframe=0;
+    const qcom_iris_vpu_io io{nullptr,readReg,writeReg,[](void *,unsigned) {}};
+    BootReport report{};
+    gen1::iris_core core{&io,{bytes,0x25800000},&report,{}};
+    memset(bytes,0,sizeof(bytes));
+    qcom_iris_queues_init(&core.q,nullptr);
+    assert(gen1::session(core,3,HFI_VIDEO_CODEC_H264,gen1::H264_ENCODER)==-173);
+    report.encoderProbe=report.separate=true;
+    assert(gen1::probe(core,6)==expected);
+    assert(report.sessions==2 && report.phase==11);
+    assert(report.encoderOpened==unsigned(m!=RejectEncOpen && m!=WrongEncId));
+    assert(report.encoderClosed==unsigned(m==Good));
+    assert(calls==(report.encoderOpened ? (m==NoEncEnd?7u:8u) : 7u));
+    assert(gen1::session(core,3,HFI_VIDEO_CODEC_HEVC,gen1::H264_ENCODER)==-173);
+}
+#endif
 static unsigned queries;
 static uint32_t available=0x39f, failed=0;
 void gaokun::video::queryBootServices(BootReport &r) {
@@ -139,6 +160,8 @@ static void testFirmwareErrors() {
 }
 
 int main() {
+    static_assert(gaokun::video::availability(0,0)==0 && gaokun::video::availability(0,1)==1);
+    static_assert(gaokun::video::availability(-1,1)==-1 && gaokun::video::availability(0,2)==-1);
     testFirmwareErrors();
     BootReport prior{};
     assert(prior.canRelease());
@@ -190,5 +213,13 @@ int main() {
     assert(run(ShortEvent)==-165 && run(ShortInit)==-167 && run(ShortEnd)==-167);
     assert(run(StaleEnd)==-168);
     assert(run(MissingEnd)==-172 && run(RejectLastEnd)==-171);
+#if defined(GK3_IRIS_ARP_TRIAL) && GK3_IRIS_VT
+    checkEnc(Good,0);
+    checkEnc(RejectEncOpen,-171);
+    checkEnc(WrongEncId,-168);
+    checkEnc(RejectEncEnd,-171);
+    checkEnc(NoEncEnd,-172);
+    puts("PASS Gen1 empty H.264 encoder, matched INIT/END, stale decoder ID and failures");
+#endif
     puts("PASS Gen1 SYS_INIT, version, H.264/HEVC decoder-only ACKs and errors");
 }

@@ -98,6 +98,10 @@ struct Resident {
         const Span publish[] = {in.heap, in.command, in.pt[0], in.pt[1], ring, fence, scratch, sqe, meta};
         for (auto &range : publish)
             if (syncOwned(in,range,false)) return false;
+        if (A690GmuEnableIfpc) {
+            const Span pwrup = cmdSpan(pwrupVa-ringVa, 4096);
+            if (syncOwned(in,pwrup,false)) return false;
+        }
         return !syncOwned(in,fence,true) && !syncOwned(in,scratch,true);
     }
     gaokun::Failure prepareMemory(bool dma) {

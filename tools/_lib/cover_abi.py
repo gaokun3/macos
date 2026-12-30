@@ -16,6 +16,10 @@ from stack import R, X, read
 # AppleUSBHostController introduces this method. The short sheng declaration
 # derives directly from IOService. Use sheng's typed alias convention so that
 # clang emits the introducing method's actual discriminator for the override.
+DEVICE_SLOT = 299
+APPLE_DEVICE = "__ZN22AppleUSBHostController21createIOUSBHostDeviceE31tInternalUSBHostConnectionSpeedtj"
+DEVICE_ALIAS = "__ZN12AppleUSBXHCI27createIOUSBHostDevice_19740Ejtj"
+DEVICE_OVERRIDE = "__ZN15GaokunCoverHost27createIOUSBHostDevice_19740Ejtj"
 BUFFER_SLOT = 335
 APPLE_BUFFER = "__ZN12AppleUSBXHCI14createIOBufferEjy"
 BUFFER_ALIAS = "__ZN12AppleUSBXHCI19createIOBuffer_8006Ejy"
@@ -196,6 +200,11 @@ def header(dest):
     # Reuse sheng's exact IOService overrides. Tail method names, types and
     # clang ABI discriminators are specific to this macOS build.
     require(
+        spec["methods"][str(DEVICE_SLOT)]["name"] == "opaque299_340410"
+        and int(spec["slots"][DEVICE_SLOT][1], 16) == 0x327,
+        "unexpected AppleUSBHostController device factory contract",
+    )
+    require(
         spec["methods"][str(BUFFER_SLOT)]["name"] == "opaque335_194973"
         and int(spec["slots"][BUFFER_SLOT][1], 16) == 0xCBE1,
         "unexpected AppleUSBHostController allocator contract",
@@ -210,6 +219,10 @@ def header(dest):
         "#include <IOKit/IOService.h>",
         "#include <IOKit/IOBufferMemoryDescriptor.h>",
         "#include <IOKit/IODMACommand.h>",
+        "class IOUSBHostDevice;",
+        "#define XHCI_CREATE_USB_DEVICE createIOUSBHostDevice_19740",
+        'static_assert(__builtin_ptrauth_string_discriminator("_ZN22AppleUSBHostController21createIOUSBHostDeviceE31tInternalUSBHostConnectionSpeedtj")==0x327);',
+        f'static_assert(__builtin_ptrauth_string_discriminator("{DEVICE_ALIAS[1:]}")==0x327);',
         "#define XHCI_GET_DMA_COMMAND getDMACommand_74006",
         'static_assert(__builtin_ptrauth_string_discriminator("_ZN22AppleUSBHostController13getDMACommandEjj")==0x6263);',
         f'static_assert(__builtin_ptrauth_string_discriminator("{DMA_ALIAS[1:]}")==0x6263);',
@@ -250,6 +263,11 @@ def header(dest):
                 f' static_assert(__builtin_ptrauth_string_discriminator("_ZN12AppleUSBXHCI{suffix}")=={tag});'
             )
             text.append(f" virtual {declaration};")
+            continue
+        if i == DEVICE_SLOT:
+            text.append(
+                " virtual IOUSBHostDevice *XHCI_CREATE_USB_DEVICE(uint32_t, uint16_t, uint32_t);"
+            )
             continue
         if i == DMA_SLOT:
             text.append(" virtual IODMACommand *XHCI_GET_DMA_COMMAND(UInt32,UInt32);")
@@ -304,8 +322,10 @@ def verify(spec, obj):
             and (word >> 32) & 65535 == int(disc, 16),
             f"USB slot {index} signature {sym}",
         )
-        if index in (BUFFER_SLOT, DMA_SLOT) or index in MMIO32:
-            if index == BUFFER_SLOT:
+        if index in (DEVICE_SLOT, BUFFER_SLOT, DMA_SLOT) or index in MMIO32:
+            if index == DEVICE_SLOT:
+                original_sym, override = APPLE_DEVICE, DEVICE_OVERRIDE
+            elif index == BUFFER_SLOT:
                 original_sym, override = APPLE_BUFFER, BUFFER_OVERRIDE
             elif index == DMA_SLOT:
                 original_sym, override = APPLE_DMA, DMA_OVERRIDE
@@ -330,7 +350,7 @@ def verify(spec, obj):
                 "__ZTV12AppleUSBXHCI@GOTPAGE" in method
                 and re.search(r"ldr\s+x\d+, \[x\d+, #" + offset + r"\]", method)
                 and re.search(
-                    rf"movk\s+x\d+, #{disc}, lsl #48\s+[\da-f]+:\s+blraa\s", method
+                    rf"movk\s+x\d+, #{disc}, lsl #48\s+[\da-f]+:\s+(?:blraa|braa)\s", method
                 ),
                 f"base dispatch offset or diversity changed at {index}",
             )
@@ -445,12 +465,25 @@ def verify_final(data, nm, links):
 
     xhci = table("12AppleUSBXHCI", spec["slots"])
     mmio = any("__ZN15GaokunCoverHost" + m[0] in symbols for m in MMIO32.values())
+    dev = DEVICE_OVERRIDE in symbols
     wc = BUFFER_OVERRIDE in symbols
     caller_dma = DMA_OVERRIDE in symbols
     require(not mmio or wc, "partial MP host overrides")
     require(not caller_dma or mmio, "missing MP ring checks for client DMA")
     if wc:
         host = table("15GaokunCoverHost", spec["slots"])
+        if dev:
+            require(
+                xhci[DEVICE_SLOT]
+                == symbols.get(APPLE_DEVICE)
+                == int(spec["slots"][DEVICE_SLOT][0], 16)
+                + int(spec["collection_slide"], 16)
+                and host[DEVICE_SLOT] == symbols[DEVICE_OVERRIDE] != xhci[DEVICE_SLOT],
+                "wrong USB device factory slot or Apple base target",
+            )
+            print(
+                "Verified createIOUSBHostDevice slot 299, PAC 0x327 and Apple base target"
+            )
         require(
             xhci[BUFFER_SLOT]
             == symbols.get(APPLE_BUFFER)
@@ -501,7 +534,8 @@ def verify_final(data, nm, links):
     slide = int(spec["collection_slide"], 16)
     require(len(xhci) == 427 and len(usb) == 334, "bad USB ABI")
     require(
-        len(links) == 180 - int(wc) - int(caller_dma) - (len(MMIO32) if mmio else 0),
+        len(links)
+        == 180 - int(dev) - int(wc) - int(caller_dma) - (len(MMIO32) if mmio else 0),
         "incomplete xHCI binding table",
     )
     for sym, addr in links.items():
@@ -525,12 +559,18 @@ def prepare(out):
     out.mkdir(parents=True, exist_ok=True)
     spec = header(out)
     obj = out / "GaokunCover.o"
+    sdk_hdrs = (
+        read("xcrun", "--sdk", "macosx", "--show-sdk-path")
+        + "/System/Library/Frameworks/Kernel.framework/Versions/A/Headers"
+    )
     kernel_cpp(
         T,
         R / "board/gaokun3/native/GaokunCover.cpp",
         obj,
         [
             "-I" + str(out),
+            "-isystem",
+            sdk_hdrs,
             "-DGK3_USB_HOST=1",
             "-mgeneral-regs-only",
             "-Wframe-larger-than=4096",

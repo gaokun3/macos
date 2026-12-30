@@ -92,5 +92,7 @@ int main() {
     run(QcomIrisCodecH264,false);
     run(QcomIrisCodecHevc,false);
     run(QcomIrisCodecHevc,true);
+    run(QcomIrisCodecVp9,false);
+    run(QcomIrisCodecVp9,true);
     puts("PASS Gen1 property order, internal buffers, DPB, ETB, FTB and EOS");
 }

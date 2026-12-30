@@ -40,7 +40,7 @@ struct LivePanel {
     bool pairRequested=false;
     bool descriptorRequested=false;
     bool nativeView=false,softwareView=false;
-    bool guardStream=false, preserveSeed=false, tileMode=false, guard120=false;
+    bool guardStream=false, postResize=false, preserveSeed=false, tileMode=false, guard120=false;
     unsigned seedViews=0;
     unsigned guarded=0,retries=0,rescued=0;
     bool blitRequested=false;

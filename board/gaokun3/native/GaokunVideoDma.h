@@ -10,7 +10,6 @@ inline constexpr uint32_t kAperture = 1u << 20, kPage = 4096;
 inline constexpr uint32_t kVideoContext = kAperture/2 + kPage*kVideoBank;
 inline constexpr uint32_t kVideoAttr = kPage + 4*kVideoBank;
 inline constexpr uint32_t kVideoAttr2 = kVideoAttr + 0x800;
-inline constexpr uint32_t kFault = 2u << 16;
 inline constexpr uint32_t kVideoAsid = kVideoBank; // arm_smmu_domain_init_context
 inline constexpr uint32_t kContextFaults = 0xc00001feu; // ArmSmmu4KProgram.c FSR_FAULT
 

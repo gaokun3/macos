@@ -1,0 +1,363 @@
+From: LordCasser <35390821+LordCasser@users.noreply.github.com>
+Subject: [PATCH] perf(metal): lock-free fast path for non-purgeable buffer/texture getters
+
+Adapted from UniXNU-tb710fu patch 0044 (0044-objc-lockfree-nonpurgeable-buffer-contents.patch)
+for NativeMetal@6e484f52 with a C++20 data-race-free immutable snapshot protocol.
+
+Ordinary non-purgeable shared NMV2Buffer instances previously acquired
+NMV2_LOCK_RAW(_purgeLock) on every -contents, -gpuAddress, -gpuResourceID,
+-allocationID, and -allocatedSize call, and ordinary NMV2Texture instances did
+likewise on -gpuAddress, -allocationID, -uniqueIdentifier, and -allocatedSize.
+
+Use a monotonic 3-state atomic _fastGetterState (0=uninit, 1=armed, 2=disabled)
+backed by immutable init-time snapshot fields (_immTokenId, _immGpuVa,
+_immSizeBytes, _immCpuPtr) that are written at most once before releasing state
+1 (either eagerly before publication on all NMV2Buffer construction paths or
+lazily once under _purgeLock on first getter call) and NEVER mutated afterward.
+Purge transitions (Empty/Volatile/_tryPurgeVolatileAtNs:) and in-place UBWC
+backing swaps (_wsUbwcCandidate / nm_v2_swap_tex_to_ubwc_backing) transition
+_fastGetterState to 2 under _purgeLock before mutating _res, leaving _imm*
+untouched so concurrent fast-path readers linearize cleanly at the acquire load
+with zero C++20 data races or torn reads. Kill switch:
+NM_V2_DISABLE_LOCKFREE_GETTERS=1.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -11791,12 +11791,39 @@
+     uint64_t _purgedAllocBytes;
+     uint32_t _childViewPinCount;
+     std::atomic<uint64_t> _purgeGen;
++    uint64_t _immTokenId;
++    uint64_t _immGpuVa;
++    uint64_t _immSizeBytes;
++    void *_immCpuPtr;
++    std::atomic<uint8_t> _fastGetterState; // 0=uninit, 1=armed (immutable _imm* valid), 2=disabled
+     BOOL _backingPurged;
+     BOOL _isArgumentBuffer;
+     uint32_t _trackedAnchorId; // IOSurface buffer wrapper tracked in nm_v2_ubwc_anchor_map().
+ }
+ @property(copy, nullable) NSString *label;
+ @end
++
++static inline BOOL nm_v2_lockfree_getters_enabled(void) {
++    static const BOOL sEnabled = []() -> BOOL {
++        const char *e = getenv("NM_V2_DISABLE_LOCKFREE_GETTERS");
++        return (e && e[0] != '\0' && e[0] != '0') ? NO : YES;
++    }();
++    return sEnabled;
++}
++
++static inline void nm_v2_buf_arm_fast_getters_init(NMV2Buffer *buf) {
++    if (!buf) return;
++    if (!nm_v2_lockfree_getters_enabled()) {
++        buf->_fastGetterState.store(2u, std::memory_order_release);
++        return;
++    }
++    if (buf->_res.token_id == 0ULL) return;
++    buf->_immTokenId = buf->_res.token_id;
++    buf->_immGpuVa = buf->_res.gpu_va;
++    buf->_immSizeBytes = buf->_res.size_bytes;
++    buf->_immCpuPtr = buf->_res.cpu_ptr;
++    buf->_fastGetterState.store(1u, std::memory_order_release);
++}
+ 
+ @interface NMV2Texture : NMV2Object <MTLTexture> {
+ @public
+@@ -11886,6 +11913,10 @@
+     uint64_t _purgedAllocBytes;
+     uint32_t _childViewPinCount;
+     std::atomic<uint64_t> _purgeGen;
++    uint64_t _immTokenId;
++    uint64_t _immGpuVa;
++    uint64_t _immSizeBytes;
++    std::atomic<uint8_t> _fastGetterState; // 0=uninit, 1=armed (immutable _imm* valid), 2=disabled
+     BOOL _backingPurged;
+     BOOL _pinnedParentBuffer;
+     BOOL _pinnedParentTexture;
+@@ -15361,11 +15392,36 @@
+ + (const char *)nmV2ReferenceIOGPUClassName { return "IOGPUMetalBuffer"; }
+ - (id<MTLDevice>)device { return _device; }
+ - (NSUInteger)length { return _length; }
++- (void)_armFastGettersLocked {
++    if (_fastGetterState.load(std::memory_order_relaxed) != 0u) return;
++    if (!nm_v2_lockfree_getters_enabled()) {
++        _fastGetterState.store(2u, std::memory_order_release);
++        return;
++    }
++    if (!_backingPurged && _res.token_id != 0ULL) {
++        _immTokenId = _res.token_id;
++        _immGpuVa = _res.gpu_va;
++        _immSizeBytes = _res.size_bytes;
++        _immCpuPtr = _res.cpu_ptr;
++        _fastGetterState.store(1u, std::memory_order_release);
++    }
++}
+ - (void *)contents {
+-    if ([self storageMode] == MTLStorageModePrivate) return nullptr;
++    if (((_options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift) == MTLStorageModePrivate) {
++        return nullptr;
++    }
++    if (__builtin_expect(_fastGetterState.load(std::memory_order_acquire) == 1u &&
++                         !_isHostImport && _physRange.byteExtent == 0ULL, 1)) {
++        if (__builtin_expect(_immTokenId == 0ULL, 0)) return nullptr;
++        if (__builtin_expect(!_contentsTouched.load(std::memory_order_relaxed), 0)) {
++            _contentsTouched.store(true, std::memory_order_release);
++        }
++        return _immCpuPtr;
++    }
+     NmV2ResourceInfo res{};
+     NMV2_LOCK_RAW(_purgeLock) {
+         if (_backingPurged || _res.token_id == 0) return nullptr;
++        [self _armFastGettersLocked];
+         res = _res;
+     }
+     if (_physRange.byteExtent > 0ULL) {
+@@ -15374,7 +15430,9 @@
+             [st _invalidateShadowRootsOverlappingRange:_physRange];
+         }
+     }
+-    _contentsTouched.store(true, std::memory_order_release);
++    if (!_contentsTouched.load(std::memory_order_relaxed)) {
++        _contentsTouched.store(true, std::memory_order_release);
++    }
+     if (_isHostImport && res.token_id != 0) {
+         NMV2DeviceState *st = nm_v2_state(_device);
+         const uint64_t curEpoch = st ? (st->_cpuDirtyEpoch.load(std::memory_order_acquire) + 1ULL) : 0ULL;
+@@ -15393,16 +15451,40 @@
+     return res.cpu_ptr;
+ }
+ - (uint64_t)gpuAddress {
+-    NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.gpu_va; }
++    if (__builtin_expect(_fastGetterState.load(std::memory_order_acquire) == 1u, 1)) {
++        return _immGpuVa;
++    }
++    NMV2_LOCK_RAW(_purgeLock) {
++        [self _armFastGettersLocked];
++        return _backingPurged ? 0ULL : _res.gpu_va;
++    }
+ }
+ - (MTLResourceID)gpuResourceID {
+-    NMV2_LOCK_RAW(_purgeLock) { return MTLResourceID{_backingPurged ? 0ULL : _res.gpu_va}; }
++    if (__builtin_expect(_fastGetterState.load(std::memory_order_acquire) == 1u, 1)) {
++        return MTLResourceID{_immGpuVa};
++    }
++    NMV2_LOCK_RAW(_purgeLock) {
++        [self _armFastGettersLocked];
++        return MTLResourceID{_backingPurged ? 0ULL : _res.gpu_va};
++    }
+ }
+ - (uint64_t)allocationID {
+-    NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.token_id; }
++    if (__builtin_expect(_fastGetterState.load(std::memory_order_acquire) == 1u, 1)) {
++        return _immTokenId;
++    }
++    NMV2_LOCK_RAW(_purgeLock) {
++        [self _armFastGettersLocked];
++        return _backingPurged ? 0ULL : _res.token_id;
++    }
+ }
+ - (NSUInteger)allocatedSize {
+-    NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0u : (NSUInteger)_res.size_bytes; }
++    if (__builtin_expect(_fastGetterState.load(std::memory_order_acquire) == 1u, 1)) {
++        return (NSUInteger)_immSizeBytes;
++    }
++    NMV2_LOCK_RAW(_purgeLock) {
++        [self _armFastGettersLocked];
++        return _backingPurged ? 0u : (NSUInteger)_res.size_bytes;
++    }
+ }
+ - (MTLCPUCacheMode)cpuCacheMode {
+     return (MTLCPUCacheMode)((_options & MTLResourceCPUCacheModeMask) >> MTLResourceCPUCacheModeShift);
+@@ -15978,6 +16060,7 @@
+             if (outGen) *outGen = curGen;
+             return NO;
+         }
++        _fastGetterState.store(2u, std::memory_order_release);
+         _purgedAllocBytes = _res.size_bytes ? _res.size_bytes : (uint64_t)_length;
+         toDestroy = _res;
+         _res = NmV2ResourceInfo{};
+@@ -16007,6 +16090,7 @@
+         BOOL untrack = NO;
+         uint64_t newGen = 0ULL;
+         NMV2_LOCK_RAW(_purgeLock) {
++            _fastGetterState.store(2u, std::memory_order_release);
+             prev = nm_v2_effective_purge_state(_purgeableState, _backingPurged);
+             if (![self _isPurgeableEligibleLocked]) {
+                 _purgeableState = MTLPurgeableStateNonVolatile;
+@@ -16038,6 +16122,7 @@
+         MTLPurgeableState prev = MTLPurgeableStateNonVolatile;
+         BOOL track = NO;
+         NMV2_LOCK_RAW(_purgeLock) {
++            _fastGetterState.store(2u, std::memory_order_release);
+             prev = nm_v2_effective_purge_state(_purgeableState, _backingPurged);
+             if (!_backingPurged) {
+                 _purgeableState = MTLPurgeableStateVolatile;
+@@ -16870,8 +16955,27 @@
+ - (NSUInteger)iosurfacePlane { return _iosurfacePlane; }
+ - (NSUInteger)bufferOffset { return _bufferOffset; }
+ - (NSUInteger)bufferBytesPerRow { return _iosurfaceShadowRoot ? ((_iosurfaceShadowRoot->_rotMode != 0u) ? _bytesPerRow : _iosurfaceShadowRoot->_origBpr) : (_isBufferShadow ? _bufShadowOrigBpr : _bytesPerRow); }
++- (void)_armFastGettersLocked {
++    if (_fastGetterState.load(std::memory_order_relaxed) != 0u) return;
++    if (!nm_v2_lockfree_getters_enabled() || _wsUbwcCandidate) {
++        _fastGetterState.store(2u, std::memory_order_release);
++        return;
++    }
++    if (!_backingPurged && _res.token_id != 0ULL) {
++        _immTokenId = _res.token_id;
++        _immGpuVa = _res.gpu_va;
++        _immSizeBytes = _res.size_bytes;
++        _fastGetterState.store(1u, std::memory_order_release);
++    }
++}
+ - (uint64_t)gpuAddress {
+-    NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.gpu_va; }
++    if (__builtin_expect(_fastGetterState.load(std::memory_order_acquire) == 1u, 1)) {
++        return _immGpuVa;
++    }
++    NMV2_LOCK_RAW(_purgeLock) {
++        [self _armFastGettersLocked];
++        return _backingPurged ? 0ULL : _res.gpu_va;
++    }
+ }
+ static inline void nm_v2_track_tex_anchor(NMV2Texture *tex, uint32_t anchorId, BOOL isLinear) {
+     if (!tex || anchorId == 0u) return;
+@@ -17078,14 +17182,32 @@
+     return MTLResourceID{(uint64_t)slot};
+ }
+ - (uint64_t)allocationID {
+-    NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0ULL : _res.token_id; }
++    if (__builtin_expect(_fastGetterState.load(std::memory_order_acquire) == 1u, 1)) {
++        return _immTokenId;
++    }
++    NMV2_LOCK_RAW(_purgeLock) {
++        [self _armFastGettersLocked];
++        return _backingPurged ? 0ULL : _res.token_id;
++    }
+ }
+ - (uint64_t)uniqueIdentifier {
+-    NMV2_LOCK_RAW(_purgeLock) { return (!_backingPurged && _res.token_id) ? _res.token_id : _globalTraceObjectID; }
++    if (__builtin_expect(_fastGetterState.load(std::memory_order_acquire) == 1u, 1)) {
++        return _immTokenId ? _immTokenId : _globalTraceObjectID;
++    }
++    NMV2_LOCK_RAW(_purgeLock) {
++        [self _armFastGettersLocked];
++        return (!_backingPurged && _res.token_id) ? _res.token_id : _globalTraceObjectID;
++    }
+ }
+ - (NSUInteger)resourceIndex { return 0; }
+ - (NSUInteger)allocatedSize {
+-    NMV2_LOCK_RAW(_purgeLock) { return _backingPurged ? 0u : (NSUInteger)_res.size_bytes; }
++    if (__builtin_expect(_fastGetterState.load(std::memory_order_acquire) == 1u, 1)) {
++        return (NSUInteger)_immSizeBytes;
++    }
++    NMV2_LOCK_RAW(_purgeLock) {
++        [self _armFastGettersLocked];
++        return _backingPurged ? 0u : (NSUInteger)_res.size_bytes;
++    }
+ }
+ - (MTLCPUCacheMode)cpuCacheMode { return _desc ? _desc.cpuCacheMode : MTLCPUCacheModeDefaultCache; }
+ - (MTLStorageMode)storageMode {
+@@ -17168,6 +17290,7 @@
+             if (outGen) *outGen = curGen;
+             return NO;
+         }
++        _fastGetterState.store(2u, std::memory_order_release);
+         _purgedAllocBytes = _res.size_bytes;
+         toDestroy = _res;
+         _res = NmV2ResourceInfo{};
+@@ -17212,6 +17335,7 @@
+         BOOL untrack = NO;
+         uint64_t newGen = 0ULL;
+         NMV2_LOCK_RAW(_purgeLock) {
++            _fastGetterState.store(2u, std::memory_order_release);
+             prev = nm_v2_effective_purge_state(_purgeableState, _backingPurged);
+             if (![self _isPurgeableEligibleLocked]) {
+                 _purgeableState = MTLPurgeableStateNonVolatile;
+@@ -17256,6 +17380,7 @@
+         MTLPurgeableState prev = MTLPurgeableStateNonVolatile;
+         BOOL track = NO;
+         NMV2_LOCK_RAW(_purgeLock) {
++            _fastGetterState.store(2u, std::memory_order_release);
+             prev = nm_v2_effective_purge_state(_purgeableState, _backingPurged);
+             if (!_backingPurged) {
+                 _purgeableState = MTLPurgeableStateVolatile;
+@@ -18897,6 +19022,7 @@
+     view->_gpuReadOnly = _gpuReadOnly;
+     view->_isImmutableGpuRo = _isImmutableGpuRo;
+     view->_wsUbwcCandidate = _wsUbwcCandidate;
++    if (view->_wsUbwcCandidate) view->_fastGetterState.store(2u, std::memory_order_release);
+ 
+     uint8_t childSwiz[4]{};
+     nm_v2_init_swizzle_from_channels(swizzle, childSwiz);
+@@ -18975,6 +19101,7 @@
+     view->_gpuReadOnly = _gpuReadOnly;
+     view->_isImmutableGpuRo = _isImmutableGpuRo;
+     view->_wsUbwcCandidate = _wsUbwcCandidate;
++    if (view->_wsUbwcCandidate) view->_fastGetterState.store(2u, std::memory_order_release);
+     memcpy(view->_swizzle, _swizzle, sizeof(view->_swizzle));
+     return view;
+ }
+@@ -19623,6 +19750,7 @@
+     buf->_heap = self;
+     buf->_heapOffset = (NSUInteger)off;
+     buf->_heapAllocSize = alignedSize;
++    nm_v2_buf_arm_fast_getters_init(buf);
+     if (NMV2DeviceState *hst = nm_v2_state(_device)) {
+         [hst _registerBufferVa:info.gpu_va length:length res:info owner:buf];
+     }
+@@ -27119,6 +27247,7 @@
+     if (!tex) return;
+     uint32_t oldSlot = 0u;
+     NMV2_LOCK_RAW(tex->_purgeLock) {
++        tex->_fastGetterState.store(2u, std::memory_order_release);
+         if (saveLinearRoot) {
+             tex->_retiredWsLinearRoot = tex->_iosurfaceRoot;
+             tex->_iosurfaceRoot = newCompRoot;
+@@ -43545,6 +43674,7 @@
+                 buf->_smallSliceAllocSize = allocBytes;
+                 buf->_length = length;
+                 buf->_options = options;
++                nm_v2_buf_arm_fast_getters_init(buf);
+                 [st _registerBufferVa:viewInfo.gpu_va length:length res:viewInfo owner:buf];
+                 return buf;
+             }
+@@ -43630,6 +43760,7 @@
+         buf->_options = options;
+         buf->_ownedPoolEpoch = poolEpoch;
+         buf->_ownedPoolBucketBytes = bucketBytes;
++        nm_v2_buf_arm_fast_getters_init(buf);
+         [st _registerBufferVa:info.gpu_va length:length res:info owner:buf];
+         return buf;
+     }
+@@ -43667,6 +43798,7 @@
+     buf->_res = info;
+     buf->_length = length;
+     buf->_options = options;
++    nm_v2_buf_arm_fast_getters_init(buf);
+     [st _registerBufferVa:info.gpu_va length:length res:info owner:buf];
+     return buf;
+ }
+@@ -43804,6 +43936,7 @@
+     // Preserve caller-requested RO semantics even when sharing an enclosing RW root (#125 §1.3).
+     buf->_isGpuRo = wantRo || (root->_gpuAccessMask == 1u);
+     buf->_physRange = nm_v2_make_phys_range(0u, 0ULL, (uint64_t)(uintptr_t)pointer, 0ULL, (uint64_t)length);
++    nm_v2_buf_arm_fast_getters_init(buf);
+     if (st->_ioSurfaceRootCond && st->_liveHostImportAnchors) {
+         NMV2HostImportLeaseAnchor *anchor = [[NMV2HostImportLeaseAnchor alloc] init];
+         anchor->_owner = buf;
+@@ -43949,6 +44082,7 @@
+         (uint64_t)surfAddr,
+         0ULL,
+         (uint64_t)allocSize);
++    nm_v2_buf_arm_fast_getters_init(buf);
+     [st _invalidateShadowRootsOverlappingRange:buf->_physRange];
+     [st _registerBufferVa:activeInfo.gpu_va length:(uint64_t)allocSize res:activeInfo owner:buf];
+     ctorAnchorGuard.commitToBuf(buf);
+@@ -45903,6 +46037,7 @@
+                 tex->_layout = NM_LAYOUT_UBWC_4;
+             } else if (wsUbwcDeferCandidate) {
+                 tex->_wsUbwcCandidate = YES;
++                tex->_fastGetterState.store(2u, std::memory_order_release);
+                 tex->_nonNativeScanout = (!nativeSize && !nm_v2_is_window_server_proc());
+             }
+             nm_v2_init_swizzle_from_channels(desc.swizzle, tex->_swizzle);

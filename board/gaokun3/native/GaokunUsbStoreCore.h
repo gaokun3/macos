@@ -237,10 +237,11 @@ inline bool executeMscSync(SyncCmdFn &&runSync,
 //   - CB0..CB99   : firmware/legacy platform banks
 //   - CB100       : GaokunCover / usb2-mp + PR #9 external USB-C
 //   - CB101..103  : Iris data, Iris firmware and ADSP
+//   - CB104       : GaokunSlpi FastRPC (compute-cb@1, SID 0x0521)
 //   - CB120..127  : firmware-active high banks (CB121..123, CB126 display/MP)
 constexpr uint32_t kCbCover = 100;
 constexpr uint32_t kCbIris = 101;
-constexpr uint32_t kUsbStoreCbFirst = 104;
+constexpr uint32_t kUsbStoreCbFirst = 105;
 constexpr uint32_t kUsbStoreCbLast = 119;
 constexpr uint32_t kAppsSmmuFaultBits = 0xC00001FEU;
 
@@ -263,7 +264,7 @@ inline int usbRoute(uint32_t sid, uint32_t count, const uint32_t *smr, const uin
     return int(slot);
 }
 
-// Select an unused non-secure Stage-1 fault bank in [104, 119] on SC8280XP
+// Select an unused non-secure Stage-1 fault bank in [105, 119] on SC8280XP
 // APPS_SMMU. Matches the real hardware idle bank signature (CBAR TYPE==2,
 // VMID==0, SCTLR.M==0, non-RAZ/WI bank registers, zero pending faults) while
 // excluding any bank targeted by an active S2CR or nested CBAR (TYPE==3).

@@ -37,5 +37,8 @@ Build-time dependencies declared in `pins/sources.lock.toml` are fetched separat
 - `lenzhang/UniXNU-xiaomipad8pro` — Dbuf cancellation model from PianoVideoVTHost.cpp at db63836a (BSD-2-Clause-Patent, copyright 2026 Leo Zhang)
 - `gaokun3/linux` — A690 register protection, SC8280XP clocks, VPU2 and HFI Gen1 (GPL-2.0, pinned at fc0dc32e)
 - `UniXNU/UniXNU-sm8550-common` — `Sm8550VideoCc.c` and its header at e595ea04, adapted to SC8280XP by the video clock patch (GPL-2.0-only). The build applies the patch to a private copy.
+- `yzddmr6/onepluspad-2pro-macos` at 7e6ee045 — XNU NECP signing identifier matching (APSL-2.0, copyright 2026 bigshezhang).
+- `yzddmr6/onepluspad-2pro-macos` at 7e6ee045 — Sm8750VideoVTEncoder.h reference picture tracking (BSD-2-Clause-Patent, copyright 2026 OnePlus Pad 2 Pro macOS Port Contributors).
+- `GuangYiDing/OPPO-Pad-Mini-macOS-Release` at 6c9074a0, board/opd2515/package/qcom_iris/kernel/VtWire.h and VtHost.cpp — AVE property lists, DPB reporting and coded-frame padding (BSD-2-Clause-Patent, copyright 2026 UniXNU contributors). Adapted for the Gaokun Gen1 host.
 - `UniXNU/QcomIris` — IOVA, live ArmSmmu4K mappings, VPU bootstrap, shared HFI queues, decoder-only VT host and tests at 3944d594 (GPL-2.0-only). The Gen2 commands are excluded.
 - `UniXNU/UniXNU-sheng` — video memory and cache helpers from `package/VideoProbe.cpp` at d2e65cc1 (BSD-2-Clause-Patent), clock test model in `package/tests/video_platform.c` (GPL-2.0-only).

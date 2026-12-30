@@ -2,6 +2,7 @@
 // Single ring, A6xx SQE. Follows Linux a6xx_hw_init and Pipa cpStart.
 // Called only by a platform owner, never by the offline boot-arg path.
 #include "GaokunCp.h"
+#include "GaokunGpuIfpc.h"
 
 namespace gaokun {
 namespace {
@@ -36,6 +37,7 @@ Failure startCp(Device &d, Cp &cp, const CpPlatform &p) {
     auto *base = static_cast<uint8_t *>(d.in.command.cpu);
     auto *scratch = reinterpret_cast<volatile uint32_t *>(base + (scratchVa - ringVa));
     auto *fence = reinterpret_cast<volatile uint32_t *>(base + (fenceVa - ringVa));
+    auto *pwrup = reinterpret_cast<volatile uint32_t *>(base + (pwrupVa - ringVa));
     auto *sqe = reinterpret_cast<volatile uint32_t *>(base + (sqeVa - ringVa));
     d.step = Step::CpPrepare;
     if (unhealthy() || gk_encode(&cp.batch)) return stop(-20);
@@ -58,8 +60,15 @@ Failure startCp(Device &d, Cp &cp, const CpPlatform &p) {
         ring.readPointer() || cache.publish(cache.cookie, fence, 4096) ||
         io.barrier(io.cookie)) return stop(-24);
     d.step = Step::CpInit;
+    uint64_t pwrupIova = 0;
+    if (A690GmuEnableIfpc) {
+        if (ifpc::buildA690PwrupReglist(io.read32, io.cookie, pwrup, 4096) ||
+            cache.publish(cache.cookie, pwrup, 4096) || io.barrier(io.cookie) || unhealthy())
+            return stop(-25);
+        pwrupIova = pwrupVa;
+    }
     if (unhealthy() || io.write32(io.cookie, sqeCtl, 1) || io.barrier(io.cookie)) return stop(-25);
-    const NativeAdrenoCpInitConfig cfg{sqeVa, 0, 1, 6};
+    const NativeAdrenoCpInitConfig cfg{sqeVa, pwrupIova, 1, 6};
     if (unhealthy() || cp.init.run(&io, &ring, &cfg, &cp.initFence) || !cp.initFence)
         return stop(-26);
     d.cpSubmissions = ring.submissions();

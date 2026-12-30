@@ -2,17 +2,30 @@
 // CACHE_FLUSH_TS only signals progress. WaitFence always rechecks the CP
 // timestamp and takes the normal Submit::wait path for reference retirement.
 #include <kern/clock.h>
+#include <mach/mach_time.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <kern/cpu_data.h>
 #include <IOKit/IOLib.h>
+#include "GaokunGpuAppUsage.h"
 #if GK3_DISPLAY_IRQ
 #include "GaokunDisplayWake.inc"
 #endif
 
 namespace {
 uint32_t flushEpoch, sleeping, wakeCount, elapsedCount, raceCount;
+uint64_t flushLastTicks;
+const volatile uint32_t *flushFenceWord;
+gaokun::appusage::CompletionLog flushCompletionLog{};
 void signalFlush() {
+    const uint64_t ticks = mach_absolute_time();
+    __atomic_store_n(&flushLastTicks, ticks, __ATOMIC_RELEASE);
+    const volatile uint32_t *fw = __atomic_load_n(&flushFenceWord, __ATOMIC_ACQUIRE);
+    if (fw) {
+        __asm__ volatile("dsb ld" ::: "memory");
+        const uint32_t doneFence = *fw;
+        if (doneFence) flushCompletionLog.record(doneFence, ticks);
+    }
     __atomic_add_fetch(&flushEpoch,1u,__ATOMIC_RELEASE);
 #if GK3_DISPLAY_IRQ
     signalPanel(false);
@@ -22,6 +35,23 @@ void signalFlush() {
 }
 }
 extern "C" uint32_t gaokun_flush_epoch(void);
+extern "C" uint64_t gaokun_flush_last_ticks(void);
+extern "C" void gaokun_flush_set_fence_word(const volatile uint32_t *);
+extern "C" bool gaokun_flush_lookup_fence(uint32_t, uint32_t *, uint64_t *);
+extern "C" uint64_t gaokun_flush_last_ticks(void) {
+    return __atomic_load_n(&flushLastTicks, __ATOMIC_ACQUIRE);
+}
+extern "C" void gaokun_flush_set_fence_word(const volatile uint32_t *ptr) {
+    __atomic_store_n(&flushFenceWord, ptr, __ATOMIC_RELEASE);
+}
+extern "C" bool gaokun_flush_lookup_fence(uint32_t targetFence, uint32_t *outRecFence, uint64_t *outTicks) {
+    uint32_t rec = 0u;
+    uint64_t ticks = 0ULL;
+    if (!flushCompletionLog.lookupUpperBound(targetFence, rec, ticks)) return false;
+    if (outRecFence) *outRecFence = rec;
+    if (outTicks) *outTicks = ticks;
+    return true;
+}
 #if GK3_MAIN
 extern "C" bool gaokun_can_await_flush(void);
 extern "C" bool gaokun_can_await_flush(void) {

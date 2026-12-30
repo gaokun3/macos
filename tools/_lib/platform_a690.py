@@ -244,6 +244,112 @@ def port(t):
             .replace("A650", "A690")
             .replace("PIPA_A690", "GAOKUN_A690")
         )
+        if ext == ".h":
+            require("A690GmuPowerGx(" in txt, "A690GmuPowerGx not found in .h")
+            txt = txt.replace(
+                "A690GmuStatus A690GmuPowerGx(",
+                "extern unsigned A690GmuEnableIfpc;\n"
+                "A690GmuStatus A690GmuOobGpuSet(A690GmuDevice *d, uint32_t *was_off, uint32_t *polls_out);\n"
+                "A690GmuStatus A690GmuOobGpuClear(A690GmuDevice *d);\n"
+                "A690GmuStatus A690GmuPowerGx(",
+                1,
+            )
+        else:
+            require(
+                "GMU_PWR_COL_INTER_FRAME_CTRL = 0x50c0, GMU_RPMH_CTRL = 0x50e8," in txt,
+                "GMU_PWR_COL_INTER_FRAME_CTRL anchor missing",
+            )
+            txt = txt.replace(
+                "GMU_PWR_COL_INTER_FRAME_CTRL = 0x50c0, GMU_RPMH_CTRL = 0x50e8,",
+                "GMU_PWR_COL_INTER_FRAME_CTRL = 0x50c0, GMU_PWR_COL_INTER_FRAME_HYST = 0x50c1, GMU_RPMH_CTRL = 0x50e8,",
+                1,
+            )
+            require("1, 1, 1, 0x9c40400u};" in txt, "Phase 5 INTER_FRAME_CTRL anchor missing")
+            txt = txt.replace(
+                "1, 1, 1, 0x9c40400u};",
+                "1, 1, 1, A690GmuEnableIfpc ? 0x9c40403u : 0x9c40400u};",
+                1,
+            )
+            phase5_write = (
+                "        for (unsigned i = 0; i < sizeof regs / sizeof regs[0]; ++i)\n"
+                "            if (core_write(d, regs[i], values[i], r)) {status = A690GmuIoError; goto failed;}"
+            )
+            require(phase5_write in txt, "Phase 5 write loop anchor missing")
+            txt = txt.replace(
+                phase5_write,
+                "        if (A690GmuEnableIfpc) {\n"
+                "            if (core_write(d, GMU_PWR_COL_INTER_FRAME_HYST, 0x000a1680u, r)) {status = A690GmuIoError; goto failed;}\n"
+                "        }\n"
+                + phase5_write,
+                1,
+            )
+            phase5_read = (
+                "        for (unsigned i = 0; i < sizeof regs / sizeof regs[0]; ++i) {\n"
+                "            if (core_read(d, regs[i], &value, r)) {status = A690GmuIoError; goto failed;}\n"
+                "            if (value != values[i]) {status = A690GmuStateMismatch; goto failed;}\n"
+                "        }"
+            )
+            require(phase5_read in txt, "Phase 5 readback loop anchor missing")
+            txt = txt.replace(
+                phase5_read,
+                phase5_read
+                + "\n        if (A690GmuEnableIfpc) {\n"
+                "            if (core_read(d, GMU_PWR_COL_INTER_FRAME_HYST, &value, r)) {status = A690GmuIoError; goto failed;}\n"
+                "            if (value != 0x000a1680u) {status = A690GmuStateMismatch; goto failed;}\n"
+                "        }",
+                1,
+            )
+            require("A690GmuStatus A690GmuPowerGx(" in txt, "A690GmuPowerGx not found in .c")
+            txt = txt.replace(
+                "A690GmuStatus A690GmuPowerGx(",
+                "unsigned A690GmuEnableIfpc = 0;\n"
+                "#define OOB_GPU_CLEAR_REQUEST 31\n"
+                "A690GmuStatus A690GmuOobGpuSet(A690GmuDevice *d, uint32_t *was_off, uint32_t *polls_out) {\n"
+                "    if (was_off) *was_off = 0;\n"
+                "    if (polls_out) *polls_out = 0;\n"
+                "    if (!d) return A690GmuArgument;\n"
+                "    if (d->poisoned) return A690GmuPoisoned;\n"
+                "    if (!d->startup.completed) return A690GmuStateMismatch;\n"
+                "    A690GmuResult io = {0};\n"
+                "    uint32_t st = 0, info = 0;\n"
+                "    if (core_read(d, GMU_SPTPRAC_PWR_CLK_STATUS, &st, &io)) return A690GmuIoError;\n"
+                "    if (was_off) *was_off = (st & GX_OFF_BITS) ? 1u : 0u;\n"
+                "    if (core_read(d, GMU_GMU2HOST_INTR_INFO, &info, &io)) return A690GmuIoError;\n"
+                "    if (info & CM3_FATAL) return A690GmuFault;\n"
+                "    if (info & (1u << OOB_GPU_SET_ACK)) return A690GmuStateMismatch;\n"
+                "    uint64_t start = 0, now = 0;\n"
+                "    if (d->services.now_us(d->services.cookie, &start)) return A690GmuClockError;\n"
+                "    if (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << OOB_GPU_SET_REQUEST, &io) || d->io.barrier(d->io.cookie)) return A690GmuIoError;\n"
+                "    A690GmuStatus status = A690GmuTimeout;\n"
+                "    for (unsigned p = 1; p <= 2000; ++p) {\n"
+                "        if (core_read(d, GMU_GMU2HOST_INTR_INFO, &info, &io)) return A690GmuIoError;\n"
+                "        if (polls_out) *polls_out = p;\n"
+                "        if (info & CM3_FATAL) return A690GmuFault;\n"
+                "        if (info & (1u << OOB_GPU_SET_ACK)) { status = A690GmuSuccess; break; }\n"
+                "        if (d->services.now_us(d->services.cookie, &now) || now < start) return A690GmuClockError;\n"
+                "        if (now - start >= 10000) break;\n"
+                "        if (d->services.wait_us(d->services.cookie, p <= 20 ? 5u : 50u)) return A690GmuClockError;\n"
+                "    }\n"
+                "    if (core_write(d, GMU_GMU2HOST_INTR_CLR, 1u << OOB_GPU_SET_ACK, &io) || d->io.barrier(d->io.cookie)) return A690GmuIoError;\n"
+                "    if (status != A690GmuSuccess) return status;\n"
+                "    if (core_read(d, GMU_SPTPRAC_PWR_CLK_STATUS, &st, &io)) return A690GmuIoError;\n"
+                "    if (st & GX_OFF_BITS) return A690GmuStateMismatch;\n"
+                "    return A690GmuSuccess;\n"
+                "}\n"
+                "A690GmuStatus A690GmuOobGpuClear(A690GmuDevice *d) {\n"
+                "    if (!d) return A690GmuArgument;\n"
+                "    if (d->poisoned) return A690GmuPoisoned;\n"
+                "    if (!d->startup.completed) return A690GmuStateMismatch;\n"
+                "    A690GmuResult io = {0};\n"
+                "    uint32_t info = 0;\n"
+                "    if (core_read(d, GMU_GMU2HOST_INTR_INFO, &info, &io)) return A690GmuIoError;\n"
+                "    if (info & CM3_FATAL) return A690GmuFault;\n"
+                "    if (core_write(d, GMU_HOST2GMU_INTR_SET, 1u << OOB_GPU_CLEAR_REQUEST, &io) || d->io.barrier(d->io.cookie)) return A690GmuIoError;\n"
+                "    return A690GmuSuccess;\n"
+                "}\n"
+                "A690GmuStatus A690GmuPowerGx(",
+                1,
+            )
         (t / ("A690Gmu" + ext)).write_text(
             "/* Gaokun3 SC8280XP port of xVanTuring/UniXNU-pipa. */\n" + txt
         )

@@ -238,6 +238,7 @@ static bool desktopTask() {
 extern "C" unsigned gaokun_ttbr_mode(void);
 extern "C" IOReturn gaokun_create_process_vm(void **,NativeAdrenoVm **);
 extern "C" IOReturn gaokun_destroy_process_vm(void *);
+extern "C" void gaokun_quarantine_process_vm(void *);
 // Per-process pagetable (gpu-ttbr=1/2): every non-desktop process gets its own
 // isolated NativeAdrenoVm + ASID + full 3.5 GiB VA window with no slot cap.
 // Legacy gk-apps=1/2: shared-VM fallback with 12 slots.
@@ -434,7 +435,7 @@ static bool appTask() {
         require(sh.count(sub_sig) == 1, "Submit.h submit sig changed")
         sh = sh.replace(sub_sig, (
             "    IOReturn ensureTable(NativeAdrenoVm *target,const NativeAdrenoRingClock *clock,bool immediate=false);\n"
-            "    void forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingClock *clock);\n"
+            "    bool forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingClock *clock);\n"
             "    IOReturn submit(const NativeAdrenoSubmitBuffer *,size_t,uint32_t queue,\n"
             "        uint32_t *fence,const gkcache::Plan *plan=nullptr,NativeAdrenoVm *jobVm=nullptr,const NativeAdrenoRingClock *clock=nullptr);"
         ), 1)
@@ -495,8 +496,11 @@ static bool appTask() {
             "    table_vm_=target;\n"
             "    return kIOReturnSuccess;\n"
             "}\n"
-            "void NativeAdrenoSubmit::forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingClock *clock)\n{\n"
-            "    if(vm && vm!=vm_ && table_vm_==vm){if(!ensureTable(vm_,clock,true) && clock)(void)ring_->wait(ring_->lastSubmitted(),clock,500000,nullptr);}\n"
+            "bool NativeAdrenoSubmit::forgetVm(NativeAdrenoVm *vm,const NativeAdrenoRingClock *clock)\n{\n"
+            "    if(!vm || vm==vm_ || table_vm_!=vm)return true;\n"
+            "    if(ensureTable(vm_,clock,true)!=kIOReturnSuccess)return false;\n"
+            "    if(clock && ring_->wait(ring_->lastSubmitted(),clock,500000,nullptr)!=NativeAdrenoRingFenceComplete)return false;\n"
+            "    return true;\n"
             "}\n"
             "IOReturn NativeAdrenoSubmit::release(Job &job)\n{\n"
             "    NativeAdrenoVm *avm=job.vm?job.vm:vm_;\n"
@@ -656,8 +660,9 @@ static bool appTask() {
         close_new = (
             "            if(kernel_)g.kernel_client=false;\n"
             "            else if(perProc_) {\n"
-            "                if(g.submit)g.submit->forgetVm(procVmObj_,&g.clock);\n"
-            "                (void)gaokun_destroy_process_vm(procVm_);\n"
+            "                const bool switchedOff=!g.submit || g.submit->forgetVm(procVmObj_,&g.clock);\n"
+            "                if(!switchedOff)gaokun_quarantine_process_vm(procVm_);\n"
+            "                else (void)gaokun_destroy_process_vm(procVm_);\n"
             "                procVm_=nullptr;procVmObj_=nullptr;perProc_=false;\n"
             "            } else if(slot_<NativeAdrenoMaxClients)g.slots[slot_]=false;"
         )
@@ -722,7 +727,514 @@ static bool appTask() {
         require(pc.count(pace_old) == 1, "Publish.cpp beforeSubmit anchor changed")
         pc = pc.replace(pace_old, pace_new, 1)
 
+        # --- Per-Process GPU Accounting (S1-a: IOUserClientCreator + OSSerializer AppUsage + coalition gpu_time) ---
+        # 5) NativeAdrenoSubmit.h/.cpp: non-overlapping RingTimeline + FIFO retireCompleted() + detachAccounting()
+        sh = (ring / "NativeAdrenoSubmit.h").read_text()
+        sh_inc = '#include "NativeAdrenoVm.h"'
+        require(sh.count(sh_inc) == 1, "Submit.h Vm include changed")
+        sh = sh.replace(sh_inc, sh_inc + '\n#include "GaokunGpuAppUsage.h"', 1)
+        sh_job = "        NativeAdrenoVm *vm=nullptr;"
+        require(sh.count(sh_job) == 1, "Submit.h Job::vm changed")
+        sh = sh.replace(sh_job, (
+            "        NativeAdrenoVm *vm=nullptr;\n"
+            "        uint64_t submit_ns=0;\n"
+            "        gaokun::appusage::ClientSlot *accounting=nullptr;\n"
+            "        uint64_t accounting_gen=0;"
+        ), 1)
+        sh_tvm = "    NativeAdrenoVm *table_vm_=nullptr;"
+        require(sh.count(sh_tvm) == 1, "Submit.h table_vm_ changed")
+        sh = sh.replace(sh_tvm, (
+            "    NativeAdrenoVm *table_vm_=nullptr;\n"
+            "    gaokun::appusage::RingTimeline timeline_{};"
+        ), 1)
+        sh_sub = (
+            "    IOReturn submit(const NativeAdrenoSubmitBuffer *,size_t,uint32_t queue,\n"
+            "        uint32_t *fence,const gkcache::Plan *plan=nullptr,NativeAdrenoVm *jobVm=nullptr,const NativeAdrenoRingClock *clock=nullptr);"
+        )
+        require(sh.count(sh_sub) == 1, "Submit.h per-proc submit sig changed")
+        sh = sh.replace(sh_sub, (
+            "    IOReturn retireUpTo(uint32_t completedFence);\n"
+            "    void detachAccounting(const gaokun::appusage::ClientSlot *acct,uint64_t gen) {\n"
+            "        for(auto &j:jobs_)if(j.accounting==acct && j.accounting_gen==gen){j.accounting=nullptr;j.accounting_gen=0;}\n"
+            "    }\n"
+            "    IOReturn submit(const NativeAdrenoSubmitBuffer *,size_t,uint32_t queue,\n"
+            "        uint32_t *fence,const gkcache::Plan *plan=nullptr,NativeAdrenoVm *jobVm=nullptr,const NativeAdrenoRingClock *clock=nullptr,\n"
+            "        gaokun::appusage::ClientSlot *acct=nullptr,uint64_t acctGen=0);"
+        ), 1)
+        (ring / "NativeAdrenoSubmit.h").write_text(sh)
+
+        sc = (ring / "NativeAdrenoSubmit.cpp").read_text()
+        sc_inc = 'extern "C" void gaokun_perproc_note_submit(void);\n'
+        require(sc.count(sc_inc) == 1, "Submit.cpp perproc include changed")
+        sc = sc.replace(sc_inc, (
+            sc_inc
+            + "#include <kern/clock.h>\n"
+            + 'extern "C" bool gaokun_flush_lookup_fence(uint32_t,uint32_t *,uint64_t *);\n'
+        ), 1)
+        sc_sub_hdr = (
+            "IOReturn NativeAdrenoSubmit::submit(const NativeAdrenoSubmitBuffer *buffers,size_t count,\n"
+            "    uint32_t queue,uint32_t *fence,const gkcache::Plan *plan,NativeAdrenoVm *jobVm,const NativeAdrenoRingClock *clock)\n{"
+        )
+        require(sc.count(sc_sub_hdr) == 1, "Submit.cpp per-proc submit header changed")
+        sc = sc.replace(sc_sub_hdr, (
+            "IOReturn NativeAdrenoSubmit::submit(const NativeAdrenoSubmitBuffer *buffers,size_t count,\n"
+            "    uint32_t queue,uint32_t *fence,const gkcache::Plan *plan,NativeAdrenoVm *jobVm,const NativeAdrenoRingClock *clock,\n"
+            "    gaokun::appusage::ClientSlot *acct,uint64_t acctGen)\n{"
+        ), 1)
+        sc_kick = "    if(!status)status=ring_->submitFramed(words,word_count,&value);"
+        require(sc.count(sc_kick) == 1, "Submit.cpp submitFramed kick anchor changed")
+        sc = sc.replace(sc_kick, (
+            "    uint64_t submitNs=0;\n"
+            "    if(!status) {\n"
+            "        absolutetime_to_nanoseconds(mach_absolute_time(),&submitNs);\n"
+            "        status=ring_->submitFramed(words,word_count,&value);\n"
+            "    }"
+        ), 1)
+        sc_job_ok = "    job->count=handle_count;job->fence=value;job->queue=queue;job->active=true;job->vm=avm;job->vm_next=avm->nextHandle();"
+        require(sc.count(sc_job_ok) == 1, "Submit.cpp job record anchor changed")
+        sc = sc.replace(sc_job_ok, (
+            sc_job_ok + "\n"
+            "    job->submit_ns=submitNs;job->accounting=acct;job->accounting_gen=acctGen;"
+        ), 1)
+        sc_wait_nojob_old = (
+            "        if(passed==NativeAdrenoRingFenceTimeout) {\n"
+            "            ++stats_.timeouts;\n"
+            "            native_adreno_fence_wait[1]=native_adreno_fence_wait[1]+1;native_adreno_fence_wait[2]=fence;native_adreno_fence_wait[3]=observed;\n"
+            "            native_adreno_fence_wait[4]=ring_->lastSubmitted();native_adreno_fence_wait[5]=ring_->completedFence();\n"
+            "            noteStall(observed,clock);\n"
+            "            return kIOReturnTimeout;\n"
+            "        }\n"
+            "        return kIOReturnSuccess;\n"
+            "    }"
+        )
+        sc_wait_nojob_new = (
+            "        if(passed==NativeAdrenoRingFenceTimeout) {\n"
+            "            ++stats_.timeouts;\n"
+            "            native_adreno_fence_wait[1]=native_adreno_fence_wait[1]+1;native_adreno_fence_wait[2]=fence;native_adreno_fence_wait[3]=observed;\n"
+            "            native_adreno_fence_wait[4]=ring_->lastSubmitted();native_adreno_fence_wait[5]=ring_->completedFence();\n"
+            "            noteStall(observed,clock);\n"
+            "            return kIOReturnTimeout;\n"
+            "        }\n"
+            "        return retireUpTo(observed?observed:fence);\n"
+            "    }"
+        )
+        require(sc.count(sc_wait_nojob_old) == 1, "Submit.cpp wait(!job) anchor changed")
+        sc = sc.replace(sc_wait_nojob_old, sc_wait_nojob_new, 1)
+        sc_wait_job_old = (
+            "    IOReturn status=release(*job);\n"
+            "    if(status)return status;\n"
+            "    ++stats_.completed;\n"
+            "    return kIOReturnSuccess;\n}"
+        )
+        sc_wait_job_new = "    return retireUpTo(observed?observed:fence);\n}"
+        require(sc.count(sc_wait_job_old) == 1, "Submit.cpp wait(job) anchor changed")
+        sc = sc.replace(sc_wait_job_old, sc_wait_job_new, 1)
+        sc_retire_old = (
+            "IOReturn NativeAdrenoSubmit::retireCompleted()\n{\n"
+            "    if(!attached_ || poisoned_)return kIOReturnNotReady;\n"
+            "    for(auto &job:jobs_) {\n"
+            "        if(!job.active)continue;\n"
+            "        const NativeAdrenoRingFence state=ring_->observeFence(job.fence,nullptr,0,nullptr);\n"
+            "        if(state==NativeAdrenoRingFencePoisoned)return poison();\n"
+            "        if(state!=NativeAdrenoRingFenceComplete)continue;\n"
+            "        const IOReturn status=release(job);\n"
+            "        if(status)return status;\n"
+            "        ++stats_.completed;\n"
+            "    }\n"
+            "    return kIOReturnSuccess;\n}"
+        )
+        sc_retire_new = (
+            "IOReturn NativeAdrenoSubmit::retireUpTo(uint32_t completedFence)\n{\n"
+            "    constexpr size_t kCap=sizeof(jobs_)/sizeof(jobs_[0]);\n"
+            "    Job *ready[kCap]{};\n"
+            "    size_t n=0;\n"
+            "    for(auto &j:jobs_) {\n"
+            "        if(j.active && gaokun::appusage::fenceAtOrBefore(j.fence,completedFence))ready[n++]=&j;\n"
+            "    }\n"
+            "    if(!n)return kIOReturnSuccess;\n"
+            "    for(size_t i=1;i<n;++i) {\n"
+            "        Job *key=ready[i]; size_t k=i;\n"
+            "        while(k>0 && gaokun::appusage::fenceBefore(key->fence,ready[k-1]->fence)){ready[k]=ready[k-1];--k;}\n"
+            "        ready[k]=key;\n"
+            "    }\n"
+            "    gaokun::appusage::RetireEntry batch[kCap]{};\n"
+            "    for(size_t i=0;i<n;++i) {\n"
+            "        Job *j=ready[i];\n"
+            "        gaokun::appusage::RetireEntry &e=batch[i];\n"
+            "        e.slot=j->accounting; e.gen=j->accounting_gen;\n"
+            "        e.fence=j->fence; e.submitNs=j->submit_ns;\n"
+            "        uint32_t recFence=0u; uint64_t recTicks=0ULL;\n"
+            "        if(gaokun_flush_lookup_fence(j->fence,&recFence,&recTicks) && recTicks) {\n"
+            "            uint64_t recNs=0; absolutetime_to_nanoseconds(recTicks,&recNs);\n"
+            "            e.stampFence=recFence; e.stampNs=recNs; e.hasStamp=true;\n"
+            "        }\n"
+            "    }\n"
+            "    uint64_t nowNs=0;\n"
+            "    absolutetime_to_nanoseconds(mach_absolute_time(),&nowNs);\n"
+            "    size_t released=0;\n"
+            "    IOReturn err=kIOReturnSuccess;\n"
+            "    for(size_t i=0;i<n;++i) {\n"
+            "        const IOReturn status=release(*ready[i]);\n"
+            "        if(status){err=status;break;}\n"
+            "        ++stats_.completed;\n"
+            "        ++released;\n"
+            "    }\n"
+            "    if(released)timeline_.retireBatch(batch,released,nowNs);\n"
+            "    return err;\n"
+            "}\n"
+            "IOReturn NativeAdrenoSubmit::retireCompleted()\n{\n"
+            "    if(!attached_ || poisoned_)return kIOReturnNotReady;\n"
+            "    Job *oldest=nullptr;\n"
+            "    for(auto &job:jobs_)if(job.active && (!oldest || gaokun::appusage::fenceBefore(job.fence,oldest->fence)))oldest=&job;\n"
+            "    if(!oldest)return kIOReturnSuccess;\n"
+            "    uint32_t observed=0;\n"
+            "    const NativeAdrenoRingFence state=ring_->observeFence(oldest->fence,nullptr,0,&observed);\n"
+            "    if(state==NativeAdrenoRingFencePoisoned)return poison();\n"
+            "    if(state!=NativeAdrenoRingFenceComplete)return kIOReturnSuccess;\n"
+            "    return retireUpTo(observed?observed:oldest->fence);\n}"
+        )
+        require(sc.count(sc_retire_old) == 1, "Submit.cpp retireCompleted changed")
+        sc = sc.replace(sc_retire_old, sc_retire_new, 1)
+        (ring / "NativeAdrenoSubmit.cpp").write_text(sc)
+
+        # 6) NativeAdrenoUserClient.h/.cpp: wire ClientLedger & activeQueueCount
+        uch = (ring / "NativeAdrenoUserClient.h").read_text()
+        uch_inc = '#include "NativeAdrenoSubmit.h"'
+        require(uch.count(uch_inc) == 1, "UserClient.h Submit include changed")
+        uch = uch.replace(uch_inc, uch_inc + '\n#include "GaokunGpuAppUsage.h"', 1)
+        uch_mem = "    const NativeAdrenoAbiDeviceInfo *info_=nullptr;"
+        require(uch.count(uch_mem) == 1, "UserClient.h info_ member changed")
+        uch = uch.replace(uch_mem, (
+            uch_mem + "\n    gaokun::appusage::ClientSlot *accounting_=nullptr;\n    uint64_t accounting_gen_=0;"
+        ), 1)
+        uch_pub = "    IOReturn attachDeviceInfo(const NativeAdrenoAbiDeviceInfo *);"
+        require(uch.count(uch_pub) == 1, "UserClient.h attachDeviceInfo changed")
+        uch = uch.replace(uch_pub, (
+            uch_pub + "\n"
+            "    void attachAccounting(gaokun::appusage::ClientSlot *acct,uint64_t gen) {accounting_=acct;accounting_gen_=gen;}\n"
+            "    uint32_t activeQueueCount() const {uint32_t n=0;for(const auto &q:queues_)if(q.active)++n;return n?n:1u;}"
+        ), 1)
+        (ring / "NativeAdrenoUserClient.h").write_text(uch)
+
+        uc = (ring / "NativeAdrenoUserClient.cpp").read_text()
+        uc_close = "info_=nullptr;"
+        require(uc.count(uc_close) == 1, "UserClient.cpp close info_ changed")
+        uc = uc.replace(uc_close, "info_=nullptr;accounting_=nullptr;accounting_gen_=0;", 1)
+        uc_sub = "queue_base_+static_cast<uint32_t>(request->queue),&fence,plan,vm_,clock);"
+        require(uc.count(uc_sub) == 1, "UserClient.cpp per-proc submit call changed")
+        uc = uc.replace(uc_sub, "queue_base_+static_cast<uint32_t>(request->queue),&fence,plan,vm_,clock,accounting_,accounting_gen_);", 1)
+        uc_cq = "        queues_[i]={static_cast<uint32_t>(i),true};\n        reply->queue=i;"
+        require(uc.count(uc_cq) == 1, "UserClient.cpp createQueue changed")
+        uc = uc.replace(uc_cq, (
+            "        queues_[i]={static_cast<uint32_t>(i),true};\n"
+            "        if(accounting_)accounting_->ledger.setQueueCount(activeQueueCount());\n"
+            "        reply->queue=i;"
+        ), 1)
+        uc_dq = "    queue={};\n    return kIOReturnSuccess;"
+        require(uc.count(uc_dq) == 1, "UserClient.cpp closeQueue changed")
+        uc = uc.replace(uc_dq, (
+            "    queue={};\n"
+            "    if(accounting_)accounting_->ledger.setQueueCount(activeQueueCount());\n"
+            "    return kIOReturnSuccess;"
+        ), 1)
+        (ring / "NativeAdrenoUserClient.cpp").write_text(uc)
+
+        # 7) NativeAdrenoPublish.cpp: IOUserClientCreator + immortal-pool OSSerializer AppUsage + owner-task ml_gpu_stat_update
+        pc_hdr = '#include "NativeAdrenoUserClient.h"\n'
+        require(pc.count(pc_hdr) == 1, "Publish.cpp UserClient include changed")
+        pc = pc.replace(pc_hdr, (
+            pc_hdr
+            + '#include "GaokunGpuAppUsage.h"\n'
+            + "#include <libkern/c++/OSArray.h>\n"
+            + "#include <libkern/c++/OSDictionary.h>\n"
+            + "#include <libkern/c++/OSNumber.h>\n"
+            + "#include <libkern/c++/OSSerialize.h>\n"
+            + "#include <libkern/c++/OSString.h>\n"
+            + 'extern "C" int proc_selfpid(void);\n'
+            + 'extern "C" boolean_t PE_parse_boot_argn(const char *,void *,int);\n'
+            + 'extern "C" void ml_gpu_stat_update(uint64_t);\n'
+            + "static gaokun::appusage::LedgerPool gAppUsagePool{};\n"
+            + "static bool gkGpuStatEnabled() {\n"
+            + "    static uint32_t state=0u;\n"
+            + "    uint32_t s=__atomic_load_n(&state,__ATOMIC_RELAXED);\n"
+            + "    if(!s) {\n"
+            + '        unsigned en=1u; (void)PE_parse_boot_argn("gk-gpustat",&en,sizeof(en));\n'
+            + "        s=en?2u:1u;\n"
+            + "        __atomic_store_n(&state,s,__ATOMIC_RELAXED);\n"
+            + "    }\n"
+            + "    return s==2u;\n"
+            + "}\n"
+            + "static bool serializeClientAppUsage(void *target,void *ref,OSSerialize *s) {\n"
+            + "    const auto *slot=static_cast<const gaokun::appusage::ClientSlot *>(target);\n"
+            + "    if(!slot || !s)return false;\n"
+            + "    uint64_t gpuNsVal=0ULL; uint32_t qCntVal=1u; uint64_t lastSubNsVal=0ULL;\n"
+            + "    if(!gaokun::appusage::LedgerPool::readSnapshot(slot,uint64_t(uintptr_t(ref)),gpuNsVal,qCntVal,lastSubNsVal)) {\n"
+            + "        auto *empty=OSArray::withCapacity(0);\n"
+            + "        if(!empty)return false;\n"
+            + "        const bool ok=empty->serialize(s);\n"
+            + "        empty->release();\n"
+            + "        return ok;\n"
+            + "    }\n"
+            + "    auto *arr=OSArray::withCapacity(1);\n"
+            + "    auto *dict=OSDictionary::withCapacity(4);\n"
+            + "    if(!arr || !dict){OSSafeReleaseNULL(dict);OSSafeReleaseNULL(arr);return false;}\n"
+            + '    auto *api=OSString::withCString("Metal");\n'
+            + "    auto *gpuNs=OSNumber::withNumber(gpuNsVal,64);\n"
+            + "    auto *lastSubNs=OSNumber::withNumber(lastSubNsVal,64);\n"
+            + "    auto *qCnt=OSNumber::withNumber(uint64_t(qCntVal),32);\n"
+            + "    bool ok=api && gpuNs && lastSubNs && qCnt &&\n"
+            + '            dict->setObject("API",api) &&\n'
+            + '            dict->setObject("accumulatedGPUTime",gpuNs) &&\n'
+            + '            dict->setObject("lastSubmittedTime",lastSubNs) &&\n'
+            + '            dict->setObject("CommandQueueCount",qCnt) &&\n'
+            + "            arr->setObject(dict);\n"
+            + "    OSSafeReleaseNULL(api);OSSafeReleaseNULL(gpuNs);OSSafeReleaseNULL(lastSubNs);OSSafeReleaseNULL(qCnt);OSSafeReleaseNULL(dict);\n"
+            + "    if(ok)ok=arr->serialize(s);\n"
+            + "    arr->release();\n"
+            + "    return ok;\n"
+            + "}\n"
+            + "// Audited 26C62 com.apple.iokit.IOGPUFamily::IOGPUDeviceUserClient ABI:\n"
+            + "// sizeof(IOUserClient)==216, sizeof(IOGPUDeviceUserClient)==304; C2/D2 only forward\n"
+            + "// to IOUserClient::C2/D2 with zero field accesses. AGXDeviceUserClient overrides all\n"
+            + "// 7 overridden IOUserClient virtuals (forwarding directly to IOUserClient::) plus all\n"
+            + "// 3 appended virtuals so zero IOGPUDeviceUserClient runtime methods are entered.\n"
+            + "class IOGPUDeviceUserClient : public IOUserClient {\n"
+            + "    OSDeclareAbstractStructors(IOGPUDeviceUserClient)\n"
+            + "protected:\n"
+            + "    uint8_t _iogpu_reserved[304 - sizeof(IOUserClient)];\n"
+            + "public:\n"
+            + "    bool start(IOService *provider) APPLE_KEXT_OVERRIDE;\n"
+            + "    void stop(IOService *provider) APPLE_KEXT_OVERRIDE;\n"
+            + "    void free() APPLE_KEXT_OVERRIDE;\n"
+            + "    IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *arguments,\n"
+            + "        IOExternalMethodDispatch *dispatch,OSObject *target,void *reference) APPLE_KEXT_OVERRIDE;\n"
+            + "    using IOUserClient::registerNotificationPort;\n"
+            + "    IOReturn registerNotificationPort(mach_port_t port,UInt32 type,io_user_reference_t refCon) APPLE_KEXT_OVERRIDE;\n"
+            + "    IOReturn clientClose() APPLE_KEXT_OVERRIDE;\n"
+            + "    IOExternalTrap *getTargetAndTrapForIndex(IOService **targetP,UInt32 index) APPLE_KEXT_OVERRIDE;\n"
+            + "    virtual IOReturn deviceUserClientStart();\n"
+            + "    virtual void deviceUserClientStop();\n"
+            + "    virtual IOReturn set_display_params_for_gpu(uint64_t,uint64_t);\n"
+            + "};\n"
+            + "static_assert(sizeof(IOUserClient)==216 && sizeof(IOGPUDeviceUserClient)==304,\n"
+            + '              "Qualified original IOGPUDeviceUserClient base extent");\n'
+            + 'extern "C" unsigned native_adreno_userclient_base_size(void) {return sizeof(IOGPUDeviceUserClient);}\n'
+        ), 1)
+        pc_cls = "class AGXDeviceUserClient : public IOUserClient {"
+        require(pc.count(pc_cls) == 1, "Publish.cpp AGXDeviceUserClient base changed")
+        pc = pc.replace(pc_cls, "class AGXDeviceUserClient : public IOGPUDeviceUserClient {", 1)
+        pc_meta = "OSDefineMetaClassAndStructors(AGXDeviceUserClient,IOUserClient)"
+        require(pc.count(pc_meta) == 1, "Publish.cpp AGXDeviceUserClient metaclass changed")
+        pc = pc.replace(pc_meta, "OSDefineMetaClassAndStructors(AGXDeviceUserClient,IOGPUDeviceUserClient)", 1)
+        pc_ext_decl = (
+            "    IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *arguments,\n"
+            "        IOExternalMethodDispatch *dispatch,OSObject *target,void *reference) APPLE_KEXT_OVERRIDE;\n"
+            "};\n"
+            "OSDefineMetaClassAndStructors(AGXDeviceUserClient,IOGPUDeviceUserClient)"
+        )
+        require(pc.count(pc_ext_decl) == 1, "Publish.cpp externalMethod decl changed")
+        pc = pc.replace(pc_ext_decl, (
+            "    IOReturn externalMethod(uint32_t selector,IOExternalMethodArguments *arguments,\n"
+            "        IOExternalMethodDispatch *dispatch,OSObject *target,void *reference) APPLE_KEXT_OVERRIDE;\n"
+            "    bool start(IOService *provider) APPLE_KEXT_OVERRIDE {return IOUserClient::start(provider);}\n"
+            "    void stop(IOService *provider) APPLE_KEXT_OVERRIDE {IOUserClient::stop(provider);}\n"
+            "    using IOUserClient::registerNotificationPort;\n"
+            "    IOReturn registerNotificationPort(mach_port_t port,UInt32 type,io_user_reference_t refCon) APPLE_KEXT_OVERRIDE {\n"
+            "        return IOUserClient::registerNotificationPort(port,type,refCon);\n"
+            "    }\n"
+            "    IOExternalTrap *getTargetAndTrapForIndex(IOService **targetP,UInt32 index) APPLE_KEXT_OVERRIDE {\n"
+            "        return IOUserClient::getTargetAndTrapForIndex(targetP,index);\n"
+            "    }\n"
+            "    IOReturn deviceUserClientStart() APPLE_KEXT_OVERRIDE {return kIOReturnUnsupported;}\n"
+            "    void deviceUserClientStop() APPLE_KEXT_OVERRIDE {}\n"
+            "    IOReturn set_display_params_for_gpu(uint64_t,uint64_t) APPLE_KEXT_OVERRIDE {return kIOReturnUnsupported;}\n"
+            "};\n"
+            "OSDefineMetaClassAndStructors(AGXDeviceUserClient,IOGPUDeviceUserClient)"
+        ), 1)
+        pc_fld = "    bool yieldHint_=false;"
+        require(pc.count(pc_fld) == 1, "Publish.cpp yieldHint_ field changed")
+        pc = pc.replace(pc_fld, (
+            pc_fld + "\n"
+            "    task_t ownerTask_=nullptr;\n"
+            "    char creator_[gaokun::appusage::kCreatorBytes]{};\n"
+            "    gaokun::appusage::ClientSlot *accountingSlot_=nullptr;\n"
+            "    uint64_t accountingGen_=0;\n"
+            "    void flushCoalitionGpuTime() {\n"
+            "        if(accountingSlot_ && gkGpuStatEnabled() && ownerTask_ && current_task()==ownerTask_) {\n"
+            "            if(const uint64_t deltaNs=accountingSlot_->ledger.drainPendingCoalitionNs())\n"
+            "                ml_gpu_stat_update(deltaNs);\n"
+            "        }\n"
+            "    }\n"
+            "    void releaseAccountingSlot() {\n"
+            "        if(accountingSlot_) {\n"
+            "            gAppUsagePool.release(accountingSlot_,accountingGen_);\n"
+            "            accountingSlot_=nullptr;\n"
+            "            accountingGen_=0;\n"
+            "        }\n"
+            "    }"
+        ), 1)
+        pc_pub_m = "    void setHandoffOnly() {handoffOnly_=true;}"
+        require(pc.count(pc_pub_m) == 1, "Publish.cpp setHandoffOnly changed")
+        pc = pc.replace(pc_pub_m, pc_pub_m + "\n    void setOwnerTask(task_t t) {ownerTask_=t;}", 1)
+        pc_attach_t = "    if(!provider || !connection->attach(provider)) {"
+        require(pc.count(pc_attach_t) == 1, "Publish.cpp attach anchor changed")
+        pc = pc.replace(pc_attach_t, "    connection->setOwnerTask(owningTask);\n" + pc_attach_t, 1)
+
+        pc_mount_s = "    proc_selfname(name_,sizeof name_);"
+        require(pc.count(pc_mount_s) == 1, "Publish.cpp mount proc_selfname changed")
+        pc = pc.replace(pc_mount_s, pc_mount_s + "\n    gaokun::appusage::formatCreator(proc_selfpid(),name_,creator_);", 1)
+
+        pc_devinfo = "        if(g.info)core->attachDeviceInfo(g.info);"
+        require(pc.count(pc_devinfo) == 1, "Publish.cpp attachDeviceInfo anchor changed")
+        pc = pc.replace(pc_devinfo, (
+            pc_devinfo + "\n"
+            "        if(!kernel && gkGpuStatEnabled()) {\n"
+            "            accountingSlot_=gAppUsagePool.acquire(proc_selfpid(),name_,accountingGen_);\n"
+            "            if(accountingSlot_)core->attachAccounting(accountingSlot_,accountingGen_);\n"
+            "        }"
+        ), 1)
+
+        pc_mount_ret = "    if(core)delete core;\n    return ok;"
+        require(pc.count(pc_mount_ret) == 1, "Publish.cpp mount return changed")
+        pc = pc.replace(pc_mount_ret, (
+            "    if(core)delete core;\n"
+            "    if(!ok)releaseAccountingSlot();\n"
+            "    if(ok && !kernel) {\n"
+            "        if(auto *creator=OSString::withCString(creator_)) {\n"
+            '            setProperty("IOUserClientCreator",creator);\n'
+            "            creator->release();\n"
+            "        }\n"
+            "        if(accountingSlot_ && gkGpuStatEnabled()) {\n"
+            "            if(auto *ser=OSSerializer::forTarget(accountingSlot_,&serializeClientAppUsage,reinterpret_cast<void *>(uintptr_t(accountingGen_)))) {\n"
+            '                setProperty("AppUsage",ser);\n'
+            "                ser->release();\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    return ok;"
+        ), 1)
+
+        pc_close_d = "            live_=false;"
+        require(pc.count(pc_close_d) == 1, "Publish.cpp clientClose live_=false changed")
+        pc = pc.replace(pc_close_d, "            if(g.submit && accountingSlot_)g.submit->detachAccounting(accountingSlot_,accountingGen_);\n            live_=false;", 1)
+
+        pc_close_end = "    if(!status)terminate();\n    return status;"
+        require(pc.count(pc_close_end) == 1, "Publish.cpp clientClose return changed")
+        pc = pc.replace(pc_close_end, (
+            "    flushCoalitionGpuTime();\n"
+            '    if(!status){removeProperty("AppUsage");if(accountingSlot_)gAppUsagePool.markClosing(accountingSlot_,accountingGen_);terminate();}\n'
+            "    return status;"
+        ), 1)
+
+        pc_free = "void AGXDeviceUserClient::free()\n{"
+        require(pc.count(pc_free) == 1, "Publish.cpp free() changed")
+        pc = pc.replace(pc_free, (
+            "void AGXDeviceUserClient::free()\n{\n"
+            '    removeProperty("AppUsage");\n'
+            "    if(g.lock && g.submit && accountingSlot_){IOLockLock(g.lock);g.submit->detachAccounting(accountingSlot_,accountingGen_);IOLockUnlock(g.lock);}\n"
+            "    releaseAccountingSlot();"
+        ), 1)
+
+        pc_run = "    return runCore(this,method,input,input_size,output,output_size);"
+        require(pc.count(pc_run) == 1, "Publish.cpp run() return changed")
+        pc = pc.replace(pc_run, (
+            "    const IOReturn st=runCore(this,method,input,input_size,output,output_size);\n"
+            "    flushCoalitionGpuTime();\n"
+            "    return st;"
+        ), 1)
+
         pub.write_text(pc)
+        run("git", "apply", "--no-index", GPU / "ro-cache-skip.patch", cwd=ring)
+        run("git", "apply", "--no-index", GPU / "bo-import-unlock.patch", cwd=ring)
+        sc = (ring / "NativeAdrenoSubmit.cpp").read_text()
+        sc_sub_ts = "    job->submit_ns=submitNs;job->accounting=acct;job->accounting_gen=acctGen;"
+        require(sc.count(sc_sub_ts) == 1, "Submit.cpp submit_ns anchor changed")
+        sc = sc.replace(sc_sub_ts, sc_sub_ts + "\n    gaokun::appusage::LedgerPool::noteSubmittedIfLive(acct,acctGen,submitNs);", 1)
+        (ring / "NativeAdrenoSubmit.cpp").write_text(sc)
+    # PR #99: Attach lock-free atomic NativeAdrenoStatus to AGXDeviceUserClient for GET_STATUS
+    # and wire real fatal fault producers (Ring/Submit poison, VM fail, primary IRQ fail).
+    # Suspend/resume is not yet implemented, so suspends remains 0.
+    st_h = ring / "NativeAdrenoStatus.h"
+    sh = st_h.read_text()
+    old_st = (
+        "    void noteFault() {if(faults_!=UINT64_MAX)++faults_;}\n"
+        "    void noteSuspend() {if(suspends_!=UINT64_MAX)++suspends_;}\n"
+        "    uint64_t faults() const {return faults_;}\n"
+        "    uint64_t suspends() const {return suspends_;}\n"
+        "    NativeAdrenoStatusCounts counts() const {return {faults_,suspends_};}"
+    )
+    new_st = (
+        "    static void bump(uint64_t &v) {\n"
+        "        uint64_t cur=__atomic_load_n(&v,__ATOMIC_RELAXED);\n"
+        "        while(cur!=UINT64_MAX && !__atomic_compare_exchange_n(&v,&cur,cur+1,true,__ATOMIC_RELEASE,__ATOMIC_RELAXED)){}\n"
+        "    }\n"
+        "    void noteFault() {bump(faults_);}\n"
+        "    void noteSuspend() {bump(suspends_);}\n"
+        "    uint64_t faults() const {return __atomic_load_n(&faults_,__ATOMIC_ACQUIRE);}\n"
+        "    uint64_t suspends() const {return __atomic_load_n(&suspends_,__ATOMIC_ACQUIRE);}\n"
+        "    NativeAdrenoStatusCounts counts() const {return {faults(),suspends()};}"
+    )
+    require(sh.count(old_st) == 1, "NativeAdrenoStatus.h layout changed")
+    st_h.write_text(sh.replace(old_st, new_st, 1))
+
+    ps = pub.read_text()
+    st_inc = '#include "NativeAdrenoStatus.h"\n'
+    st_def = (
+        'static NativeAdrenoStatus gGaokunGpuStatus;\n'
+        'extern "C" void gaokun_gpu_note_fault(void) { gGaokunGpuStatus.noteFault(); }\n'
+    )
+    if st_inc not in ps:
+        ps = st_inc + ps
+    timer_attach = "        if(g.timer)core->attachTimer(g.timer);"
+    require(ps.count(timer_attach) == 1, "attachTimer anchor changed")
+    ps = ps.replace(
+        "bool AGXDeviceUserClient::mount(bool kernel)",
+        st_def + "bool AGXDeviceUserClient::mount(bool kernel)",
+        1,
+    )
+    ps = ps.replace(
+        timer_attach,
+        timer_attach + "\n        core->attachStatus(&gGaokunGpuStatus);",
+        1,
+    )
+    pub.write_text(ps)
+
+    ring_cpp = ring / "NativeAdrenoRing.cpp"
+    rc = ring_cpp.read_text()
+    old_rp = "IOReturn NativeAdrenoRing::poison()\n{\n    poisoned_=true;return kIOReturnIOError;\n}"
+    new_rp = (
+        'extern "C" void gaokun_gpu_note_fault(void);\n'
+        "IOReturn NativeAdrenoRing::poison()\n{\n"
+        "    if(!__atomic_exchange_n(&poisoned_,true,__ATOMIC_ACQ_REL))gaokun_gpu_note_fault();\n"
+        "    return kIOReturnIOError;\n}"
+    )
+    require(rc.count(old_rp) == 1, "NativeAdrenoRing::poison changed")
+    ring_cpp.write_text(rc.replace(old_rp, new_rp, 1))
+
+    sub_cpp = ring / "NativeAdrenoSubmit.cpp"
+    sc = sub_cpp.read_text()
+    old_sp = "IOReturn NativeAdrenoSubmit::poison()\n{\n    poisoned_=true;return kIOReturnIOError;\n}"
+    new_sp = (
+        'extern "C" void gaokun_gpu_note_fault(void);\n'
+        "IOReturn NativeAdrenoSubmit::poison()\n{\n"
+        "    if(!poisoned_) {\n"
+        "        poisoned_=true;\n"
+        "        if(!(ring_ && ring_->poisoned()) && !(vm_ && vm_->poisoned()))gaokun_gpu_note_fault();\n"
+        "    }\n"
+        "    return kIOReturnIOError;\n}"
+    )
+    require(sc.count(old_sp) == 1, "NativeAdrenoSubmit::poison changed")
+    sub_cpp.write_text(sc.replace(old_sp, new_sp, 1))
+
+    vm_cpp = ring / "NativeAdrenoVm.cpp"
+    vc = vm_cpp.read_text()
+    vm_sig = "IOReturn NativeAdrenoVm::fail(ArmSmmu4KStatus status)"
+    old_vp = "poisoned_=true;result_.operation=status;"
+    require(vc.count(vm_sig) == 1 and vc.count(old_vp) == 1, "NativeAdrenoVm::fail changed")
+    vc = vc.replace(vm_sig, 'extern "C" void gaokun_gpu_note_fault(void);\n' + vm_sig, 1)
+    vc = vc.replace(old_vp, "if(!poisoned_){poisoned_=true;gaokun_gpu_note_fault();}result_.operation=status;", 1)
+    vm_cpp.write_text(vc)
+
     if os.environ.get("A740_PORT_VM") == "1":
         # Base port experiment: Adreno740 VM/Memory/ABI group replaces the A650-derived copies; callers adapt below.
         # Keep the A650 fixed HandleIndex for the A650-derived UserClient; the A740 VM gets its dynamic index under a new name.
@@ -771,7 +1283,9 @@ static bool appTask() {
         adapter = ("    /* gk base-port adapters: A690 scoped-cache path stays off until its semantics are ported. */\n"
                    "    bool cacheIsolated() const; /* gk conservative cache-scope port: prepared index, no alias overlap, no io-coherent mode */\n"
                    "    IOReturn publishMapped(const gkcache::Plan *,bool,gkcache::PinLookup={}) {return publishMapped();}\n"
-                   "    IOReturn acquireImported(const uint64_t *h,size_t n,bool,gkcache::PinLookup={}) {return acquireImported(h,n);}\n"
+                   "    IOReturn acquireImported(const uint64_t *h,size_t n,bool,gkcache::PinLookup={},const gkcache::RetireScope & = {}) {return acquireImported(h,n);}\n"
+                   "    void markGpuWrite(uint64_t) {}\n"
+                   "    void markAllWritableGpuWritten(uint64_t) {}\n"
                    "    /* gk compile-only stubs for A690 extensions not yet ported onto the A740 VM. */\n"
                    "    using PanelCheck=bool (*)(const NativeAdrenoMemory *);\n"
                    "    bool coherentOutput(uint64_t) const; /* migrated: defined in NativeAdrenoVm.cpp on the A740 model */\n"

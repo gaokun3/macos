@@ -26,6 +26,7 @@ struct Pool {
 };
 Pool pool{};
 unsigned flags,workers,calls[GkPhases],helped[GkPhases],overlap;
+bool allowPerProcImport=true;
 unsigned get(unsigned &x) {return __atomic_load_n(&x,__ATOMIC_RELAXED);}
 void bump(unsigned &x) {__atomic_add_fetch(&x,1u,__ATOMIC_RELAXED);}
 // No access to the GPU lock, the display work loop or another operation's
@@ -60,18 +61,22 @@ void worker(void *,wait_result_t) {
 }
 }
 extern "C" void gaokun_parallel_start(void) {
+    if(pool.lock)return;
+    unsigned parPerProc=1u;
+    PE_parse_boot_argn("gk-par-perproc",&parPerProc,sizeof(parPerProc));
+    __atomic_store_n(&allowPerProcImport,parPerProc!=0u,__ATOMIC_RELEASE);
     unsigned display=0,imports=0;
     PE_parse_boot_argn("gaokun-parallel-present",&display,sizeof(display));
     PE_parse_boot_argn("gaokun-parallel-cache",&imports,sizeof(imports));
     // A stale D38 menu may still ask for parallel presentation. Only
     // disjoint cache ranges may be processed by worker threads.
     // #33982: live rotation owns the workers at boot. Only BO5 can lend
-    // them to full imports after the desktop and rotation gates open.
+    // them to imports after the desktop and rotation gates open.
     unsigned native=0;
     GK_BOOT_ARG("gaokun-nm",&native,sizeof(native));
     const unsigned mask=(native==5 || native==6) ? gkLiveMask :
         (display==1?(1u<<GkFlush):0u)|(imports==1?(1u<<GkImport):0u);
-    if(!mask || pool.lock)return;
+    if(!mask)return;
     pool.lock=IOLockAlloc();
     if(!pool.lock)return;
     // Keep helper threads at BASEPRI_USER_INITIATED (37 -> TH_BUCKET_SHARE_IN),
@@ -94,14 +99,20 @@ extern "C" bool gaokun_parallel_frame_imports(bool ready) {
     return ready;
 }
 extern "C" bool gaokun_parallel_import_range(unsigned long long off,unsigned long long bytes) {
-    return gaokunImportRange(__atomic_load_n(&flags,__ATOMIC_ACQUIRE),off,bytes,
-                             gaokun_perproc_active());
+    const unsigned f=__atomic_load_n(&flags,__ATOMIC_ACQUIRE);
+    if(!(f&gkImportMask))return false;
+    const bool allow=__atomic_load_n(&allowPerProcImport,__ATOMIC_ACQUIRE);
+    return gaokunImportRange(f,off,bytes,allow ? false : gaokun_perproc_active(),allow);
 }
 extern "C" bool gaokun_parallel_run(unsigned phase,unsigned count,GaokunSlice fn,void *ctx) {
-    if(phase==GkImport && gaokun_perproc_active())return false;
-    if(phase>=GkPhases || !(__atomic_load_n(&flags,__ATOMIC_ACQUIRE)&(1u<<phase)) ||
-       count<4 || count>1024 || !fn || !ctx || !preemption_enabled() ||
-       !ml_get_interrupts_enabled() || ml_at_interrupt_context())return false;
+    const unsigned f=__atomic_load_n(&flags,__ATOMIC_ACQUIRE);
+    if(phase>=GkPhases || !(f&(1u<<phase)) ||
+       count<gkParallelMinSlices || count>gkParallelMaxSlices || !fn || !ctx ||
+       !preemption_enabled() || !ml_get_interrupts_enabled() || ml_at_interrupt_context())
+        return false;
+    if(phase==GkImport && !__atomic_load_n(&allowPerProcImport,__ATOMIC_ACQUIRE) &&
+       gaokun_perproc_active())
+        return false;
     if(!IOLockTryLock(pool.lock)){bump(overlap);return false;}
     if(pool.busy){IOLockUnlock(pool.lock);bump(overlap);return false;}
     Job job{fn,ctx,count,0,0};
@@ -127,8 +138,9 @@ extern "C" void gaokun_acquire_sample(unsigned *assisted,unsigned *total) {
     *total=get(calls[GkAcquire]);
 }
 extern "C" void gaokun_parallel_sample(char *s,size_t n) {
-    snprintf(s,n,"PAR mask=%u n=%u flush=%u/%u rot=%u/%u imp=%u/%u busy=%u",
+    snprintf(s,n,"PAR mask=%u n=%u flush=%u/%u rot=%u/%u imp=%u/%u busy=%u pp=%u",
              __atomic_load_n(&flags,__ATOMIC_ACQUIRE),workers,
              get(helped[0]),get(calls[0]),get(helped[1]),get(calls[1]),
-             get(helped[2]),get(calls[2]),get(overlap));
+             get(helped[2]),get(calls[2]),get(overlap),
+             unsigned(__atomic_load_n(&allowPerProcImport,__ATOMIC_ACQUIRE)));
 }

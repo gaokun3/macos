@@ -1,14 +1,23 @@
 --- a/NativeLegacyDisplay.cpp
 +++ b/NativeLegacyDisplay.cpp
-@@ -2294,9 +2294,24 @@
+@@ -40,6 +40,8 @@
+ extern "C" void native_legacy_pm_observed(unsigned,IOReturn,unsigned long);
+ #if defined(NATIVE_LEGACY_MACOS) && NATIVE_LEGACY_MACOS
+ extern "C" void vc_progress_set(boolean_t enable,uint32_t vc_delay);   // osfmk/console/video_console.h
++extern "C" __attribute__((weak)) IOReturn gaokun_dpu_set_color_matrix(const void *,uint32_t,uint32_t) {return kIOReturnSuccess;}
++extern "C" __attribute__((weak)) IOReturn gaokun_dpu_set_display_matrix(uint32_t,const void *) {return kIOReturnUnsupported;}
+ #endif
+ extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *);
+ extern "C" uint64_t native_legacy_surface_width(OSObject *),native_legacy_surface_height(OSObject *);
+@@ -2294,9 +2296,31 @@
      IOReturn setDisplayDevice(uint32_t) override {return kIOReturnSuccess;}
      // No gamma hardware: the scanout is the surface as given. The family's get_gamma_table keeps answering unsupported.
 -    IOReturn setGammaTable(void *) override {return kIOReturnSuccess;}
-+    // No gamma or color-matrix hardware: the scanout is the surface as given. By default (legacy-hw-color=1),
-+    // accept gamma and color-matrix calls with kIOReturnSuccess (as Apple's virtual-machine display does):
++    // By default (legacy-hw-color=1), accept gamma and color-matrix calls (as Apple's virtual-machine display does):
 +    // returning kIOReturnUnsupported causes macOS WindowServer to log "IOMFB was not able to set accessibility
 +    // matrix." every ~18 ms and spin continuously. Pass legacy-hw-color=0 to answer kIOReturnUnsupported for
-+    // color-pipeline experiments.
++    // color-pipeline experiments. Optional gk-pcc=1|2 delegates swapSetColorMatrix (slot 343, Accessibility Color
++    // Filters) and setDisplayMatrix (slot 309, Night Shift loc=9) to SC8280XP DSPP0/1 PCC v4.
 +    int8_t hwColorCached=-1;
 +    bool legacyHwColorEnabled() {
 +        int8_t cached=__atomic_load_n(&hwColorCached,__ATOMIC_ACQUIRE);
@@ -21,10 +30,17 @@
 +        return cached!=0;
 +    }
 +    IOReturn setGammaTable(void *) override {return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;}
++#ifdef setDisplayMatrix
++    IOReturn setDisplayMatrix(uint32_t location,const void *matrix) override {
++        return legacyHwColorEnabled()?gaokun_dpu_set_display_matrix(location,matrix):kIOReturnUnsupported;
++    }
++#endif
      IOReturn setColorRemapMode(uint32_t mode) override {colorRemapMode=mode;return kIOReturnSuccess;}
      IOReturn getColorRemapMode(uint32_t *mode) override {if(!mode)return kIOReturnBadArgument;*mode=colorRemapMode;return kIOReturnSuccess;}
 -    // No color matrix hardware either; the compositor's matrix is accepted, as the virtual-machine display accepts it.
 -    IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t) override {return kIOReturnSuccess;}
-+    IOReturn swapSetColorMatrix(void *,uint32_t,uint32_t) override {return legacyHwColorEnabled()?kIOReturnSuccess:kIOReturnUnsupported;}
++    IOReturn swapSetColorMatrix(void *matrix,uint32_t function,uint32_t index) override {
++        return legacyHwColorEnabled()?gaokun_dpu_set_color_matrix(matrix,function,index):kIOReturnUnsupported;
++    }
  #endif
  #define LEAF(n) __attribute__((noreturn,noinline)) void opaque##n() override { native_legacy_backend_guard(n,this,__builtin_return_address(0)); }

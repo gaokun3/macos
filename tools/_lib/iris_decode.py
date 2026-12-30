@@ -109,7 +109,7 @@ def stage(out: Path) -> list[Path]:
     # SC8280XP kernel's own table including its Gen1 SCRATCH_1 aggregation.
     a = buffers.index("    /* The HEVC decoder's persist buffer")
     buffers = buffers[:a]+buffers[buffers.index("    return size;", a):]
-    buffers = buffers.replace("if (!q || type <", "if (!q || q->encoder || (unsigned)q->codec > QcomIrisCodecHevc || type <")
+    buffers = buffers.replace("if (!q || type <", "if (!q || q->encoder || (unsigned)q->codec > QcomIrisCodecVp9 || type <")
     (root/"IrisBuffers.inc").write_text(buffers)
     (root/"IrisCommands.inc").write_text(commands())
     return [root/"IrisVpuBuffer.c"]

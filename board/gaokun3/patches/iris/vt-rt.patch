@@ -1,0 +1,577 @@
+--- a/VtHost.cpp
++++ b/VtHost.cpp
+@@ -52,6 +52,7 @@
+ #include "GaokunIrisState.h"
+ #include "GaokunIrisCache.h"
+ #include "GaokunAvcLive.h"
++#include "GaokunRtWire.h"
+ #include "QcomIrisDevice.h"
+ #include <pexpert/pexpert.h>
+
+@@ -518,6 +519,7 @@
+         bool forceKey;
+         bool releaseAfterFeed;
+         bool waitForSlot;
++        uint32_t rtSlot,rtLimit;
+         uint64_t encodeRequest;
+ #endif
+     } frames[64];
+@@ -529,6 +531,12 @@
+ #ifdef QCOM_IRIS_ENABLE_ENCODER
+     uint32_t encStride = 0, encScanline = 0;
+     uint32_t encBitrate = 0, encGopSize = 0, encFrameRate = 0, encSeconds = 0;
++    gkrt::Timeline *rt=nullptr;
++    uint32_t rtLimit=0;
++    uint64_t encDrainAt=0;
++    bool encLostReply=false; // worker only, reset before launch
++    bool rtLow=false,rtTemporal=true;
++    const char *rtProfile=nullptr;
+     bool encBroken = false; // session lock, reset only after joining the worker
+     uint32_t encFinishType = cc("ecfr");
+     int32_t encProfile = -1, encLevel = -1, encAllowBFrames = 0, encFullRange = -1;
+@@ -1765,97 +1773,6 @@
+     QuantizationDefault = 0, QuantizationFullRange = 1, QuantizationLimRange = 2,
+ };
+
+-uint64_t plistReadBE(const uint8_t *p, uint32_t bytes) {
+-    uint64_t v = 0;
+-    for (uint32_t i = 0; i < bytes; ++i) v = (v << 8) | p[i];
+-    return v;
+-}
+-
+-bool plistMeta(const uint8_t *p, uint32_t n, uint32_t &offsetSize, uint32_t &refSize, uint64_t &objects, uint64_t &top, uint64_t &table) {
+-    if (n < 40 || memcmp(p, "bplist00", 8)) return false;
+-    const uint8_t *trailer = p + n - 32;
+-    offsetSize = trailer[6]; refSize = trailer[7];
+-    objects = be64(trailer + 8); top = be64(trailer + 16); table = be64(trailer + 24);
+-    return offsetSize >= 1 && offsetSize <= 8 && refSize >= 1 && refSize <= 8 && objects > 0 && top < objects &&
+-           objects <= (n - 32) / offsetSize && table <= n - 32 - objects * offsetSize;
+-}
+-
+-bool plistObjOffset(const uint8_t *p, uint32_t n, uint32_t offsetSize, uint64_t objects, uint64_t table, uint64_t idx, uint64_t &off) {
+-    if (idx >= objects) return false;
+-    off = plistReadBE(p + table + idx * offsetSize, offsetSize);
+-    return off < table && off < n - 32;
+-}
+-
+-bool plistLength(const uint8_t *p, uint32_t n, uint64_t &at, uint8_t marker, uint64_t &length) {
+-    length = marker & 0x0f;
+-    if (length != 0x0f) return true;
+-    if (at >= n - 32 || (p[at] & 0xf0) != 0x10) return false;
+-    const uint32_t bytes = 1u << (p[at] & 0x0f);
+-    if (bytes > 8 || at + 1 + bytes > n - 32) return false;
+-    length = plistReadBE(p + at + 1, bytes);
+-    at += 1 + bytes;
+-    return true;
+-}
+-
+-bool plistNodeInt(const uint8_t *p, uint32_t n, uint64_t off, int64_t &out) {
+-    const uint8_t m = p[off];
+-    if (m == 0x08) { out = 0; return true; }
+-    if (m == 0x09) { out = 1; return true; }
+-    if ((m & 0xf0) == 0x10) {
+-        const uint32_t bytes = 1u << (m & 0x0f);
+-        if (bytes > 8 || off + 1 + bytes > n - 32) return false;
+-        out = int64_t(plistReadBE(p + off + 1, bytes));
+-        return true;
+-    }
+-    if ((m & 0xf0) == 0x20) {
+-        const uint32_t bytes = 1u << (m & 0x0f);
+-        if (bytes != 8 || off + 9 > n - 32) return false;
+-        const uint64_t bits = be64(p + off + 1);
+-        const int exp = int((bits >> 52) & 0x7ffu) - 1023;
+-        if (exp < 0) { out = 0; return true; }
+-        if (exp > 62) return false;
+-        const uint64_t mant = (bits & ((1ULL << 52) - 1)) | (1ULL << 52);
+-        const uint64_t mag = exp >= 52 ? (mant << (exp - 52)) : (mant >> (52 - exp));
+-        out = (bits >> 63) ? -int64_t(mag) : int64_t(mag);
+-        return true;
+-    }
+-    return false;
+-}
+-
+-bool plistInt(const uint8_t *p, uint32_t n, int64_t &out) {
+-    uint32_t offsetSize, refSize; uint64_t objects, top, table, off;
+-    if (!plistMeta(p, n, offsetSize, refSize, objects, top, table)) return false;
+-    if (!plistObjOffset(p, n, offsetSize, objects, table, top, off)) return false;
+-    return plistNodeInt(p, n, off, out);
+-}
+-
+-bool plistDictBool(const uint8_t *p, uint32_t n, const char *key, bool &out) {
+-    uint32_t offsetSize, refSize; uint64_t objects, top, table, off;
+-    if (!plistMeta(p, n, offsetSize, refSize, objects, top, table)) return false;
+-    if (!plistObjOffset(p, n, offsetSize, objects, table, top, off)) return false;
+-    if ((p[off] & 0xf0) != 0xd0) return false;
+-    uint64_t at = off + 1, count = 0;
+-    if (!plistLength(p, n, at, p[off], count)) return false;
+-    if (count > (n - 32 - at) / (2 * refSize)) return false;
+-    const size_t keyLen = strlen(key);
+-    for (uint64_t i = 0; i < count; ++i) {
+-        const uint64_t kRef = plistReadBE(p + at + i * refSize, refSize);
+-        const uint64_t vRef = plistReadBE(p + at + (count + i) * refSize, refSize);
+-        uint64_t kOff, vOff;
+-        if (!plistObjOffset(p, n, offsetSize, objects, table, kRef, kOff) ||
+-            !plistObjOffset(p, n, offsetSize, objects, table, vRef, vOff)) continue;
+-        if ((p[kOff] & 0xf0) != 0x50) continue;
+-        uint64_t kAt = kOff + 1, kLen = 0;
+-        if (!plistLength(p, n, kAt, p[kOff], kLen) || kAt + kLen > n - 32) continue;
+-        if (kLen != keyLen || memcmp(p + kAt, key, keyLen)) continue;
+-        int64_t iv = 0;
+-        if (!plistNodeInt(p, n, vOff, iv)) return false;
+-        out = iv != 0;
+-        return true;
+-    }
+-    return false;
+-}
+-
+ int setEncoderCtrl(Session *s, uint32_t cid, uint32_t val) {
+     uint32_t control[2] = {cid, val};
+     return ioctl(s, IocSCtrl, control, sizeof control, sizeof control);
+@@ -1864,7 +1781,7 @@
+ void applyGop(Session *s) {
+     const uint32_t limit=s->encSeconds ? s->encSeconds*(s->encFrameRate?s->encFrameRate:30) : 0;
+     const uint32_t interval=limit && (!s->encGopSize || limit<s->encGopSize) ? limit : s->encGopSize;
+-    if (interval) setEncoderCtrl(s,CidGopSize,interval);
++    setEncoderCtrl(s,CidGopSize,s->rtTemporal ? (interval?interval:30u) : 1u);
+ }
+
+ void applyEncoderControls(Session *s) {
+@@ -1882,47 +1799,7 @@
+     applyGop(s);
+ }
+
+-void setEncoderProperty(Session *s, const uint8_t *m, uint32_t n) {
+-    if (!s || !s->encoder) return;
+-    Param key, val;
+-    char name[96] = "";
+-    if (!param(m, n, cc(",key"), key) || !plistString(key.value, key.size, name, sizeof name)) return;
+-    if (!param(m, n, cc(",val"), val)) return;
+-    int64_t iv = 0;
+-    if (!strcmp(name, "AverageBitRate") && plistInt(val.value, val.size, iv) && iv > 0) {
+-        s->encBitrate = iv > 160000000 ? 160000000u : iv < 10000 ? 10000u : uint32_t(iv);
+-        if (s->open) setEncoderCtrl(s, CidBitrate, s->encBitrate);
+-    } else if (!strcmp(name, "MaxKeyFrameInterval") && plistInt(val.value, val.size, iv) && iv > 0) {
+-        s->encGopSize = iv > 65535 ? 65535u : uint32_t(iv);
+-        if (s->open) applyGop(s);
+-    } else if (!strcmp(name,"MaxKeyFrameIntervalDuration") && plistInt(val.value,val.size,iv) && iv>0 && iv<=300) {
+-        s->encSeconds=uint32_t(iv);
+-        if (s->open) applyGop(s);
+-    } else if (!strcmp(name, "ExpectedFrameRate") && plistInt(val.value, val.size, iv) && iv > 0) {
+-        s->encFrameRate = iv > 120 ? 120u : uint32_t(iv);
+-        if (s->open) applyGop(s);
+-    } else if (!strcmp(name, "AllowFrameReordering") && plistInt(val.value, val.size, iv)) {
+-        // emitEncoded() always sends invalid DTS (no reordering); force B-frames off even when requested.
+-        (void)iv;
+-        s->encAllowBFrames = 0;
+-        if (s->open && !s->outputStreaming && !s->captureStreaming) setEncoderCtrl(s, CidBFrames, 0);
+-    } else if (!strcmp(name, "ProfileLevel")) {
+-        char prof[64] = "";
+-        if (plistString(val.value, val.size, prof, sizeof prof)) {
+-            if (!hevcSession(s)) {
+-                if (!strncmp(prof, "H264_Baseline", 13)) s->encProfile = 0;
+-                else if (!strncmp(prof, "H264_Main", 9)) s->encProfile = 2;
+-                else if (!strncmp(prof, "H264_High", 9)) s->encProfile = 4;
+-            } else if (!strncmp(prof, "HEVC_Main10", 11) || !strncmp(prof, "HEVC_Main", 9)) {
+-                // Clamp HEVC_Main10 to HEVC_Main (0) until 10-bit P010 encoder input is wired,
+-                // keeping hvcC (bit_depth=8), HFI_COLOR_FMT_NV12, and feedFrame() consistent.
+-                s->encProfile = 0;
+-            }
+-            if (s->open && !s->outputStreaming && !s->captureStreaming && s->encProfile >= 0)
+-                setEncoderCtrl(s, hevcSession(s) ? CidHevcProfile : CidH264Profile, uint32_t(s->encProfile));
+-        }
+-    }
+-}
++#include "GaokunRtControls.inc"
+ #endif
+ constexpr uint32_t MaxGuestMessage = 16384;
+
+@@ -2076,7 +1953,16 @@
+
+ // Eemt: one coded frame (length-prefixed NAL units), or a frame dropped (data null).
+ void emitEncoded(Session *s, const Session::Frame &f, const uint8_t *data, uint32_t size, bool key, int32_t error) {
+-    const uint32_t capacity = size + 4096;
++    // Only frames explicitly participating in AVE reference control
++    // carry the DPB. Ordinary recording samples remain byte-for-byte clean.
++    const bool dpb=data && f.rtLimit && s->rt;
++    if (dpb) {
++        const auto &ctx=s->rt->pending[f.rtSlot];
++        s->rt->current.maxEntries=f.rtLimit;
++        s->rt->completed(ctx,key,int64_t(be64(f.pts)),int32_t(be32(f.pts+8)));
++        gk_avc_add(GkRtOutput,1);
++    }
++    const uint32_t capacity=size+4096u+(dpb?3072u*s->rt->current.count:0);
+     uint8_t *sbuf = static_cast<uint8_t *>(IOMalloc(capacity));
+     uint8_t *message = static_cast<uint8_t *>(IOMalloc(MaxGuestMessage));
+     if (!sbuf || !message) { if (sbuf) IOFree(sbuf, capacity); if (message) IOFree(message, MaxGuestMessage); return; }
+@@ -2089,7 +1975,8 @@
+         cmTimeLittle(f.duration, duration);
+         a.leaf(cc("opts"), pts, 24);
+         memcpy(timing, duration, 24);
+-        memcpy(timing + 24, pts, 24);   // decode time: invalid (no reordering)
++        memcpy(timing+24,pts,24);
++        if (dpb) memcpy(timing+48,pts,24); // No B frames on the realtime path.
+         a.leaf(cc("stia"), timing, 72);
+         a.leaf(cc("sdat"), data, size);
+         const uint32_t one = 1;
+@@ -2131,6 +2018,7 @@
+         stringKey(a, "DependsOnOthers");
+         plistLeaf(a, cc("bulv"), 'b', nullptr, key ? 0 : 1);
+         a.end(depends);
++        if (dpb) gkrt::appendDpbAttachment(a,s->rt->current,s->width,s->height);
+         a.end(attachments);
+         a.end(array);
+         a.end(sary);
+@@ -2175,21 +2063,29 @@
+             s->replied = false;
+             IOLockUnlock(s->lock);
+             __atomic_fetch_add(&vt_host_replies,1u,__ATOMIC_RELAXED);
+-            s->client->send(s->client->transport, message, length);
++            const bool posted=s->client->send(s->client->transport, message, length);
+             IOLockLock(s->lock);
+             AbsoluteTime deadline;
+             clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
+-            while (!s->replied && !s->stopping)
++            while (posted && !s->replied && !s->stopping && !s->encLostReply)
+                 if (IOLockSleepDeadline(s->lock, &s->replied, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) break;
+             const bool replied = s->replied;
++            const bool lost=!replied && !s->stopping && !s->encLostReply;
+             s->awaitedRequest = 0;
+             IOLockUnlock(s->lock);
+             if (replied && !error) __atomic_fetch_add(&vt_host_frames_out,1u,__ATOMIC_RELAXED);
+-            if (!replied) failed(83, int32_t(request));
++            if (lost) {
++                s->encLostReply=true;
++                failed(83,int32_t(request));
++            }
+             break;
+         }
+         __atomic_fetch_add(&vt_host_replies,1u,__ATOMIC_RELAXED);
+-        s->client->send(s->client->transport, message, length);
++        if (!s->client->send(s->client->transport, message, length)) {
++            if (!s->encLostReply) failed(83,int32_t(request));
++            s->encLostReply=true;
++            break;
++        }
+     }
+     IOFree(sbuf, capacity);
+     IOFree(message, MaxGuestMessage);
+@@ -2233,6 +2129,8 @@
+     if (!f) return false;
+ #ifdef QCOM_IRIS_ENABLE_ENCODER
+     const bool validFmt = (f->view.format == cc("420v") || f->view.format == cc("420f"));
++    // Reference selection must follow the previous firmware completion.
++    if (f->rtLimit && f!=&s->frames[s->frameTail%64]) return false;
+     const Session::Frame frameCopy = *f;
+ #endif
+     f->fed = true;
+@@ -2240,7 +2138,7 @@
+     const SurfaceView view = f->view;
+     const int64_t frame = f->frame;
+ #ifdef QCOM_IRIS_ENABLE_ENCODER
+-    const bool forceKey = f->forceKey;
++    auto &ctx=s->rt->pending[f->rtSlot];
+     const bool releaseAfterFeed = f->releaseAfterFeed;
+ #endif
+     IOLockUnlock(s->lock);
+@@ -2290,7 +2188,10 @@
+         releaseSurface(s->surfaces, view.id);
+         IOLockUnlock(s->surfaceLock);
+     }
+-    if (!copied || (forceKey && setEncoderCtrl(s, CidForceKeyFrame, 1))) {
++    bool refresh=copied && frameCopy.rtLimit && s->rt->refresh(ctx);
++    if (refresh) gk_avc_add(GkRtResync,1);
++    if (ctx.mark) gk_avc_add(GkRtMarked,1);
++    if (!copied || ((ctx.force || refresh) && setEncoderCtrl(s,CidForceKeyFrame,1))) {
+         const int error=copied ? -12911 : -12902;
+         failed(84,error);
+         emitEncoded(s, frameCopy, nullptr, 0, false, error);
+@@ -2352,7 +2253,7 @@
+     if (bytesused>s->capture[index].length || !gk_iris_cache_sync(s->capture[index].buffer,bytesused)) {
+         return false;
+     }
+-    const uint32_t avccCap = bytesused + bytesused / 3 + 64;
++    const uint32_t avccCap=bytesused+bytesused/3+64+gkrt::kFillerNalTotalBytes;
+     const uint8_t *p = s->capture[index].bytes, *end = p + bytesused;
+     uint8_t *avcc = static_cast<uint8_t *>(IOMalloc(avccCap));
+ #else
+@@ -2408,6 +2309,11 @@
+     if (picture && !f) failed(86, int32_t(frame));
+     if (f) {
+         if (!s->describedToGuest) s->describedToGuest = describeToGuest(s);
++        if (f->rtLimit) {
++            const uint32_t padded=gkrt::appendFillerNal(avcc,avccSize,avccCap,hevc);
++            if (padded==avccSize) {IOFree(avcc,avccCap);return false;}
++            avccSize=padded;
++        }
+         emitEncoded(s, *f, avcc, avccSize, key, 0);
+         retireFrame(s, f);
+     }
+@@ -2431,7 +2337,17 @@
+     bool fedAll = true;
+     for (unsigned i = s->frameTail; i != s->frameHead; ++i) if (!s->frames[i % 64].fed) fedAll = false;
+     const bool pending = s->frameTail != s->frameHead;
+-    if (pending && fedAll && !s->draining && mach_absolute_time() < s->finishDeadline) {
++    // CompleteFrames is also a per-frame barrier for VCP. Do not
++    // reset the GOP on each barrier. Allow ordinary FBD delivery first.
++    const auto now=mach_absolute_time();
++    if (pending && !s->draining && now<s->finishDeadline) {
++        if (!s->encDrainAt) clock_interval_to_deadline(150,kMillisecondScale,&s->encDrainAt);
++        if (now<s->encDrainAt) return;
++        s->encDrainAt=0;
++        if (!fedAll) {
++            clock_interval_to_deadline(150,kMillisecondScale,&s->encDrainAt);
++            return;
++        }
+         s->draining = true;
+         IOLockUnlock(s->lock);
+         const int r = encoderCommand(s, EncCmdStop);
+@@ -2457,6 +2373,7 @@
+     memcpy(h.uuid, s->uuid, 16);
+     h.request = s->finishRequest;
+     s->finishWanted = false;
++    s->encDrainAt=0;
+     IOLockUnlock(s->lock);
+     replyStatus(s->client, h, s->encBroken ? -12911 : 0);
+     IOLockLock(s->lock);
+@@ -2482,7 +2399,7 @@
+     s->encBroken=true;
+     s->draining=false;
+     gk_avc_add(GkAvcErrors,1);
+-    failed(88,-12911);
++    if (!s->encLostReply) failed(88,-12911);
+     while (s->frameTail!=s->frameHead) {
+         const Session::Frame f=s->frames[s->frameTail++ % 64];
+         if (f.frame==INT64_MIN) continue;
+@@ -2498,11 +2415,30 @@
+     for (;;) {
+         IOLockLock(s->lock);
+         for (;;) {
++            if (s->stopping) break;
++            if (s->encLostReply && s->open) {
++                // The guest may have stopped dequeuing without invalidating
++                // its user client. Retire accepted frames once and power
++                // down through STREAMOFF/END. Serialize against guest calls,
++                // but never wait for a lock held by a caller joining us.
++                IOLockUnlock(s->lock);
++                breakEncoder(s);
++                if (IOLockTryLock(s->client->lock)) {
++                    closeDevice(s);
++                    IOLockUnlock(s->client->lock);
++                } else IOSleep(10);
++                IOLockLock(s->lock);
++                continue;
++            }
++            if (s->eventHead != s->eventTail) break;
++            if (!s->encBroken && feedFrame(s)) continue;
++            answerEncodeFinish(s);
++            if (s->encLostReply && s->open) continue;
+             if (s->stopping || s->eventHead != s->eventTail) break;
+-            if (feedFrame(s)) continue;
+-            answerEncodeFinish(s);
+-            if (s->stopping || s->eventHead != s->eventTail) break;
+-            if (s->finishWanted) IOLockSleepDeadline(s->lock, &s->events, s->finishDeadline, THREAD_UNINT);
++            if (s->finishWanted) {
++                const uint64_t deadline=s->encDrainAt && s->encDrainAt<s->finishDeadline ? s->encDrainAt : s->finishDeadline;
++                IOLockSleepDeadline(s->lock,&s->events,deadline,THREAD_UNINT);
++            }
+             else IOLockSleep(s->lock, &s->events, THREAD_UNINT);
+         }
+         if (s->stopping) break;
+@@ -2520,6 +2456,7 @@
+                 breakEncoder(s);
+                 continue;
+             }
++            if (s->encLostReply) continue;
+             if (e.flags & BufFlagLast) endEncodeDrain(s);
+             requeueCapture(s, e.index);
+         } else if (e.kind == MediaEvtEvent && e.type == EventEos) {
+@@ -2529,8 +2466,8 @@
+         }
+     }
+     s->workerRunning = false;
++    IOLockWakeup(s->lock, &s->workerRunning, false);
+     IOLockUnlock(s->lock);
+-    IOLockWakeup(s->lock, &s->workerRunning, false);
+     thread_terminate(current_thread());
+ }
+
+@@ -2634,8 +2571,12 @@
+         if (!mapBuffer(s, TypeCaptureMplane, i, s->capture[i])) return refuse(-12904);
+         requeueCapture(s, i);
+     }
++    s->encDrainAt=0;
++    s->rt=new gkrt::Timeline{};
++    if (!s->rt) return refuse(-12904);
+     s->encFullRange = -1;
+     s->encBroken = false;
++    s->encLostReply=false;
+     s->workerRunning = true;
+     if (kernel_thread_start(encoderWorkerMain, s, &s->worker) != KERN_SUCCESS) { s->workerRunning = false; return refuse(-12904); }
+ #else
+@@ -2679,7 +2620,23 @@
+     IOLockLock(s->lock);
+     const bool broken=s->encBroken;
+     IOLockUnlock(s->lock);
+-    if (broken || frame==INT64_MIN) return -12911;
++    if (broken || frame==INT64_MIN || !s->rt) return -12911;
++    // The worker may reclaim a slot, but never changes frameHead.
++    IOLockLock(s->lock);
++    const uint32_t rtSlot=s->frameHead%64;
++    const bool full=s->frameHead-s->frameTail>=64;
++    IOLockUnlock(s->lock);
++    if (full) return -12911;
++    auto &ctx=s->rt->pending[rtSlot];
++    ctx.clear();
++    Param props;
++    if (param(m,n,cc(",fpr"),props) || param(m,n,cc(",prp"),props) || param(m,n,cc(",frp"),props)) {
++        gk_avc_add(GkAvcOptions,1);
++        if (!ctx.parse(props.value,props.size)) return -12902;
++        if (ctx.force) gk_avc_add(GkAvcForced,1);
++        if (ctx.attach) gk_avc_add(GkRtAttach,1);
++        if (ctx.hasRefs) gk_avc_add(GkRtSet,1);
++    }
+     SurfaceView view;
+     bool surface = false;
+ #ifdef QCOM_IRIS_ENABLE_ENCODER
+@@ -2762,6 +2719,13 @@
+             raw.quantization=QuantizationFullRange;
+             rc=ioctl(s,IocSFmt,&raw,sizeof raw,sizeof raw);
+         }
++        // Delay classification until the first valid input. VCP can
++        // negotiate DPB requirements after esta. Never change an ordinary recording.
++        if (!rc && fullRange && ctx.attach && hevcSession(s) &&
++            gkrt::wideStrip(s->width,s->height)) {
++            constexpr uint32_t hevcMaxQp=0x00990b59; // IrisMedia CidHevcMaxQp
++            rc=setEncoderCtrl(s,hevcMaxQp,32);
++        }
+         uint32_t type=TypeOutputMplane;
+         if (!rc) rc=ioctl(s,IocStreamon,&type,4,0);
+         if (!rc) {
+@@ -2784,16 +2748,6 @@
+             IOLockLock(s->surfaceLock); releaseSurface(s->surfaces,view.id); IOLockUnlock(s->surfaceLock);
+         }
+         return -12902;
+-    }
+-    bool forceKey = false;
+-    Param props;
+-    if (param(m,n,cc(",fpr"),props) || param(m,n,cc(",prp"),props) || param(m,n,cc(",frp"),props)) {
+-        gk_avc_add(GkAvcOptions,1);
+-        // macOS 26C62 kVTEncodeFrameOptionKey_ForceKeyFrame. Older
+-        // QcomIris tests used the literal property spelling instead.
+-        if (!plistDictBool(props.value,props.size,"EncoderForceKeyframe",forceKey))
+-            (void)plistDictBool(props.value,props.size,"ForceKeyFrame",forceKey);
+-        if (forceKey) gk_avc_add(GkAvcForced,1);
+     }
+     IOLockLock(s->lock);
+     if (s->encBroken || s->frameHead - s->frameTail >= 64) {
+@@ -2814,7 +2768,9 @@
+     else memset(f.duration, 0, 24);
+     f.view = view;
+     f.fed = false;
+-    f.forceKey = forceKey;
++    f.forceKey=ctx.force;
++    f.rtSlot=rtSlot;
++    f.rtLimit=s->rtLimit?s->rtLimit:(ctx.attach || ctx.hasRefs?4:0);
+     f.releaseAfterFeed = releaseAfterFeed;
+     // Keep the normal low-latency path immediate. The 64-entry ring is
+     // the hard cap for misbehaving clients and concurrent guest callers.
+@@ -2925,6 +2881,8 @@
+                 answerEncodeFrame(s->client,s->uuid,f.encodeRequest,-12911);
+         }
+     }
++    delete s->rt;
++    s->rt=nullptr;
+     s->frameHead = s->frameTail = 0;
+     s->finishWanted = s->draining = false;
+     if (s->surfaces) {
+@@ -2942,29 +2900,17 @@
+ // or dset/eset for it: only that the codec runs on hardware, which dcop/ecop answer, is listed.
+ void supportedProperties(Client *c, const Header &h, const Session *session) {
+     Plist *p = new Plist();
+-    uint8_t buffer[1024];
++    constexpr uint32_t cap=8192;
+     if (!p) return;
+-    const int typeKeys[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
+-    const int boolType=p->string("Boolean"), numType=p->string("Number");
+-    const int ro=p->string("ReadOnly"), rw=p->string("ReadWrite");
+-    const int hw[]={boolType,ro}, numeric[]={numType,rw}, boolean[]={boolType,rw};
+-    const bool encoding=h.type==cc("esup");
+-    const int names[]={p->string(encoding?"UsingHardwareAcceleratedVideoEncoder":"UsingHardwareAcceleratedVideoDecoder"),
+-                       p->string("AverageBitRate"),p->string("MaxKeyFrameInterval"),
+-                       p->string("ExpectedFrameRate"),p->string("AllowFrameReordering"),
+-                       p->string("MaxKeyFrameIntervalDuration"),p->string("ProfileLevel")};
+-    const int nprop=p->dict(typeKeys,numeric,2);
+-    const int profiles[]={p->string("H264_Baseline_AutoLevel"),p->string("H264_Main_AutoLevel"),p->string("H264_High_AutoLevel")};
+-    const int mainProfile[]={p->string("HEVC_Main_AutoLevel")};
+-    const int enumKeys[]={typeKeys[0],typeKeys[1],p->string("SupportedValueList")};
+-    const int enumValues[]={p->string("Enumeration"),rw,(session && hevcSession(session))?p->array(mainProfile,1):p->array(profiles,3)};
+-    const int values[]={p->dict(typeKeys,hw,2),nprop,nprop,nprop,p->dict(typeKeys,boolean,2),nprop,p->dict(enumKeys,enumValues,3)};
+-    const int supported=p->dict(names,values,encoding?7:1);
+-    Writer w(buffer, sizeof buffer);
+-    w.header(h.type, FlagReply, h.uuid, h.request);
+-    w.s32(cc(",err"), 0);
+-    w.plist(cc(",sup"), *p, supported);
+-    sendToGuest(c, w, buffer);
++    uint8_t *buffer=static_cast<uint8_t *>(IOMallocZero(cap));
++    if (!buffer) {delete p;replyStatus(c,h,-12904);return;}
++    const int supported=gkrt::properties(*p,h.type==cc("esup"),session && hevcSession(session));
++    Writer w(buffer,cap);
++    w.header(h.type,FlagReply,h.uuid,h.request);
++    w.s32(cc(",err"),0);
++    w.plist(cc(",sup"),*p,supported);
++    sendToGuest(c,w,buffer);
++    IOFree(buffer,cap);
+     delete p;
+ }
+
+@@ -3014,16 +2960,17 @@
+     uint8_t *buffer = static_cast<uint8_t *>(IOMallocZero(4096));
+     if (p && buffer) {
+         static const struct { uint32_t type; const char *name, *id, *description; } codecs[2] = {
+-            {cc("avc1"), "H.264", "com.unixnu.videoencoder.iris.avc", "UniXNU Video Encoder - AVC (iris)"},
+-            {cc("hvc1"), "HEVC", "com.unixnu.videoencoder.iris.hevc", "UniXNU Video Encoder - HEVC (iris)"},
++            {cc("avc1"), "H.264", gkrt::kAvcEncoderId, "UniXNU Video Encoder - AVC (iris)"},
++            {cc("hvc1"), "HEVC", gkrt::kHevcEncoderId, "UniXNU Video Encoder - HEVC (iris)"},
+         };
+         int entries[2] = {};
+         for (int i = 0; VtEncoder && i < 2; ++i) {
+-            const int keys[5] = {p->string("VTCodecType"), p->string("VTCodecName"), p->string("CMClassImplementationName"),
+-                                 p->string("VTRating"), p->string("CMClassImplementationID")};
+-            const int values[5] = {p->integer(codecs[i].type), p->string(codecs[i].name), p->string(codecs[i].description),
+-                                   p->integer(400), p->string(codecs[i].id)};
+-            entries[i] = p->dict(keys, values, 5);
++            const int profiles=gkrt::buildProfileLevelArray(*p,i==1);
++            const int keys[]={p->string("VTCodecType"),p->string("VTCodecName"),p->string("CMClassImplementationName"),
++                              p->string("VTRating"),p->string("CMClassImplementationID"),p->string("VTSupportedProfileArray")};
++            const int values[]={p->integer(codecs[i].type),p->string(codecs[i].name),p->string(codecs[i].description),
++                                p->integer(400),p->string(codecs[i].id),profiles};
++            entries[i]=p->dict(keys,values,6);
+         }
+         const int list = p->array(entries, VtEncoder && encoderDevice() != ~0u ? 2 : 0);
+         Writer w(buffer, 4096);
+@@ -3776,11 +3723,13 @@
+     case cc("encs"): encoderList(c, h); break;
+     case cc("+enc"): createDecoder(c, h, m, n); break;
+ #ifdef QCOM_IRIS_ENABLE_ENCODER
+-    case cc("eset"):
+-        setEncoderProperty(s, m, n);
+-        replyStatus(c, h, 0);
++    case cc("eset"): case cc("emul"):
++        replyStatus(c,h,setEncoderProperty(s,m,n,h.type==cc("emul")));
+         break;
+-    case cc("emul"): case cc("epfr"):
++    case cc("esav"):
++        encoderReply(c,h,s,nullptr);
++        break;
++    case cc("epfr"):
+         replyStatus(c, h, 0);
+         break;
+ #else
+@@ -3859,6 +3808,7 @@
+         Param key;
+         char name[96] = "";
+         if (param(m, n, cc(",key"), key)) plistString(key.value, key.size, name, sizeof name);
++        if (h.type==cc("ecop")) { encoderReply(c,h,s,name);break; }
+         if (!strcmp(name, h.type == cc("dcop") ? "UsingHardwareAcceleratedVideoDecoder" : "UsingHardwareAcceleratedVideoEncoder")) {
+             Plist *p = new Plist();
+             uint8_t buffer[192];

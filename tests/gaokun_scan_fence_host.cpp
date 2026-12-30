@@ -158,10 +158,20 @@ int main() {
     static_assert(!GaokunPanelMode::perProcSubmitActive(1000000, 1000000, 0));
     assert(GaokunPanelMode::perProcSubmitActive(500000, 749999));
     assert(!GaokunPanelMode::perProcSubmitActive(500000, 750000));
+    // Default (gk-par-perproc=1): parallel imports accept >= 2 MiB surfaces
+    // even while per-process GPU submits are active; rollback (=0) restores
+    // the pre-PR per-process block and 32 MiB full-frame restriction.
     static_assert(gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,false));
-    static_assert(!gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,true));
+    static_assert(gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,true));
+    static_assert(gaokunImportRange(gkLiveMask|gkImportMask,0,gkParallelImportMinBytes,true));
+    static_assert(!gaokunImportRange(gkLiveMask|gkImportMask,0,gkParallelImportMinBytes-4096,true));
+    static_assert(gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,false,false));
+    static_assert(!gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,true,false));
+    static_assert(!gaokunImportRange(gkLiveMask|gkImportMask,0,gkParallelImportMinBytes,false,false));
     assert(gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,false));
-    assert(!gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,true));
+    assert(gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,true));
+    assert(gaokunImportRange(gkLiveMask|gkImportMask,0,gkParallelImportMinBytes,true));
+    assert(!gaokunImportRange(gkLiveMask|gkImportMask,0,gkFrameBytes,true,false));
     {
         gkswap::Dispatch d{};
         uint64_t stats[gkswap::Count]{};

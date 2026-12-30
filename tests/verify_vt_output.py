@@ -8,18 +8,24 @@ import re
 import subprocess as sp
 
 
-def check_board(report: str, codec: str, count: int, required: bool):
+def supported(mask: int, codec: str, ten=False) -> bool:
+    required = {"h264": 1, "hevc": 7, "vp9": 31 if ten else 15}[codec]
+    return mask in (1, 7, 15, 31) and mask & required == required
+
+
+def check_board(report: str, codec: str, count: int, required: bool, ten=False):
     lines = [row for row in report.splitlines() if row.startswith("gaokun=")]
     if not required and not lines:
         return
     if len(lines)!=1:
         raise ValueError("missing unique Gaokun3 session evidence")
-    row = re.fullmatch(r"gaokun=1 mask=([0-7]) in=(\d+) out=(\d+) pic=(\d+) sessions=(\d+) maps=0 bytes=0",
+    row = re.fullmatch(r"gaokun=1 mask=([0-9a-f]+) in=(\d+) out=(\d+) pic=(\d+) sessions=(\d+) maps=0 bytes=0",
                        lines[0])
     if not row:
         raise ValueError("incomplete or unreleased Gaokun3 decoder")
-    mask, dst_in, dst_out, pictures, sessions = map(int,row.groups())
-    if (not mask & 1 or (codec=="hevc" and mask!=7) or not sessions or
+    mask = int(row[1],16)
+    dst_in, dst_out, pictures, sessions = map(int,row.groups()[1:])
+    if (not supported(mask,codec,ten) or not sessions or
             (dst_in,dst_out,pictures)!=(count,count,count)):
         raise ValueError("board counters or qualified codec mismatch")
 
@@ -30,16 +36,17 @@ def compare(path: Path, report: str, *, require_board=False, playback=False):
         "-show_entries", "stream=codec_name,pix_fmt,width,height:frame=width,height", "-of", "json", path]))
     stream, = info["streams"]
     codec = stream["codec_name"]
-    if codec not in ("h264", "hevc"):
-        raise ValueError("expected H.264 or HEVC")
+    if codec not in ("h264", "hevc", "vp9"):
+        raise ValueError("expected H.264, HEVC or VP9")
     pix = {"yuv420p":"nv12","yuv420p10le":"p010le"}[stream["pix_fmt"]]
     if playback:
-        proof = re.findall(r"^playback=1 mask=([0-7]) frames=(\d+) surfaces=(\d+) cancelled=\d+ maps=0 bytes=0$",
+        proof = re.findall(r"^playback=1 mask=([0-9a-f]+) frames=(\d+) surfaces=(\d+) cancelled=\d+ maps=0 bytes=0$",
                            report, re.M)
         if len(proof)!=1:
             raise ValueError("missing AVPlayer and Metal readback evidence")
-        mask,count,surfaces=map(int,proof[0])
-        if (not mask & 1 or (codec=="hevc" and mask!=7) or
+        mask=int(proof[0][0],16)
+        count,surfaces=map(int,proof[0][1:])
+        if (not supported(mask,codec,pix=="p010le") or
                 not 0 < count <= 2048 or not 0 < surfaces < count):
             raise ValueError("unqualified playback or no IOSurface reuse")
     else:
@@ -50,7 +57,7 @@ def compare(path: Path, report: str, *, require_board=False, playback=False):
         hw, submitted, count, decoded, errors, rc = map(int, summary[0])
         if hw != 1 or rc or errors or not 0 < count <= 2048 or submitted != count or decoded != count:
             raise ValueError(f"no complete hardware decode: {summary[0]}")
-        check_board(report,codec,count,require_board)
+        check_board(report,codec,count,require_board,pix=="p010le")
     rows = re.findall(r"^frame=(\d+) time=(-?\d+)/(\d+) hash=([0-9a-f]{64})$", report, re.M)
     if sorted(int(i) for i, *_ in rows) != list(range(count)):
         raise ValueError("missing or duplicate frame")

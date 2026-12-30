@@ -1,0 +1,76 @@
+SPDX-FileCopyrightText: 2026 bigshezhang
+SPDX-License-Identifier: APSL-2.0
+NECP: match signing identifiers even when an application ID isn't specified.
+From bigshezhang, yzddmr6/onepluspad-2pro-macos 7e6ee045
+kernel/patches/xnu-12377.121.6/local/necp-evaluate-SIGNING_IDENTIFIER-independently-of-APP_ID.patch
+XNU 12377.121.6. Keep the conditions conjunctive. Distinct signing
+identifiers must remain distinct when socket policies are deduplicated.
+No policy results, rule order, entitlements or user preferences change.
+
+diff --git a/bsd/net/necp.c b/bsd/net/necp.c
+index 13e9296..4b1c57a 100644
+--- a/bsd/net/necp.c
++++ b/bsd/net/necp.c
+@@ -5524,6 +5524,11 @@ necp_kernel_socket_policy_is_unnecessary(struct necp_kernel_socket_policy *polic
+ 			continue;
+ 		}
+
++		if (compared_policy->condition_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER &&
++		    strcmp(compared_policy->cond_signing_identifier, policy->cond_signing_identifier) != 0) {
++			continue;
++		}
++
+ 		if (compared_policy->condition_mask & NECP_KERNEL_CONDITION_REAL_APP_ID &&
+ 		    compared_policy->cond_real_app_id != policy->cond_real_app_id) {
+ 			continue;
+@@ -9204,29 +9209,29 @@ necp_socket_check_policy(struct necp_kernel_socket_policy *kernel_policy,
+ 			}
+ 		}
+
+-		// Check signing identifier only after APP ID matched
+-		if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER ||
+-		    kernel_policy->condition_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
+-			u_int8_t matched = necp_boolean_state_false;
+-			const char *signing_id __null_terminated = cs_identity_get(proc ? proc : current_proc());
+-			NECP_DATA_TRACE_LOG_CONDITION_SOCKET_STR(debug, socket, "SOCKET", kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER,
+-			    "NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER",
+-			    kernel_policy->cond_signing_identifier ? kernel_policy->cond_signing_identifier : "<n/a>",
+-			    signing_id ? signing_id : "<n/a>");
+-			if (signing_id != NULL) {
+-				if (strcmp(signing_id, kernel_policy->cond_signing_identifier) == 0) {
+-					matched = necp_boolean_state_true;
+-				}
++	}
++
++	// Check signing identifier independently of APP ID
++	if (kernel_policy->condition_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
++		u_int8_t matched = necp_boolean_state_false;
++		const char *signing_id __null_terminated = cs_identity_get(proc ? proc : current_proc());
++		NECP_DATA_TRACE_LOG_CONDITION_SOCKET_STR(debug, socket, "SOCKET", kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER,
++		    "NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER",
++		    kernel_policy->cond_signing_identifier ? kernel_policy->cond_signing_identifier : "<n/a>",
++		    signing_id ? signing_id : "<n/a>");
++		if (signing_id != NULL) {
++			if (strcmp(signing_id, kernel_policy->cond_signing_identifier) == 0) {
++				matched = necp_boolean_state_true;
+ 			}
++		}
+
+-			if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
+-				if (matched == necp_boolean_state_true) {
+-					return FALSE;
+-				}
+-			} else {
+-				if (matched != necp_boolean_state_true) {
+-					return FALSE;
+-				}
++		if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
++			if (matched == necp_boolean_state_true) {
++				return FALSE;
++			}
++		} else {
++			if (matched != necp_boolean_state_true) {
++				return FALSE;
+ 			}
+ 		}
+ 	}

@@ -14,6 +14,9 @@ static_assert(gaokun::video::globalPolicy(0x210406) && gaokun::video::globalPoli
 static_assert(!gaokun::video::globalPolicy(0x210407) && !gaokun::video::globalPolicy(0x250006) &&
               !gaokun::video::globalPolicy(0x25040e) && !gaokun::video::globalPolicy(0x250400));
 
+static void IOSleep(unsigned) {assert(false);}
+#include "../board/gaokun3/native/GaokunMediaRoutes.h"
+
 namespace {
 
 struct FakeBus {
@@ -163,6 +166,17 @@ void testPrerequisiteGates() {
             reg.second = saved;
         }
         iris.forbidAccess = false;
+        for (uint32_t validL : {0x25u, 0x34u, 0x39u, 0x45u}) {
+            vcc.regs[7].second = validL;
+            captureSnapshot(gcc, vcc, iris, s, true);
+            assert(s.irisRead);
+        }
+        for (uint32_t badL : {0x00u, 0x53u, 0x57u, UINT32_MAX}) {
+            vcc.regs[7].second = badL;
+            captureSnapshot(gcc, vcc, iris, s, true);
+            assert(!s.irisRead);
+        }
+        vcc.regs[7].second = 0x25u;
         captureSnapshot(gcc, vcc, iris, s, true);
         assert(s.irisRead);
         iris.regs[0].second = 0;
@@ -215,6 +229,83 @@ void testSmmuAudit() {
         assert(!a.ok && !audio.complete);
         auditSmmu(q,a,&audio,{10,11});
         assert(a.ok && audio.complete && !audio.matches && a.videoUsed && a.dma.hits==3);
+        // A client may only discount the exact CP pair that the media
+        // lease owns along with both ordinary video streams.
+        FakeBus live=q;
+        live.regs.push_back({0x800+4*12,0x80002a04u});
+        live.regs.push_back({0xc00+4*12,kArpBank});
+        live.regs.push_back({0x800+4*13,0x80002e04u});
+        live.regs.push_back({0xc00+4*13,kArpBank});
+        for (const auto bad:{IrisSlots{10,11},IrisSlots{10,11,13,12},
+                             IrisSlots{10,11,12,12},IrisSlots{10,11,12,14}}) {
+            auditSmmu(live,a,&audio,bad);
+            assert(!a.ok && !audio.complete);
+        }
+        auditSmmu(live,a,&audio,{10,11,12,13});
+        assert(a.ok && a.arp.hits==3 && a.arpUsed && audio.complete && !audio.matches);
+        StreamSurvey sensor{0x521,104};
+        auditSmmu(live,a,&sensor,{10,11,12,13});
+        assert(a.ok && sensor.complete && !sensor.matches);
+        // CB15 may lose zero, one or both aliases before its final
+        // reset fails. CB101 may be pinned independently on the same exit.
+        for (unsigned mask=0;mask<16;mask++) {
+            auto broken=live;
+            gaokun::MediaRoutes routes{};
+            gaokun::MediaLease lease(routes);
+            lease.claimPersistent(1); // concurrent SLPI
+            const auto setup=lease.video(10,11,[&]{
+                gaokun::MediaLease cp(routes);
+                cp.claimPersistent(2);
+                routes.arpFirst=12;routes.arpSecond=13;
+                auditSmmu(broken,a,&sensor,mediaSlots(cp));
+                assert(a.ok && sensor.complete && cp.capacity(a.freeSmrs)==kSmmuGroups+1);
+                for (unsigned j=0;j<4;j++) {
+                    if (!(mask&(1u<<j))) broken.regs[5+2*j].second=0;
+                    else if (j&1) broken.regs[6+2*j].second=kFault;
+                }
+                retainIrisSlots<kArpBank>(cp,broken,12,13,true);
+                return -1;
+            });
+            assert(setup==-1);
+            retainIrisSlots<kVideoBank>(lease,broken,10,11,false);
+            assert(routes.owned==1u+__builtin_popcount(mask));
+            for (StreamSurvey *observer:{&audio,&sensor}) {
+                auditSmmu(broken,a,observer,mediaSlots(lease));
+                assert(a.ok && observer->complete && lease.capacity(a.freeSmrs)==kSmmuGroups+1);
+            }
+            if (mask) {
+                unsigned j=__builtin_ctz(mask);
+                const auto route=broken.regs[6+2*j].second;
+                broken.regs[6+2*j].second=104;
+                auditSmmu(broken,a,&sensor,mediaSlots(lease));
+                assert(!a.ok && !sensor.complete);
+                broken.regs[6+2*j].second=route;
+                broken.regs[5+2*j].second|=0x04000000u;
+                auditSmmu(broken,a,&audio,mediaSlots(lease));
+                assert(!a.ok && !audio.complete);
+            }
+        }
+        // An attach that failed before the persistent claim still owns
+        // exactly the aliases that remained valid on the bus.
+        {
+            gaokun::MediaRoutes routes{};
+            gaokun::MediaLease lease(routes);
+            retainIrisSlots<kArpBank>(lease,live,12,13,false);
+            assert(routes.owned==2 && routes.arpRetained);
+            auto cpOnly=live;
+            cpOnly.regs[5].second=cpOnly.regs[7].second=0;
+            auditSmmu(cpOnly,a,&audio,mediaSlots(lease));
+            assert(a.ok && a.arpUsed && audio.complete);
+            auditSmmu(cpOnly,a,&audio,{~0u,~0u,12,13});
+            assert(!a.ok && !audio.complete);
+        }
+        live.regs.back().second=104;
+        auditSmmu(live,a,&sensor,{10,11,12,13});
+        assert(!a.ok && !sensor.complete);
+        live.regs.back().second=kArpBank;
+        live.regs[9].second|=0x04000000u;
+        auditSmmu(live,a,&sensor,{10,11,12,13});
+        assert(!a.ok && !sensor.complete);
         for (const auto wrong : {IrisSlots{11,10},IrisSlots{10,12}}) {
             auditSmmu(q,a,&audio,wrong);
             assert(!a.ok);

@@ -13,6 +13,7 @@ enum State : uint32_t {
 
 constexpr uint32_t kEmptyStormLimit = 100000;
 constexpr unsigned kFallbackPollMs = 50;
+constexpr unsigned kIdleFallbackPollMs = 2000;
 
 struct Snapshot {
     uint32_t state;
@@ -127,18 +128,23 @@ struct Controller {
     // Decide at the actual lx_pump poll, not on return from a sleep. A TX
     // interrupt says nothing about RX. Neither interrupts nor timer wakeups
     // move the deadline. Sweep once at the polling -> IRQ handoff as well.
-    bool pollIrqMode(uint64_t nowMs) {
+    bool pollIrqMode(uint64_t nowMs, unsigned fallbackMs = kFallbackPollMs) {
         if (!live()) return false;
+        const unsigned interval = fallbackMs ? fallbackMs : kFallbackPollMs;
+        if (nextSweepMs > nowMs + interval) nextSweepMs = nowMs + interval;
         if (nowMs < nextSweepMs) return true;
         if (nextSweepMs) __atomic_add_fetch(&fallbackPolls, 1u, __ATOMIC_RELAXED);
-        nextSweepMs = nowMs + kFallbackPollMs;
+        nextSweepMs = nowMs + interval;
         return false;
     }
 
-    unsigned waitBudget(uint64_t nowMs, unsigned requested) const {
+    unsigned waitBudget(uint64_t nowMs, unsigned requested,
+                        unsigned fallbackMs = kFallbackPollMs) const {
         if (!live()) return requested > 1 ? 1 : requested;
-        if (nowMs >= nextSweepMs) return 0;
-        const uint64_t left = nextSweepMs - nowMs;
+        const unsigned interval = fallbackMs ? fallbackMs : kFallbackPollMs;
+        const uint64_t effNext = (nextSweepMs > nowMs + interval) ? (nowMs + interval) : nextSweepMs;
+        if (nowMs >= effNext) return 0;
+        const uint64_t left = effNext - nowMs;
         return left < requested ? static_cast<unsigned>(left) : requested;
     }
 

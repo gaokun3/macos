@@ -62,29 +62,36 @@ const char *checkFile(Q &q, uint64_t &next, const char *&state) {
     };
     state = "bpb";
     if (auto e = q.read(esp)) return e;
+    const uint32_t fatSectors = word(36);
+    const uint32_t dataStart = 32u + 2u * fatSectors;
+    // Require each FAT to cover all addressable clusters on the 1 GiB ESP:
+    // fatSectors * 128 >= 2 + (espSize - dataStart) / 8 (2043 -> 261504 < 261631, 2044 -> 261632 >= 261631).
     if (d[510] != 85 || d[511] != 170 || word(11) != 0x20080200 || d[15] || d[16] != 2 ||
-        word(17) || word(32) != espSize || word(36) != 2048 || word(40) || word(44) != 2 ||
+        word(17) || word(32) != espSize || fatSectors < 2044u || fatSectors > 2056u ||
+        uint64_t(fatSectors) * 128ULL < 2ULL + (espSize - dataStart) / 8ULL ||
+        word(40) || word(44) != 2 ||
         word(67) != 0x9865fa98 || memcmp(d + 71, "MAC27EFI   FAT32   ", 19)) return nullptr;
 #if GK3_SHARED_APFS
     memcpy(q.r.espBoot,d,512);
+    q.r.espFatSectors = 0;
 #endif
     state = "directory";
-    if (auto e = q.read(esp + 4128, 8)) return e;
+    if (auto e = q.read(esp + dataStart, 8)) return e;
     unsigned found = 0;
     for (unsigned i = 0; i < 4096 && d[i]; i += 32) {
         if (memcmp(d + i, "GK3LOG  BIN", 11)) continue;
         const unsigned start = ((word(i + 20) & 65535U) << 16) | (word(i + 26) & 65535U);
-        if (d[i + 11] != 32 || start<3 || start>2+(espSize-4128)/8-clusters || word(i + 28) != clusters * 4096) return nullptr;
+        if (d[i + 11] != 32 || start<3 || start>2+(espSize-dataStart)/8-clusters || word(i + 28) != clusters * 4096) return nullptr;
 #if GK3_SHARED_APFS
         cluster=start; q.r.logDirOffset=i;
 #endif
         ++found;
     }
     if (found != 1) return nullptr;
-    const auto file=esp+4128+(cluster-2)*8ULL;
+    const auto file=esp+dataStart+(cluster-2)*8ULL;
     state = "chain";
     for (unsigned fat = 0; fat < 2; ++fat) {
-        const uint64_t start = esp + 32 + fat * 2048;
+        const uint64_t start = esp + 32 + fat * fatSectors;
         if (auto e = q.read(start)) return e;
         if ((word(4) & 0x0c000000U) != 0x0c000000U || word(8) < 0xffffff8U) return nullptr;
 #if GK3_SHARED_APFS
@@ -107,6 +114,9 @@ const char *checkFile(Q &q, uint64_t &next, const char *&state) {
     if (memcmp(d, marker, sizeof marker)) return nullptr;
 
     q.r.logFile=file;
+#if GK3_SHARED_APFS
+    q.r.espFatSectors = fatSectors;
+#endif
     q.r.logCluster=cluster;
     uint64_t last = 0;
     for (unsigned i = 0; i < clusters; i += 8) {

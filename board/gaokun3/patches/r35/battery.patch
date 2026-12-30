@@ -1,10 +1,12 @@
 --- a/GaokunEcBattery.cpp
 +++ b/GaokunEcBattery.cpp
-@@ -8,12 +8,17 @@
+@@ -8,26 +8,35 @@
  //   - arch/arm64/boot/dts/qcom/sc8280xp.dtsi & sc8280xp-huawei-gaokun3.dts
  //   - drivers/clk/qcom/gcc-sc8280xp.c (QUPv3 Wrap 1 SE 7)
  
 +#include "GaokunBatteryEstimate.h"
++#include "GaokunEcBus.h"
++#include "GaokunEcSmartCharge.h"
 +#include "GaokunLidStandby.h"
 +#include "GaokunBootArgs.h"
  #include <IOKit/IODeviceMemory.h>
@@ -16,9 +18,17 @@
  #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 +#include <IOKit/pwr_mgt/RootDomain.h>
  #include <kern/thread.h>
++#include <libkern/c++/OSArray.h>
  #include <libkern/c++/OSBoolean.h>
  #include <libkern/c++/OSDictionary.h>
-@@ -26,8 +31,7 @@
+ #include <libkern/c++/OSMetaClass.h>
+ #include <libkern/c++/OSNumber.h>
++#include <libkern/c++/OSString.h>
+ #include <libkern/c++/OSSymbol.h>
+ #include <mach/kmod.h>
++#include <mach/mach_time.h>
+ #include <pexpert/pexpert.h>
+ 
  extern "C" {
  extern kmod_info_t g_kernel_kmod_info;
  extern void gaokun_ec_static_init(void) __asm__("__GLOBAL__sub_I_GaokunEcBattery.cpp");
@@ -28,7 +38,26 @@
  }
  
  namespace {
-@@ -140,11 +144,14 @@ struct EcI2c {
+@@ -122,6 +131,18 @@ struct EcI2c {
+   volatile uint32_t *tlmm = nullptr;
+   volatile uint32_t *se = nullptr;
+   uint32_t txFifoDepth = 16;
++  IOLock *busLock = nullptr;
++  gaokun_ec::BusPacer pacer{};
++  volatile uint32_t statTx = 0U;
++  volatile uint32_t statErr = 0U;
++  volatile uint32_t statWaits = 0U;
++  volatile uint32_t statTopups = 0U;
++
++  static uint64_t nowUs() {
++    uint64_t ns = 0ULL;
++    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++    return ns / 1000ULL;
++  }
+ 
+   static inline uint32_t rd32(volatile uint32_t *base, uint32_t off) {
+     uint32_t v = base[off >> 2];
+@@ -140,11 +161,14 @@ struct EcI2c {
    }
  
    bool enableClocks() {
@@ -43,7 +72,7 @@
      wr32(gcc, kGccQup1Vote, rd32(gcc, kGccQup1Vote) | kGccQup1Bits);
      wr32(gcc, kGccQup1S7Reg, rd32(gcc, kGccQup1S7Reg) | kGccQup1S7Bit);
      for (int i = 0; i < 5; ++i) {
-@@ -223,6 +230,7 @@ struct EcI2c {
+@@ -223,6 +247,7 @@ struct EcI2c {
        return false;
      }
  
@@ -51,16 +80,81 @@
      // Put SE into polled FIFO mode
      wr32(se, SE_GSI_EVENT_EN, 0);
      wr32(se, SE_IRQ_EN, 0);
-@@ -348,6 +356,7 @@ struct EcSnapshot {
+@@ -313,11 +338,51 @@ struct EcI2c {
+   }
+ 
+   int ecRequest(const uint8_t *req, uint32_t reqLen, uint8_t *resp, uint32_t respLen) {
+-    int r = xferWrite(kEcAddr, req, reqLen, true);
+-    if (r == 0) r = xferRead(kEcAddr, resp, respLen);
+-    IOSleep(3); // ACPI EC transaction pacing (2..2.5 ms in huawei-gaokun-ec.c)
+-    if (r != 0) return r;
+-    return resp[0] ? -(int)resp[0] : 0;
++    IOLock *lock = __atomic_load_n(&busLock, __ATOMIC_ACQUIRE);
++    if (!lock) return -12;
++    IOLockLock(lock);
++    const int rc = pacer.execute(
++        []() { return EcI2c::nowUs(); },
++        [](unsigned ms) { IOSleep(ms); },
++        [](unsigned us) { IODelay(us); },
++        [&]() -> int {
++          int r = xferWrite(kEcAddr, req, reqLen, true);
++          if (r == 0) r = xferRead(kEcAddr, resp, respLen);
++          if (r != 0) return r;
++          return resp[0] ? -(int)resp[0] : 0;
++        });
++    __atomic_store_n(&statTx, pacer.txCount, __ATOMIC_RELAXED);
++    __atomic_store_n(&statErr, pacer.txErrors, __ATOMIC_RELAXED);
++    __atomic_store_n(&statWaits, pacer.paceWaits, __ATOMIC_RELAXED);
++    __atomic_store_n(&statTopups, pacer.paceTopups, __ATOMIC_RELAXED);
++    IOLockUnlock(lock);
++    return rc;
++  }
++
++  int ecSmartChargeReadData(uint8_t out4[gaokun_ec::kSmartChargeDataBytes]) {
++    uint8_t req[3] = {gaokun_ec::kEcSmartChargeGroup, gaokun_ec::kEcSmartChargeDataRead, 0U};
++    uint8_t resp[2U + gaokun_ec::kSmartChargeDataBytes] = {};
++    const int r = ecRequest(req, sizeof(req), resp, sizeof(resp));
++    if (r == 0) memcpy(out4, resp + 2U, gaokun_ec::kSmartChargeDataBytes);
++    return r;
++  }
++
++  int ecSmartChargeWriteData(const uint8_t in4[gaokun_ec::kSmartChargeDataBytes]) {
++    uint8_t req[3U + gaokun_ec::kSmartChargeDataBytes] = {
++      gaokun_ec::kEcSmartChargeGroup, gaokun_ec::kEcSmartChargeDataWrite,
++      static_cast<uint8_t>(gaokun_ec::kSmartChargeDataBytes),
++      in4[0], in4[1], in4[2], in4[3],
++    };
++    uint8_t resp[2] = {};
++    return ecRequest(req, sizeof(req), resp, sizeof(resp));
++  }
++
++  int ecReadNtc(uint8_t sensorId, int16_t *outDeciC) {
++    uint8_t req[4] = {0x02U, gaokun_ec::kEcTempCmd, 0x01U, sensorId};
++    uint8_t resp[4] = {};
++    const int r = ecRequest(req, sizeof(req), resp, sizeof(resp));
++    if (r == 0 && outDeciC) *outDeciC = gaokun_ec::decodeNtcLe16(resp[2], resp[3]);
++    return r;
+   }
+ 
+   int ecReadByte(uint8_t reg, uint8_t *out) {
+@@ -348,19 +413,72 @@ struct EcSnapshot {
    bool lidOpen = true;
    uint8_t rawAdp = 0;
    uint8_t rawBatSt = 0;
 +  uint16_t tempDeciK = 0;
    uint16_t percent = 0;
    uint16_t voltageMv = 0;
++  uint16_t cellMv[2] = {};
++  bool cellValid = false;
    uint16_t capMah = 0;
-@@ -358,9 +367,32 @@ struct EcSnapshot {
+   uint16_t fullMah = 0;
+   int16_t currentMa = 0;
+   uint16_t designMah = 0;
+   uint16_t designMv = 0;
++  uint16_t serialNum = 0;
    uint16_t cycles = 0;
++  char vendor[gaokun_ec::kEcBatStrBufLen]{};
++  char model[gaokun_ec::kEcBatStrBufLen]{};
  };
  
 +struct EcTelemetry {
@@ -72,15 +166,39 @@
 +  unsigned voltageMv = 0;
 +  int currentMa = 0;
 +  unsigned percent = 0;
++  uint64_t updatedMs = 0ULL;
 +};
 +static IOLock *g_telemLock = nullptr;
 +static EcTelemetry g_telem{};
++struct EcSmartChargeSync {
++  bool pending = false;
++  uint8_t requestedEndPct = 100U;
++  bool hasDesiredReplay = false;
++  uint8_t desiredEndPct = 100U;
++  bool recoveryPending = false;
++  bool recoveryForExplicit100 = false;
++  int preservedApplyError = 0;
++  gaokun_ec::SmartChargeProbeScheduler recoverySched{};
++  gaokun_ec::SmartChargeProbeScheduler probeSched{};
++  gaokun_ec::SmartChargeState state{};
++};
++static gaokun_ec::NtcSnapshot g_ntcTelem{};
++static EcSmartChargeSync g_smartChg{};
++static volatile uint32_t g_smartChgEnabled = 0U;
 +
 +static void publishTelemetry(const EcTelemetry &next) {
 +  IOLock *lock = __atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE);
 +  if (!lock) return;
 +  IOLockLock(lock);
 +  g_telem = next;
++  IOLockUnlock(lock);
++}
++
++static void publishNtcTelemetry(const gaokun_ec::NtcSnapshot &next) {
++  IOLock *lock = __atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE);
++  if (!lock) return;
++  IOLockLock(lock);
++  g_ntcTelem = next;
 +  IOLockUnlock(lock);
 +}
 +
@@ -92,7 +210,7 @@
  static volatile uint32_t g_ecReads = 0;
  static volatile uint32_t g_ecErrs = 0;
  static volatile int g_ecLastErr = 0;
-@@ -368,9 +400,8 @@ static volatile uint32_t g_lidOpen = 1U;
+@@ -368,9 +486,8 @@ static volatile uint32_t g_lidOpen = 1U;
  static volatile uint32_t g_lidEvents = 0U;
  static volatile uint8_t  g_lidRaw = 0U;
  static uint32_t g_lidActionEnabled = 1U;
@@ -103,7 +221,7 @@
  }
  
  } // namespace
-@@ -378,6 +409,7 @@ static inline uint16_t rdLe16(const uint8_t *p) {
+@@ -378,6 +495,7 @@ static inline uint16_t rdLe16(const uint8_t *p) {
  class GaokunBattery : public IOPMPowerSource {
    OSDeclareDefaultStructors(GaokunBattery)
    bool published = false;
@@ -111,10 +229,17 @@
  
    void setNum(const char *key, int64_t val) {
      const OSSymbol *sym = OSSymbol::withCString(key);
-@@ -391,48 +423,142 @@ class GaokunBattery : public IOPMPowerSource {
+@@ -391,48 +509,199 @@ class GaokunBattery : public IOPMPowerSource {
      if (sym) setPSProperty(sym, val ? kOSBooleanTrue : kOSBooleanFalse);
      OSSafeReleaseNULL(sym);
    }
++  void setStr(const char *key, const char *val) {
++    const OSSymbol *sym = OSSymbol::withCString(key);
++    OSString *s = OSString::withCString(val);
++    if (sym && s) setPSProperty(sym, s);
++    OSSafeReleaseNULL(s);
++    OSSafeReleaseNULL(sym);
++  }
 +  void clearKey(const char *key) {
 +    if (properties && properties->getObject(key)) properties->removeObject(key);
 +    removeProperty(key);
@@ -125,8 +250,14 @@
 +    clearKey("AppleRawMaxCapacity");
 +    clearKey("NominalChargeCapacity");
 +    clearKey("DesignCapacity");
++    clearKey("MaximumCapacityPercent");
 +    clearKey("InstantAmperage");
 +    clearKey("CycleCount");
++    clearKey("Temperature");
++    clearKey("Manufacturer");
++    clearKey("DeviceName");
++    clearKey("Serial");
++    clearKey("BatterySerialNumber");
 +    clearKey("BatteryData");
 +  }
  
@@ -150,12 +281,15 @@
 +    setNum("AvgTimeToEmpty", e.empty);
 +    setNum("AvgTimeToFull", e.full);
 +    setNum("InstantTimeToEmpty", e.instantEmpty);
-+    // Reference drivers disagree on the system Temperature units. Keep
-+    // the EC value explicitly labelled, out of powerd thermal policy.
 +    const bool tempValid = s.present && gaokun_ec::validTemp(s.tempDeciK);
 +    setFlag("GaokunBatteryTempValid", tempValid);
-+    if (tempValid) setNum("GaokunBatteryDeciC", gaokun_ec::deciC(s.tempDeciK));
-+    else clearKey("GaokunBatteryDeciC");
++    if (tempValid) {
++      setNum("GaokunBatteryDeciC", gaokun_ec::deciC(s.tempDeciK));
++      setNum("Temperature", gaokun_ec::tempCentiC(s.tempDeciK));
++    } else {
++      clearKey("GaokunBatteryDeciC");
++      clearKey("Temperature");
++    }
 +  }
 +
    void publishSnapshot(const EcSnapshot &s) {
@@ -222,11 +356,29 @@
 -      if (const OSSymbol *k = OSSymbol::withCString(kIOPMPSAdapterDetailsKey)) {
 -        setPSProperty(k, adp);
 -        k->release();
+-      }
+-      adp->release();
 +    if (s.present && s.designMah > 0) setNum("DesignCapacity", (int64_t)s.designMah);
 +    else clearKey("DesignCapacity");
-+
++    const uint32_t healthPct = s.present ? gaokun_ec::maxCapacityPercent(s.fullMah, s.designMah) : 0U;
++    if (healthPct > 0U) setNum("MaximumCapacityPercent", (int64_t)healthPct);
++    else clearKey("MaximumCapacityPercent");
++    if (s.present && s.vendor[0]) setStr("Manufacturer", s.vendor);
++    else clearKey("Manufacturer");
++    if (s.present && s.model[0]) setStr("DeviceName", s.model);
++    else clearKey("DeviceName");
++    char serialBuf[5] = {};
++    const bool hasSerial = s.present && gaokun_ec::formatSerialHex(s.serialNum, serialBuf);
++    if (hasSerial) {
++      setStr("Serial", serialBuf);
++      setStr("BatterySerialNumber", serialBuf);
++    } else {
++      clearKey("Serial");
++      clearKey("BatterySerialNumber");
+     }
+ 
 +    if (s.present) {
-+      if (OSDictionary *bd = OSDictionary::withCapacity(12)) {
++      if (OSDictionary *bd = OSDictionary::withCapacity(20)) {
 +        auto putBd = [&](const char *k, int64_t v) {
 +          if (OSNumber *n = OSNumber::withNumber((unsigned long long)v, 32)) {
 +            bd->setObject(k, n);
@@ -251,18 +403,41 @@
 +          putBd("FullChargeCapacity", (int64_t)s.fullMah);
 +        }
 +        if (s.designMah > 0) putBd("DesignCapacity", (int64_t)s.designMah);
++        if (s.voltageMv > 0) putBd("Voltage", (int64_t)s.voltageMv);
++        if (s.designMv > 0) putBd("DesignVoltage", (int64_t)s.designMv);
++        if (s.cycles > 0) putBd("CycleCount", (int64_t)s.cycles);
++        if (g_ecInfo && gaokun_ec::validTemp(s.tempDeciK))
++          putBd("Temperature", gaokun_ec::tempCentiC(s.tempDeciK));
++        if (hasSerial) {
++          if (OSString *ss = OSString::withCString(serialBuf)) {
++            bd->setObject("Serial", ss);
++            ss->release();
++          }
++        }
++        if (s.cellValid && gaokun_ec::validCellVoltages2S(s.cellMv[0], s.cellMv[1], s.voltageMv)) {
++          if (OSArray *cv = OSArray::withCapacity(2)) {
++            for (unsigned i = 0U; i < 2U; ++i) {
++              if (OSNumber *n = OSNumber::withNumber((unsigned long long)s.cellMv[i], 32)) {
++                cv->setObject(n);
++                n->release();
++              }
++            }
++            if (cv->getCount() == 2U) bd->setObject("CellVoltage", cv);
++            cv->release();
++          }
++        }
 +        if (const OSSymbol *k = OSSymbol::withCString("BatteryData")) {
 +          setPSProperty(k, bd);
 +          k->release();
 +        }
 +        bd->release();
-       }
--      adp->release();
++      }
 +    } else {
 +      clearKey("BatteryData");
-     }
- 
-+    // Update lock-guarded telemetry snapshot for GaokunAppleSmc consumers.
++    }
++
++    // Update lock-guarded telemetry snapshot for GaokunAppleSmc, GaokunHidSensors,
++    // and GaokunThermal consumers (30 s monotonic TTL via gaokun_ec::kBatteryTelemetryMaxAgeMs).
 +    EcTelemetry next{};
 +    if (s.present) {
 +      const bool tValid = gaokun_ec::validTemp(s.tempDeciK);
@@ -274,6 +449,7 @@
 +      next.percent = pct;
 +      next.acOnline = s.acOnline;
 +      next.charging = s.charging;
++      next.updatedMs = EcI2c::nowUs() / 1000ULL;
 +    }
 +    publishTelemetry(next);
 +
@@ -282,15 +458,47 @@
      if (!published) {
        published = true;
        registerService();
-@@ -498,6 +624,7 @@ static bool readEcStatus(EcSnapshot &s) {
+@@ -460,7 +729,16 @@ static bool readEcInfo(EcSnapshot &s) {
+   }
+   s.designMah = rdLe16(info + 2);
+   s.designMv  = rdLe16(info + 4);
++  s.serialNum = rdLe16(info + 6);
+   s.cycles    = rdLe16(info + 10);
++  s.vendor[0] = '\0';
++  s.model[0] = '\0';
++  uint8_t rawStr[gaokun_ec::kEcBatStrRawLen] = {};
++  if (g_ec.ecReadMulti(gaokun_ec::kEcBatVendorReg, rawStr, sizeof(rawStr)) == 0)
++    gaokun_ec::sanitizeEcAscii(rawStr, sizeof(rawStr), s.vendor, sizeof(s.vendor));
++  memset(rawStr, 0, sizeof(rawStr));
++  if (g_ec.ecReadMulti(gaokun_ec::kEcBatModelReg, rawStr, sizeof(rawStr)) == 0)
++    gaokun_ec::sanitizeEcAscii(rawStr, sizeof(rawStr), s.model, sizeof(s.model));
+   return true;
+ }
+ 
+@@ -498,6 +776,22 @@ static bool readEcStatus(EcSnapshot &s) {
    s.capMah    = rdLe16(st + 4);
    s.fullMah   = rdLe16(st + 6);
    s.currentMa = (int16_t)rdLe16(st + 10);
 +  if (g_ecInfo) s.tempDeciK = rdLe16(st + 12);
++  s.cellValid = false;
++  s.cellMv[0] = 0U;
++  s.cellMv[1] = 0U;
++  if (s.voltageMv > 0U) {
++    uint8_t cells[gaokun_ec::kEcBatCellsRawLen] = {};
++    if (g_ec.ecReadMulti(gaokun_ec::kEcBatCell0Reg, cells, sizeof(cells)) == 0) {
++      const uint16_t c0 = rdLe16(cells + 0);
++      const uint16_t c1 = rdLe16(cells + 2);
++      if (gaokun_ec::validCellVoltages2S(c0, c1, s.voltageMv)) {
++        s.cellMv[0] = c0;
++        s.cellMv[1] = c1;
++        s.cellValid = true;
++      }
++    }
++  }
  
    // Bitwise decode matching huawei-gaokun-battery.c (discharging overrides stale charging bit)
    s.discharging = (bst & 1U) != 0;
-@@ -509,11 +636,54 @@ static bool readEcStatus(EcSnapshot &s) {
+@@ -509,11 +803,250 @@ static bool readEcStatus(EcSnapshot &s) {
    return true;
  }
  
@@ -340,6 +548,202 @@
 +  } else lastError = 0;
 +}
 +
++static __attribute__((noinline)) void publishSmartChargeProp(const gaokun_ec::SmartChargeState &st) {
++  if (!g_battery) return;
++  char buf[160]{};
++  if (gaokun_ec::formatSmartChargeStatus(st, buf, sizeof(buf)) > 0U) {
++    g_battery->setProperty("GaokunSmartCharge", buf);
++  }
++}
++
++static __attribute__((noinline)) void serviceSmartCharge(
++    bool busHealthy, uint32_t tick, bool recovered) {
++  if (!__atomic_load_n(&g_smartChgEnabled, __ATOMIC_ACQUIRE)) return;
++  IOLock *lock = __atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE);
++  if (!lock) return;
++  if (!busHealthy) {
++    IOLockLock(lock);
++    g_smartChg.state.hwVerified = false;
++    g_smartChg.probeSched.reset();
++    g_smartChg.recoverySched.reset();
++    if (!g_smartChg.pending && !g_smartChg.recoveryPending && g_smartChg.hasDesiredReplay) {
++      g_smartChg.pending = true;
++      g_smartChg.requestedEndPct = g_smartChg.desiredEndPct;
++    }
++    const gaokun_ec::SmartChargeState snap = g_smartChg.state;
++    IOLockUnlock(lock);
++    publishSmartChargeProp(snap);
++    return;
++  }
++  bool doApply = false;
++  uint8_t targetPct = 100U;
++  bool doRecovery = false;
++  bool recoveryExplicit100 = false;
++  bool doProbe = false;
++  IOLockLock(lock);
++  if (recovered) {
++    g_smartChg.probeSched.reset();
++    g_smartChg.recoverySched.reset();
++  }
++  if (g_smartChg.pending) {
++    doApply = true;
++    targetPct = g_smartChg.requestedEndPct;
++    g_smartChg.pending = false;
++    g_smartChg.recoveryPending = false;
++    g_smartChg.recoveryForExplicit100 = false;
++  } else if (g_smartChg.recoveryPending &&
++             g_smartChg.recoverySched.shouldProbe(tick, false)) {
++    doRecovery = true;
++    recoveryExplicit100 = g_smartChg.recoveryForExplicit100;
++  } else if (!g_smartChg.recoveryPending &&
++             g_smartChg.probeSched.shouldProbe(tick, g_smartChg.state.hwVerified)) {
++    doProbe = true;
++  }
++  IOLockUnlock(lock);
++  if (doApply) {
++    gaokun_ec::SmartChargeApplyOutcome outcome{};
++    const auto rc = gaokun_ec::applyChargeLimitSafe(
++        targetPct,
++        [](uint8_t out[4]) { return g_ec.ecSmartChargeReadData(out); },
++        [](const uint8_t in[4]) { return g_ec.ecSmartChargeWriteData(in); },
++        outcome);
++    IOLockLock(lock);
++    const bool superseded = g_smartChg.pending;
++    if (outcome.lastReadback.valid) g_smartChg.state.lastReadback = outcome.lastReadback;
++    if (rc == gaokun_ec::SmartChargeResult::Ok) {
++      g_smartChg.state.lastError = 0;
++      g_smartChg.preservedApplyError = 0;
++      g_smartChg.state.hwVerified = true;
++      g_smartChg.state.limitActive = outcome.verified.limitActive;
++      g_smartChg.state.startPct = outcome.verified.startPct;
++      g_smartChg.state.endPct = outcome.verified.endPct;
++      ++g_smartChg.state.applyCount;
++      if (!superseded) {
++        g_smartChg.hasDesiredReplay = true;
++        g_smartChg.desiredEndPct = targetPct;
++      }
++      g_smartChg.probeSched.recordResult(tick, true);
++      g_smartChg.recoverySched.reset();
++    } else {
++      const int err = static_cast<int>(rc);
++      g_smartChg.state.lastError = err;
++      g_smartChg.preservedApplyError = err;
++      ++g_smartChg.state.verifyFailures;
++      g_smartChg.hasDesiredReplay = false;
++      if (outcome.rollbackVerified) {
++        g_smartChg.state.hwVerified = true;
++        g_smartChg.state.limitActive = outcome.verified.limitActive;
++        g_smartChg.state.startPct = outcome.verified.startPct;
++        g_smartChg.state.endPct = outcome.verified.endPct;
++        g_smartChg.probeSched.recordResult(tick, true);
++      } else {
++        g_smartChg.state.hwVerified = false;
++        g_smartChg.state.limitActive = false;
++        if (!superseded && (targetPct == gaokun_ec::kSmartChargeMaxEndPct || outcome.wroteEc)) {
++          g_smartChg.recoveryPending = true;
++          g_smartChg.recoveryForExplicit100 = (targetPct == gaokun_ec::kSmartChargeMaxEndPct);
++          g_smartChg.recoverySched.scheduleAfter(tick, 20U);
++        }
++        g_smartChg.probeSched.reset();
++        g_smartChg.probeSched.recordResult(tick, false);
++      }
++    }
++    const gaokun_ec::SmartChargeState snap = g_smartChg.state;
++    IOLockUnlock(lock);
++    publishSmartChargeProp(snap);
++    IOLog("GaokunEC: smart-charge target=%u%% rc=%d rbok=%u lim=%u range=%u..%u "
++          "rb=(v=%u data=%02x,%02x,%02x,%02x)\n",
++          unsigned(targetPct), static_cast<int>(rc), unsigned(outcome.rollbackVerified),
++          unsigned(snap.limitActive), unsigned(snap.startPct), unsigned(snap.endPct),
++          unsigned(outcome.lastReadback.valid),
++          unsigned(outcome.lastReadback.data[0]), unsigned(outcome.lastReadback.data[1]),
++          unsigned(outcome.lastReadback.data[2]), unsigned(outcome.lastReadback.data[3]));
++  } else if (doRecovery) {
++    gaokun_ec::SmartChargeApplyOutcome outcome{};
++    const auto rc = gaokun_ec::applyChargeLimitSafe(
++        gaokun_ec::kSmartChargeMaxEndPct,
++        [](uint8_t out[4]) { return g_ec.ecSmartChargeReadData(out); },
++        [](const uint8_t in[4]) { return g_ec.ecSmartChargeWriteData(in); },
++        outcome);
++    IOLockLock(lock);
++    const bool superseded = g_smartChg.pending;
++    if (outcome.lastReadback.valid) g_smartChg.state.lastReadback = outcome.lastReadback;
++    if (rc == gaokun_ec::SmartChargeResult::Ok) {
++      g_smartChg.recoveryPending = false;
++      g_smartChg.recoveryForExplicit100 = false;
++      g_smartChg.recoverySched.reset();
++      g_smartChg.state.hwVerified = true;
++      g_smartChg.state.limitActive = outcome.verified.limitActive;
++      g_smartChg.state.startPct = outcome.verified.startPct;
++      g_smartChg.state.endPct = outcome.verified.endPct;
++      g_smartChg.probeSched.recordResult(tick, true);
++      if (recoveryExplicit100) {
++        if (!superseded) {
++          g_smartChg.hasDesiredReplay = true;
++          g_smartChg.desiredEndPct = gaokun_ec::kSmartChargeMaxEndPct;
++        }
++        g_smartChg.preservedApplyError = 0;
++        g_smartChg.state.lastError = 0;
++        ++g_smartChg.state.applyCount;
++      } else {
++        g_smartChg.state.lastError = g_smartChg.preservedApplyError;
++      }
++    } else {
++      const int err = static_cast<int>(rc);
++      g_smartChg.state.hwVerified = false;
++      g_smartChg.state.limitActive = false;
++      ++g_smartChg.state.verifyFailures;
++      if (recoveryExplicit100 || g_smartChg.preservedApplyError == 0) {
++        g_smartChg.preservedApplyError = err;
++      }
++      g_smartChg.state.lastError = g_smartChg.preservedApplyError;
++      if (superseded) {
++        g_smartChg.recoveryPending = false;
++        g_smartChg.recoveryForExplicit100 = false;
++        g_smartChg.recoverySched.reset();
++      } else {
++        g_smartChg.recoverySched.recordResult(tick, false);
++        if (g_smartChg.recoverySched.attempts >= gaokun_ec::kSmartChargeMaxProbeRetries) {
++          g_smartChg.recoveryPending = false;
++          g_smartChg.recoveryForExplicit100 = false;
++          g_smartChg.probeSched.reset();
++        }
++      }
++    }
++    const gaokun_ec::SmartChargeState snap = g_smartChg.state;
++    IOLockUnlock(lock);
++    publishSmartChargeProp(snap);
++    IOLog("GaokunEC: smart-charge recovery100 exp=%u rc=%d stateRc=%d lim=%u range=%u..%u\n",
++          unsigned(recoveryExplicit100), static_cast<int>(rc), snap.lastError,
++          unsigned(snap.limitActive), unsigned(snap.startPct), unsigned(snap.endPct));
++  } else if (doProbe) {
++    gaokun_ec::SmartChargeConfig probed{};
++    gaokun_ec::SmartChargeReadback rawRb{};
++    const auto rc = gaokun_ec::probeCurrentSmartCharge(
++        [](uint8_t out[4]) { return g_ec.ecSmartChargeReadData(out); },
++        probed, &rawRb);
++    IOLockLock(lock);
++    if (rawRb.valid) g_smartChg.state.lastReadback = rawRb;
++    const bool ok = (rc == gaokun_ec::SmartChargeResult::Ok);
++    if (ok) {
++      g_smartChg.state.hwVerified = true;
++      g_smartChg.state.limitActive = probed.limitActive;
++      g_smartChg.state.startPct = probed.startPct;
++      g_smartChg.state.endPct = probed.endPct;
++      // Never mask a preserved target/recovery failure with read-only probe rc=0.
++      g_smartChg.state.lastError = (g_smartChg.preservedApplyError == 0)
++                                       ? 0
++                                       : g_smartChg.preservedApplyError;
++    } else if (g_smartChg.preservedApplyError == 0) {
++      g_smartChg.state.lastError = static_cast<int>(rc);
++    }
++    g_smartChg.probeSched.recordResult(tick, ok);
++    const gaokun_ec::SmartChargeState snap = g_smartChg.state;
++    IOLockUnlock(lock);
++    publishSmartChargeProp(snap);
++  }
++}
++
  static void ecBatteryThread(void *, wait_result_t) {
    thread_set_thread_name(current_thread(), "gaokun-ec-bat");
 -  // Let early IOKit platform settle before talking to EC
@@ -348,7 +752,7 @@
    if (!g_ec.init()) {
      g_ecStage = -1;
      thread_terminate(current_thread());
-@@ -521,17 +691,6 @@ static void ecBatteryThread(void *, wait_result_t) {
+@@ -521,17 +1054,6 @@ static void ecBatteryThread(void *, wait_result_t) {
    }
    g_ecStage = 2;
  
@@ -366,7 +770,7 @@
    // Register GaokunBattery metaclass late & attach to IOPlatformExpert
    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
    if (!handle) {
-@@ -553,143 +712,122 @@ static void ecBatteryThread(void *, wait_result_t) {
+@@ -553,143 +1075,231 @@ static void ecBatteryThread(void *, wait_result_t) {
      thread_terminate(current_thread());
      return;
    }
@@ -413,6 +817,7 @@
 +  PE_parse_boot_argn("gaokun-usbc",&external,sizeof(external));
 +  bool gotInfo=readEcInfo(info);
 +  gaokun_standby::LidDebounce lidDebounce{};
++  gaokun_ec::NtcRoundRobin ntcSampler{};
 +  unsigned failures=0;
 +  for(unsigned tick=0;;++tick) {
 +    if(ss==1 && external==1 && mask && mask<=3)refreshUsbOrientation(mask);
@@ -422,6 +827,9 @@
 +      ++failures;
 +      if(failures>=3U && g_ecStage!=-6){
 +        lidDebounce.resetPending();
++        ntcSampler.reset();
++        publishNtcTelemetry(ntcSampler.snap);
++        serviceSmartCharge(false, tick, false);
 +        g_battery->clearEstimate();
 +        g_ecStage=-6;
        }
@@ -506,23 +914,39 @@
 -        lockRetried = true;
 -        printf("GaokunEC: lid still CLOSED & lit -> retry lock\n");
 -        gaokun_buttons_inject_power_tap();
--      }
++    bool statusOk = false;
 +    if(!(tick%20) || changed || recovered) {
 +      EcSnapshot now{};
 +      if(!gotInfo) gotInfo=readEcInfo(info);
 +      now.designMah=info.designMah;
 +      now.designMv=info.designMv;
++      now.serialNum=info.serialNum;
 +      now.cycles=info.cycles;
++      memcpy(now.vendor, info.vendor, sizeof(now.vendor));
++      memcpy(now.model, info.model, sizeof(now.model));
 +      if(readEcStatus(now) && (!now.present || (now.percent<=100 && now.voltageMv && now.fullMah))) {
++        statusOk = true;
 +        if (!now.present) { gotInfo = false; info = {}; }
 +        now.lidOpen = !lidDebounce.stableClosed;
 +        g_snap=now;
 +        g_battery->publishSnapshot(now);
-+      } else g_battery->clearEstimate();
++      } else {
++        ntcSampler.reset();
++        publishNtcTelemetry(ntcSampler.snap);
++        g_battery->clearEstimate();
+       }
      }
 -
 -    ++tick;
 -    IOSleep(150);
++    if (g_ecInfo && statusOk && !changed && !recovered && !(tick % 20U) && tick > 0U) {
++      const uint64_t sampleMs = EcI2c::nowUs() / 1000ULL;
++      ntcSampler.pollBatch([](uint8_t sensorId, int16_t &outDeciC) -> bool {
++        return g_ec.ecReadNtc(sensorId, &outDeciC) == 0;
++      }, sampleMs);
++      publishNtcTelemetry(ntcSampler.snap);
++    }
++    if (!changed) serviceSmartCharge(true, tick, recovered);
 +    IOSleep(250);
    }
 +  thread_terminate(current_thread());
@@ -553,6 +977,32 @@
 +    IOLock *lock = IOLockAlloc();
 +    if (lock) __atomic_store_n(&g_telemLock, lock, __ATOMIC_RELEASE);
    }
++  if (!__atomic_load_n(&g_ec.busLock, __ATOMIC_ACQUIRE)) {
++    IOLock *lock = IOLockAlloc();
++    if (lock) __atomic_store_n(&g_ec.busLock, lock, __ATOMIC_RELEASE);
++  }
++  if (!__atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE) ||
++      !__atomic_load_n(&g_ec.busLock, __ATOMIC_ACQUIRE)) {
++    g_ecStage = -4;
++    return;
++  }
++  uint32_t rawSmartChg = 0U;
++  GK_BOOT_ARG("gk-smart-chg", &rawSmartChg, sizeof(rawSmartChg));
++  bool smartEn = false;
++  uint8_t smartTarget = 0U;
++  gaokun_ec::parseSmartChargeBootArg(rawSmartChg, smartEn, smartTarget);
++  if (IOLock *lock = __atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE)) {
++    IOLockLock(lock);
++    g_smartChg = {};
++    g_smartChg.state.featureEnabled = smartEn;
++    if (smartEn && smartTarget >= gaokun_ec::kSmartChargeMinEndPct &&
++        smartTarget <= gaokun_ec::kSmartChargeMaxEndPct) {
++      g_smartChg.pending = true;
++      g_smartChg.requestedEndPct = smartTarget;
++    }
++    IOLockUnlock(lock);
++  }
++  __atomic_store_n(&g_smartChgEnabled, smartEn ? 1U : 0U, __ATOMIC_RELEASE);
 +  g_ecStage=1;
 +  thread_t th=nullptr;
 +  if(kernel_thread_start(ecBatteryThread,nullptr,&th)==KERN_SUCCESS)thread_deallocate(th);
@@ -593,7 +1043,9 @@
 +  IOLockLock(lock);
 +  const EcTelemetry snap = g_telem;
 +  IOLockUnlock(lock);
-+  if (!snap.valid) return false;
++  if (!gaokun_ec::isBatteryTelemetryFresh(snap.valid, snap.updatedMs,
++                                          EcI2c::nowUs() / 1000ULL))
++    return false;
 +  if (tempDeciC) *tempDeciC = snap.tempDeciC;
 +  if (tempValid) *tempValid = snap.tempValid;
 +  if (voltageMv) *voltageMv = snap.voltageMv;
@@ -602,6 +1054,66 @@
 +  if (acOnline) *acOnline = snap.acOnline;
 +  if (charging) *charging = snap.charging;
 +  return true;
++}
++uint32_t gaokun_ec_ntc_telemetry(int16_t outDeciC[20],
++                                 int16_t *outMaxDeciC,
++                                 int16_t *outMedianDeciC) {
++  IOLock *lock = __atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE);
++  if (!lock) {
++    if (outDeciC) {
++      for (size_t i = 0U; i < gaokun_ec::kNtcChannelCount; ++i)
++        outDeciC[i] = gaokun_ec::kInvalidTempDeciC;
++    }
++    if (outMaxDeciC) *outMaxDeciC = gaokun_ec::kInvalidTempDeciC;
++    if (outMedianDeciC) *outMedianDeciC = gaokun_ec::kInvalidTempDeciC;
++    return 0U;
++  }
++  IOLockLock(lock);
++  const gaokun_ec::NtcSnapshot snap = g_ntcTelem;
++  IOLockUnlock(lock);
++  return snap.readFresh(EcI2c::nowUs() / 1000ULL, outDeciC, outMaxDeciC, outMedianDeciC);
++}
++int gaokun_ec_set_charge_limit(uint8_t endPct) {
++  if (!__atomic_load_n(&g_smartChgEnabled, __ATOMIC_ACQUIRE))
++    return static_cast<int>(gaokun_ec::SmartChargeResult::NotEnabled);
++  gaokun_ec::SmartChargeConfig plan{};
++  if (!gaokun_ec::planChargeLimit(endPct, plan))
++    return static_cast<int>(gaokun_ec::SmartChargeResult::InvalidArg);
++  IOLock *lock = __atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE);
++  if (!lock) return static_cast<int>(gaokun_ec::SmartChargeResult::NotEnabled);
++  IOLockLock(lock);
++  g_smartChg.requestedEndPct = endPct;
++  g_smartChg.pending = true;
++  g_smartChg.recoveryPending = false;
++  g_smartChg.recoveryForExplicit100 = false;
++  g_smartChg.recoverySched.reset();
++  g_smartChg.probeSched.reset();
++  IOLockUnlock(lock);
++  return 0;
++}
++bool gaokun_ec_smart_charge_state(bool *enabled, uint8_t *startPct,
++                                  uint8_t *endPct, bool *verified) {
++  IOLock *lock = __atomic_load_n(&g_telemLock, __ATOMIC_ACQUIRE);
++  if (!lock || !__atomic_load_n(&g_smartChgEnabled, __ATOMIC_ACQUIRE)) {
++    if (verified) *verified = false;
++    return false;
++  }
++  IOLockLock(lock);
++  const gaokun_ec::SmartChargeState st = g_smartChg.state;
++  IOLockUnlock(lock);
++  if (verified) *verified = st.hwVerified;
++  if (!st.hwVerified) return false;
++  if (enabled) *enabled = st.limitActive;
++  if (startPct) *startPct = st.startPct;
++  if (endPct) *endPct = st.endPct;
++  return true;
++}
++void gaokun_ec_bus_stats(uint32_t *txCount, uint32_t *txErrs,
++                         uint32_t *paceWaits, uint32_t *paceTopups) {
++  if (txCount) *txCount = __atomic_load_n(&g_ec.statTx, __ATOMIC_RELAXED);
++  if (txErrs) *txErrs = __atomic_load_n(&g_ec.statErr, __ATOMIC_RELAXED);
++  if (paceWaits) *paceWaits = __atomic_load_n(&g_ec.statWaits, __ATOMIC_RELAXED);
++  if (paceTopups) *paceTopups = __atomic_load_n(&g_ec.statTopups, __ATOMIC_RELAXED);
  }
 -
 -void gaokun_ec_get_hud_lid(uint32_t *lidOpen, uint32_t *lidEvents, uint8_t *lidRaw) {

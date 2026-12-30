@@ -10,6 +10,8 @@ enum Failure : unsigned { Good, Block, Enable, Control, Row, Order, Count, Vote 
 struct Table {
     unsigned base,level[40],count,original[4],lanes;
     unsigned failure,where;
+    bool hasSingleBoost;
+    unsigned singleBoostSlot,singleBoostKHz;
     bool fail(Failure what,unsigned index=0) {
         failure=what;
         where=index;
@@ -24,7 +26,7 @@ struct Table {
         const unsigned control=index?bus.read(base+0xb0):0u;
         if(control==UINT32_MAX)return fail(Control);
         lanes=index && (control&1)?4u:1u;
-        unsigned prev=0;
+        unsigned prev=0,maxMulti=0;
         for(unsigned i=0;i<40;++i) {
             const unsigned row=bus.read(base+0x100+i*4);
             if(row==UINT32_MAX)return fail(Row,i);
@@ -34,7 +36,20 @@ struct Table {
             prev=rate;
             count=i+1;
             // Never select single-core boost for a whole cluster.
-            level[i]=(index && ((row>>16)&7)==1)?0:rate;
+            const bool singleCore=(index && ((row>>16)&7)==1);
+            level[i]=singleCore?0:rate;
+            if(singleCore) {
+                hasSingleBoost=true;
+                singleBoostSlot=i;
+                singleBoostKHz=rate;
+            } else if(rate>maxMulti) {
+                maxMulti=rate;
+            }
+        }
+        if(hasSingleBoost && singleBoostKHz<=maxMulti) {
+            hasSingleBoost=false;
+            singleBoostSlot=0;
+            singleBoostKHz=0;
         }
         if(count<2 || count>=40)return fail(Count,count);
         for(unsigned i=0;i<lanes;++i) {
@@ -58,6 +73,10 @@ struct Table {
             if(level[i]>=targetKHz)return int(i);
         }
         return best;
+    }
+    int minValidSlot() const {
+        for(unsigned i=0;i<count;++i)if(level[i])return int(i);
+        return -1;
     }
     int maxValidSlot() const {
         for(int i=int(count)-1;i>=0;--i)if(level[i])return i;

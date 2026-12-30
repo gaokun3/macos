@@ -41,6 +41,10 @@ void gaokun_hid_stats(char *,size_t);
 void gaokun_cover_input_stats(char *,size_t);
 void gaokun_trackpad_stats(char *,size_t);
 void gaokun_input_activity(void);
+#if GK3_MAIN
+void gaokun_pen_report(const uint8_t *,unsigned);
+void gaokun_pen_disconnected(void);
+#endif
 typedef void (*UsbCompAction)(void *,void *,IOReturn,uint32_t);
 struct UsbCompletion {
     void *owner;
@@ -607,6 +611,9 @@ class GaokunCoverIf final:public IOService {
                 (void)self->submitSlot(slot);
                 if(self->aux) {
                     bump(rx0Pkts);
+#if GK3_MAIN
+                    gaokun_pen_report(pkt,n);
+#endif
                 } else {
                     bump(rxPkts);
                     __atomic_store_n(&lastRxLen,n,__ATOMIC_RELEASE);
@@ -790,6 +797,9 @@ public:
     void stop(IOService *p) override {
         stopReads();
         if(aux) {
+#if GK3_MAIN
+            gaokun_pen_disconnected();
+#endif
             IOService *expected=p;
             (void)__atomic_compare_exchange_n(&gIf0Ref,&expected,nullptr,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
             __atomic_fetch_and(&bound,~1u,__ATOMIC_RELEASE);

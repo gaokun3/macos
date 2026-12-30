@@ -2,6 +2,14 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include "GaokunNvmeApst.h"
+#include "GaokunNvmeSmart.h"
+#if defined(KERNEL)
+#include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <libkern/c++/OSString.h>
+#include <pexpert/pexpert.h>
+#endif
 #if GK3_SHARED_APFS
 #include "GaokunImages.h"
 #endif
@@ -43,19 +51,58 @@ struct Report {
     bool espWritable;
     uint64_t espStart, logFile;
     unsigned espSlot, logCluster;
-    uint32_t logDirOffset, logTail[2], rootEnd[2];
+    uint32_t logDirOffset, logTail[2], rootEnd[2], espFatSectors;
     uint8_t espBoot[512];
 #endif
     unsigned systemMask;
     uint32_t rwMatches, writeSlot;
     uint64_t writeStart, writeBlocks, lastLba, lastWriteLba;
-    uint32_t ioSeq, reads, writes, flushes, partitions;
+    uint32_t ioSeq, adminSeq, reads, writes, flushes, partitions;
     bool protective, headerOk, arrayOk;
     Partition parts[kMaxParts];
     const char *(*diagnose)(Report &, uint32_t *);
     const char *(*serve)(Report &, uint32_t *);
     char model[41];
+    char serial[21];
+    char firmware[9];
+    bool apstDisable;
+    GaokunNvmeApst::State apst;
 };
+
+inline bool apstEnabledByBootArg() {
+#if defined(KERNEL)
+    uint32_t enabled = 1u;
+    (void)PE_parse_boot_argn("gk-nvme-apst", &enabled, sizeof(enabled));
+    return enabled != 0u;
+#else
+    return true;
+#endif
+}
+
+inline void publishApstTelemetry(const GaokunNvmeApst::State &st) {
+#if defined(KERNEL)
+    char summary[160] = {};
+    (void)GaokunNvmeApst::formatSummary(st, summary, sizeof(summary));
+    IOLog("GK3NVME-APST %s\n", summary);
+    if (auto *plat = IOService::getPlatform()) {
+        if (auto *s = OSString::withCString(summary)) {
+            plat->setProperty("GaokunNvmeApst", s);
+            s->release();
+        }
+    }
+#else
+    (void)st;
+#endif
+}
+
+inline void trimIdentifyAscii(const uint8_t *src, unsigned len, char *dst) {
+    for (unsigned j = 0; j < len; ++j) {
+        const uint8_t c = src[j];
+        dst[j] = c >= 32 && c < 127 ? char(c) : ' ';
+    }
+    dst[len] = 0;
+    for (int j = int(len) - 1; j >= 0 && dst[j] == ' '; --j) dst[j] = 0;
+}
 
 // Validate the entire logical request before mapping any part of it.
 inline bool mapRead(uint64_t base, uint64_t capacity, uint64_t block, uint64_t count, uint64_t &lba) {
@@ -90,14 +137,18 @@ inline bool espPayload(const Report &r,uint64_t lba,unsigned count,const uint8_t
         memcpy(&v,p,sizeof(v));
         return v;
     };
+    const unsigned fatSectors = r.espFatSectors;
+    if (fatSectors < 2044u || fatSectors > 2056u) return false;
+    const unsigned dataStart = 32u + 2u * fatSectors;
+    if (uint64_t(fatSectors) * 128ULL < 2ULL + (espSize - dataStart) / 8ULL) return false;
     for (unsigned i=0;i<count;++i,data+=512) {
         const uint64_t off=lba-esp+i;
-        if (off>=4128+8) continue;
+        if (off>=dataStart+8) continue;
         if (off<32) {
             // BPB pins geometry. Permit free-count/hint writes to FSInfo.
             if ((off==0 || off==6) && memcmp(data,r.espBoot,512)) return false;
-        } else if (off<4128) {
-            const unsigned fat=(off-32)/2048, first=((off-32)%2048)*128;
+        } else if (off<dataStart) {
+            const unsigned fat=(off-32)/fatSectors, first=((off-32)%fatSectors)*128;
             if (!first && get(data+8)!=r.rootEnd[fat]) return false;
             if (first>=cluster+clusters || first+128<=cluster) continue;
             for (unsigned c=first;c<first+128;++c) {
@@ -106,7 +157,7 @@ inline bool espPayload(const Report &r,uint64_t lba,unsigned count,const uint8_t
                     return false;
             }
         } else {
-            const unsigned base=(off-4128)*512;
+            const unsigned base=(off-dataStart)*512;
             for (unsigned j=0;j<512;j+=32) {
                 const uint8_t *e=data+j;
                 if (base+j<r.logDirOffset && !*e) return false;
@@ -345,6 +396,94 @@ struct Queue {
         ++r.ioSeq; ++r.flushes;
         return nullptr;
     }
+
+    // Phase 1 (O(1) non-blocking, zero spins/sleeps): submit Admin Get Log Page
+    // (LID=0x02 SMART/Health, 512 B, NSID=0xFFFFFFFF) targeting the permanently
+    // disjoint upper half of SMMUv3-mapped device-RW page 1 (r.dma[1] + 0x800,
+    // VA pages + 1536, bytes [0x800..0x9FF]). Admin CQ uses only [0x000..0x0FF]
+    // and no APFS/LogIO path ever touches page 1, so even a late DMA after timeout
+    // is quarantined off root APFS I/O. Never modifies r.cid, r.completion, CC,
+    // CSTS, page 2, or IO SQ1/CQ1.
+    GaokunNvmeSmart::ReadStatus submitSmartLog(GaokunNvmeSmart::SmartPending &p,
+                                               uint64_t nowUs) {
+        using GaokunNvmeSmart::ReadStatus;
+        if (p.active) return ReadStatus::Pending;
+        if (!pages || !r.dma[1] || (r.dma[1] & 4095U))
+            return ReadStatus::NotReady;
+
+        const unsigned index = r.adminSeq;
+        const unsigned slot = index & 15U;
+        const unsigned next = (index + 1U) & 15U;
+        const uint16_t cid = static_cast<uint16_t>((index + 1U) & 0xffffU);
+        const uint32_t wantPhase = 1U ^ ((index >> 4) & 1U);
+
+        uint32_t *sq = pages + slot * 16U;
+        uint32_t *cqBase = pages + 1024U;
+        uint32_t *data = cqBase + (GaokunNvmeSmart::kSmartDmaOffset / 4U);
+        const uint64_t smartDma = r.dma[1] + GaokunNvmeSmart::kSmartDmaOffset;
+
+        // Clean + invalidate 512 B DMA target BEFORE doorbell so dirty cache lines
+        // cannot evict over NVMe's DMA write on non-coherent SC8280XP PCIe.
+        memset(data, 0, GaokunNvmeSmart::kSmartBytes);
+        bus.sync(data, GaokunNvmeSmart::kSmartBytes);
+
+        memset(sq, 0, 64);
+        sq[0] = (uint32_t(cid) << 16) | GaokunNvmeSmart::kAdminOpGetLogPage;
+        sq[1] = GaokunNvmeSmart::kSmartNsid;
+        sq[6] = uint32_t(smartDma);
+        sq[7] = uint32_t(smartDma >> 32);
+        sq[10] = GaokunNvmeSmart::kSmartCdw10;
+        bus.sync(sq, 64);
+        bus.write(0x1000, next);
+
+        p.active = true;
+        p.index = index;
+        p.slot = slot;
+        p.next = next;
+        p.cid = cid;
+        p.wantPhase = wantPhase;
+        p.submittedUs = nowUs ? nowUs : 1ULL;
+        return ReadStatus::Pending;
+    }
+
+    // Phase 2 (O(1) non-blocking, zero spins/sleeps): poll Admin CQ for an
+    // in-flight SMART command. Checks CQE completion BEFORE monotonic timeout so
+    // a delayed reap after an SQ1 burst still reaps an already-finished CQE.
+    GaokunNvmeSmart::ReadStatus reapSmartLog(const GaokunNvmeSmart::SmartPending &p,
+                                             uint64_t nowUs,
+                                             uint8_t out[GaokunNvmeSmart::kSmartBytes],
+                                             uint32_t *outCqeStatus = nullptr) {
+        using GaokunNvmeSmart::ReadStatus;
+        if (outCqeStatus) *outCqeStatus = 0u;
+        if (!p.active || p.slot >= 16U || !out || !pages || !r.dma[1] || (r.dma[1] & 4095U))
+            return ReadStatus::NotReady;
+
+        uint32_t *cqBase = pages + 1024U;
+        volatile uint32_t *cq = cqBase + p.slot * 4U;
+        uint32_t *data = cqBase + (GaokunNvmeSmart::kSmartDmaOffset / 4U);
+
+        bus.sync(cqBase + (p.slot & ~3U) * 4U, 64);
+        const uint32_t status = cq[3];
+        if (((status >> 16) & 1U) == p.wantPhase) {
+            if (outCqeStatus) *outCqeStatus = status;
+            if ((status & 0xffffU) != p.cid || (cq[2] >> 16) != 0U)
+                return ReadStatus::BadCqe;
+            bus.write(0x1004, p.next);
+            r.adminSeq = p.index + 1U;
+            if ((status >> 17) & 0x7ffU)
+                return ReadStatus::CommandError;
+            // Invalidate 512 B DMA target AFTER CQE completion before reading payload.
+            bus.sync(data, GaokunNvmeSmart::kSmartBytes);
+            memcpy(out, data, GaokunNvmeSmart::kSmartBytes);
+            return ReadStatus::Ok;
+        }
+        const uint64_t t = nowUs ? nowUs : 1ULL;
+        if (t >= p.submittedUs &&
+            (t - p.submittedUs) >= uint64_t(GaokunNvmeSmart::kSmartTimeoutMs) * 1000ULL) {
+            return ReadStatus::Timeout;
+        }
+        return ReadStatus::Pending;
+    }
 };
 template <typename Bus>
 const char *createIoQueues(Bus &bus, Report &r, uint32_t *pages) {
@@ -361,7 +500,52 @@ const char *createIoQueues(Bus &bus, Report &r, uint32_t *pages) {
         err=q.submit(false,6,5,r.dma[14],0x000f0002,1);
         if (!err) err=q.submit(false,7,1,r.dma[13],0x000f0002,0x00020001);
     }
-    if (!err) r.ioSeq=0;
+    if (!err) {
+        r.ioSeq=0;
+        r.adminSeq=r.logQueues ? 8u : 6u;
+        // Pure-software NVMe Admin FID 0x0C (APST): default-ON when Identify
+        // Controller advertises APSTA=1 and safe NOPS states; emergency kill-switch
+        // via gk-nvme-apst=0 (0 B daily boot-args). A clean controller CQE error
+        // is strictly non-fatal so root APFS boot never regresses.
+        const bool bootAllowed = !r.apstDisable && apstEnabledByBootArg();
+        if (!bootAllowed) {
+            r.apst.status = GaokunNvmeApst::Status::DisabledByBootArg;
+            publishApstTelemetry(r.apst);
+        } else if (r.apst.plan.eligible) {
+            if (!pages || !r.dma[2] || (r.dma[2] & 4095U)) {
+                r.apst.status = GaokunNvmeApst::Status::InvalidBuffer;
+                publishApstTelemetry(r.apst);
+            } else {
+                auto *apstBuf = pages + 2048;
+                (void)GaokunNvmeApst::serializeTable(r.apst.plan, apstBuf,
+                                                     GaokunNvmeApst::kTableDmaBytes);
+                bus.sync(apstBuf, GaokunNvmeApst::kTableDmaBytes);
+                const char *apstErr = q.submit(false, r.adminSeq,
+                                               GaokunNvmeApst::kAdminOpSetFeatures,
+                                               r.dma[2],
+                                               GaokunNvmeApst::kFidAutoPst,
+                                               GaokunNvmeApst::kApsteEnable);
+                r.apst.cqeStatus = r.completion;
+                if (!apstErr) {
+                    ++r.adminSeq;
+                    r.apst.status = GaokunNvmeApst::Status::Enabled;
+                    publishApstTelemetry(r.apst);
+                } else if (!strcmp(apstErr, "queue-error")) {
+                    // CQE arrived and Admin CQ doorbell already advanced; non-fatal.
+                    ++r.adminSeq;
+                    r.apst.status = GaokunNvmeApst::Status::CommandError;
+                    publishApstTelemetry(r.apst);
+                } else {
+                    // Admin queue desync/timeout cannot safely continue.
+                    r.apst.status = GaokunNvmeApst::Status::TransportError;
+                    publishApstTelemetry(r.apst);
+                    return apstErr;
+                }
+            }
+        } else if (r.apst.status != GaokunNvmeApst::Status::NotChecked) {
+            publishApstTelemetry(r.apst);
+        }
+    }
     return err;
 }
 
@@ -374,7 +558,13 @@ const char *startIo(Bus &bus, Report &r, uint32_t *pages) {
 
 // The DMA pages remain pinned until the controller is quiescent.
 template <typename Bus>
-const char *identify(Bus &bus, Report &r, uint32_t *pages, const char *(*prepareDma)(Report &)) {
+const char *identify(Bus &bus, Report &r, uint32_t *pages, const char *(*prepareDma)(Report &),
+                     GaokunNvmeSmart::IdentifyPages *idPages = nullptr) {
+    if (idPages) {
+        __atomic_store_n(&idPages->ready, 0u, __ATOMIC_RELEASE);
+        idPages->nsid = 0u;
+    }
+    r.apst = {};
     auto waitStatus = [&](uint32_t mask, uint32_t value, unsigned timeout) {
         for (unsigned ms = 0; ms < timeout; ++ms) {
             r.finalStatus=bus.read(0x1c);
@@ -446,12 +636,19 @@ const char *identify(Bus &bus, Report &r, uint32_t *pages, const char *(*prepare
             const uint8_t *bytes = reinterpret_cast<const uint8_t *>(data);
             if (n == 0) {
                 if ((data[0] & 0xffffU) != (r.id & 0xffffU)) { result = "bad-id"; break; }
-                for (unsigned j = 0; j < 40; ++j) {
-                    const uint8_t c = bytes[24 + j];
-                    r.model[j] = c >= 32 && c < 127 ? char(c) : ' ';
-                }
-                for (int j = 39; j >= 0 && r.model[j] == ' '; --j) r.model[j] = 0;
+                trimIdentifyAscii(bytes + 4, 20, r.serial);
+                trimIdentifyAscii(bytes + 24, 40, r.model);
+                trimIdentifyAscii(bytes + 64, 8, r.firmware);
                 r.namespaces = data[129];
+                r.apst.plan = GaokunNvmeApst::buildPlan(bytes, GaokunNvmeApst::kIdentifyBytes, r.id);
+                if (!r.apst.plan.apstaSupported) {
+                    r.apst.status = GaokunNvmeApst::Status::Unsupported;
+                } else if (!r.apst.plan.eligible) {
+                    r.apst.status = GaokunNvmeApst::Status::NoEligibleState;
+                } else {
+                    r.apst.status = GaokunNvmeApst::Status::Planned;
+                }
+                if (idPages) memcpy(idPages->controller, bytes, GaokunNvmeSmart::kIdentifyBytes);
             } else if (n == 1) {
                 r.nsid = data[0];
                 if (!r.nsid || r.nsid == UINT32_MAX) { result = "no-ns"; break; }
@@ -469,6 +666,11 @@ const char *identify(Bus &bus, Report &r, uint32_t *pages, const char *(*prepare
                 if (shift < 9 || shift > 31 || !r.blocks ||
                     r.blocks > (UINT64_MAX >> shift)) { result = "bad-ns"; break; }
                 r.sector = 1U << shift;
+                if (idPages) {
+                    memcpy(idPages->ns, bytes, GaokunNvmeSmart::kIdentifyBytes);
+                    idPages->nsid = r.nsid;
+                    __atomic_store_n(&idPages->ready, 1u, __ATOMIC_RELEASE);
+                }
                 result = "identified";
                 if (r.enableIo) {
                     if (bytes[128 + format * 4] || bytes[129 + format * 4] || (bytes[29] & 7U))

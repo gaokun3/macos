@@ -2,11 +2,13 @@
 #pragma once
 
 namespace gaokun {
-// CB101's two video SIDs and CB103's Q6APM SID share the SMR allocator.
-// CB102 temporarily uses an existing SMR. No other slots are discounted.
+// CB101, CB15, CB103 and CB104 share the SMR allocator under one lease.
+// CB102 temporarily uses an existing SMR.
 struct MediaRoutes {
     bool busy=false;
     unsigned owned=0,first=~0u,second=~0u;
+    unsigned arpFirst=~0u,arpSecond=~0u;
+    bool videoRetained=false,arpRetained=false;
     struct Lease {
         MediaRoutes &state;
         explicit Lease(MediaRoutes &s):state(s) {lock();}
@@ -22,6 +24,10 @@ struct MediaRoutes {
             return rc;
         }
         unsigned capacity(unsigned freeSlots) const {return freeSlots+state.owned;}
+        void claimPersistent(unsigned count) {state.owned+=count;}
+        void releasePersistent(unsigned count) {
+            state.owned = state.owned>=count ? state.owned-count : 0;
+        }
         // Called only after verifying the exact bindings. The owner's
         // private lock and wired pages remain held for the entire action.
         template<class F> int streaming(unsigned count,F action) {

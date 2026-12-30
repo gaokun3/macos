@@ -143,7 +143,9 @@ struct Device {
 };
 constexpr size_t heapBytes = 0x1010000, commandBytes = 0x20000, tableBytes = 0x10000;
 constexpr uint64_t ringVa = 0x104000000ULL, fenceVa = ringVa + 0x8000;
+constexpr uint64_t pwrupVa = fenceVa + 0x1000;
 constexpr uint64_t scratchVa = ringVa + 0xc000, sqeVa = ringVa + 0x14000;
+static_assert(pwrupVa == ringVa + 0x9000 && pwrupVa + 4096 <= scratchVa);
 int auditTables(Device &, bool hardware);
 Failure prepare(Device &, const Inputs &);
 Failure start(Device &, const Owner &);

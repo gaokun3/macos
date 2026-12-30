@@ -48,7 +48,7 @@ static int hfi_gen1_set_property(struct iris_inst *inst, u32 type, const void *p
 int gk_gen1_configure(const struct gk_gen1_channel *c, const struct qcom_iris_buffer_query *q, bool changed)
 {
     if (!c || !q || !c->send || !c->session_id || q->encoder ||
-        (unsigned)q->codec > QcomIrisCodecHevc || (q->ten_bit && q->codec != QcomIrisCodecHevc) ||
+        (unsigned)q->codec > QcomIrisCodecVp9 || (q->ten_bit && q->codec == QcomIrisCodecH264) ||
         q->src_width < 128 || q->src_height < 128 ||
         q->src_width > q->dst_width || q->src_height > q->dst_height ||
         q->dst_width > 4096 || q->dst_height > 4096 ||

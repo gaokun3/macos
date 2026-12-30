@@ -62,6 +62,14 @@ struct PinnedDma {
     template<class Span> bool verify(const Span &span, bool wc) {
         return prepared && span.pa && verifyPages(mem,span.bytes,span.pa,wc,checked,lastAttr);
     }
+    // Transfer prepared ownership to a long-lived trivial slot (caller must complete/release).
+    void detach(IOBufferMemoryDescriptor *&outMem, IOMemoryMap *&outMap) {
+        outMem = mem;
+        outMap = map;
+        mem = nullptr;
+        map = nullptr;
+        prepared = false;
+    }
     // Only on failed hardware shutdown. No access is safe before reboot.
     void retainForReboot() {
         mem = nullptr;

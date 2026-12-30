@@ -124,6 +124,8 @@ TOUCH_GENI = "gaokun-touch-geni"
 TOUCH_SYNC = "gaokun-touch-sync"
 EC_INFO = "gaokun-ec-info"
 TOUCH_FILTER = "gaokun-touch-filter"
+TOUCH_12M = "gk-touch-12m"
+PEN = "gk-pen"
 SE6_PROBE = "gaokun-se6-probe"
 DPU_PROBE = "gaokun-dpu-probe"
 # Compact alternatives to the 18-byte DPU_PROBE=1 on the 1020-byte #36924 menu.
@@ -160,13 +162,30 @@ WIFI_EARLY = "gw"
 GK_PT = "gk-pt"
 UBWC_SCAN = "gk-ubwc-scan"
 DPU_ROTATE = "gk-dpu-rot"
+DPU_PCC = "gk-pcc"
 VIDEO_FW = "gk-vfw"
 VIDEO_VT = "gk-vt"
+VIDEO_VP9 = "gk-vp9"
 USB_STORE = "gaokun-usb-store"
+NVME_SMART = "gaokun-nvme-smart"
+NVME_APST = "gk-nvme-apst"
 USB_SS_MASK = "gk-ssmask"
 GPU_TTBR = "gpu-ttbr"
+GPU_IFPC = "gk-ifpc"
 LIVE_COVER = "gk-live-cover"
-EXPERIMENTS = (VIDEO_VT, VIDEO_FW, USB_STORE, USB_SS_MASK, LIVE_COVER, UBWC_SCAN, DPU_ROTATE, GPU_TTBR, GK_PT, APP_METAL, PRESENT_KEEP, CPU8, WIFI_EARLY, SWAP_DISPATCH, DISPLAY_IRQ, ESP_RW, FLAT_RUNS, GPU_PREFLIGHT, TOUCH_SPI, TOUCH_GENI, TOUCH_SYNC, EC_INFO, TOUCH_FILTER, SE6_PROBE, DPU_PROBE, DPU_PAIR, MDSS_ROUTE, LIVE_DCVS, LIVE_BO, LIVE_COH, NM_SANDBOX, DPU_HZ, WIFI_PAGING, WIFI_TAIL, WIFI_IPCR, WIFI_QMI, WIFI_W5, WIFI_JOIN, BT_SURVEY, USBC_SURVEY, USBC_PORTS, USBC_RESET, FRAME_TRACE, AUDIO_SURVEY, WIFI_DP, WIFI_UI, WIFI_BURST, NM_PROBE, CA_8BIT, HANDOFF_RETRY, EPSS_RETRY, LIVE_WAKE)
+SMART_CHG = "gk-smart-chg"
+HID_SENSORS = "gaokun-hid-sensors"
+TOUCH_IDLE = "gk-touch-idle"
+SLPI_OPT = "gk-slpi"
+CDSP_OPT = "gk-cdsp"
+CDSP_NOCOH = "gk-npu-nocoh"
+IMPORT_UNLOCK = "gk-import-unlock"
+PM_OFF = "gk-pm-off"
+TOUCH_FHOP = "gk-touch-fhop"
+TOUCH_IRQ = "gk-touch-irq"
+PAR_PERPROC = "gk-par-perproc"
+DISP_REP = "gk-disp-rep"
+EXPERIMENTS = (VIDEO_VP9, VIDEO_VT, VIDEO_FW, USB_STORE, NVME_SMART, NVME_APST, USB_SS_MASK, LIVE_COVER, SMART_CHG, HID_SENSORS, TOUCH_IDLE, SLPI_OPT, PM_OFF, UBWC_SCAN, DPU_ROTATE, DPU_PCC, GPU_TTBR, GPU_IFPC, GK_PT, APP_METAL, PRESENT_KEEP, CPU8, WIFI_EARLY, SWAP_DISPATCH, DISPLAY_IRQ, ESP_RW, FLAT_RUNS, GPU_PREFLIGHT, TOUCH_SPI, TOUCH_GENI, TOUCH_SYNC, EC_INFO, TOUCH_FILTER, TOUCH_12M, PEN, SE6_PROBE, DPU_PROBE, DPU_PAIR, MDSS_ROUTE, LIVE_DCVS, LIVE_BO, LIVE_COH, NM_SANDBOX, DPU_HZ, WIFI_PAGING, WIFI_TAIL, WIFI_IPCR, WIFI_QMI, WIFI_W5, WIFI_JOIN, BT_SURVEY, USBC_SURVEY, USBC_PORTS, USBC_RESET, FRAME_TRACE, AUDIO_SURVEY, WIFI_DP, WIFI_UI, WIFI_BURST, NM_PROBE, CA_8BIT, HANDOFF_RETRY, EPSS_RETRY, LIVE_WAKE, TOUCH_FHOP, TOUCH_IRQ, PAR_PERPROC, DISP_REP, IMPORT_UNLOCK, CDSP_OPT, CDSP_NOCOH)
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -211,6 +230,7 @@ def options(raw):
                 or (key == CPUFREQ and v in ("1", "2"))
                 or (key == HANDOFF_RETRY and v in ("2", "3", "4", "5", "6", "7", "8"))
                 or token == USB_STORE + "=2"
+                or token == DPU_PCC + "=2"
                 or (key == USB_SS_MASK and v in ("2", "3"))
                 or token == GPU_TTBR + "=2"
                 or token == GPU_CACHE + "=2"
@@ -226,6 +246,10 @@ def options(raw):
                 or token in (NM_PROBE + "=2", NM_PROBE + "=3", NM_PROBE + "=4", NM_PROBE + "=5", NM_PROBE + "=6")
                 or token in (DPU_PAIR + "=2", DPU_PAIR + "=3", DPU_PAIR + "=4", DPU_PAIR + "=5", DPU_PAIR + "=6", DPU_PAIR + "=7", DPU_PAIR + "=8", DPU_PAIR + "=9")
                 or token == DPU_HZ + "=120"
+                or (key == SMART_CHG and v.isascii() and v.isdigit() and not v.startswith("0") and 50 <= int(v) <= 100)
+                # XNU parses leading zeroes as octal. Pass only unambiguous masks.
+                or (key == PM_OFF and re.fullmatch(r"(?:0x[0-9a-fA-F]{1,8}|0|[1-9][0-9]?)", v)
+                    and int(v, 0) <= 0x3F)
                 or token == D30_MASKED_BSD
                 or token == PROFILE_KEY + "=1"
                 or token == PRESENT_KEEP + "=1"
@@ -250,6 +274,8 @@ def options(raw):
         del values[CPU8]  # regenerate the exact baseline, even at 1023 B
     if CPU8 in values:
         require(release_os.ACTIVE, "CPU8 requires 26C62")
+    if values.get(VIDEO_VP9) == "1":
+        require(values.get(VIDEO_VT) == "1", "gk-vp9=1 requires gk-vt=1")
     if values.get(VIDEO_VT) == "1":
         require(values.get(VIDEO_FW) == "1", "gk-vt=1 requires gk-vfw=1")
     if values.get(USB_STORE, "0") != "0":
@@ -426,6 +452,8 @@ def options(raw):
                 "SPI requires the digitizer and a separate SE6 survey run")
     if values.get(EC_INFO) == "1":
         require(values.get("gaokun-ec") == "1", "EC estimates require the EC battery driver")
+    if values.get(SMART_CHG, "0") != "0":
+        require(values.get("gaokun-ec") == "1", "EC smart charge requires the EC battery driver")
     if values.get(TOUCH_GENI) == "1":
         require(values.get(TOUCH_SPI) == "1", "GENI FIFO requires SPI touch")
     if values.get(TOUCH_SYNC) == "1":
@@ -629,9 +657,13 @@ def validate_usb_options(selected, kernel):
 def validate_video_options(selected, kernel):
     """The firmware domain is shared by the diagnostic and VT builds."""
     auto = selected.get(VIDEO_VT) == "1"
+    vp9 = selected.get(VIDEO_VP9) == "1"
+    require(not vp9 or auto, "gk-vp9=1 requires gk-vt=1")
     require(not auto or selected.get(VIDEO_FW) == "1", "gk-vt=1 requires gk-vfw=1")
     if selected.get(VIDEO_FW) == "1":
         image = kernel.read_bytes()
+        if vp9:
+            require(b"gk-vp9\0" in image, "selected image lacks VP9 support")
         if auto:
             require(all(key in image for key in (b"gk-vt\0", b"gaokun_vt_boot\0", b"gaokun_vt_info\0")),
                     "automatic video needs an --iris-vt image with startup support")
@@ -641,10 +673,13 @@ def validate_video_options(selected, kernel):
 
 
 def validate_gpu_options(selected, kernel):
-    """Check opt-in scanout and page-table support in the selected payload."""
+    """Check opt-in scanout, page-table, IFPC, display IOReport and NVMe APST support in the selected payload."""
     scan = selected.get(UBWC_SCAN) == "1"
     ttbr = selected.get(GPU_TTBR, "0")
-    if not scan and ttbr == "0":
+    ifpc = selected.get(GPU_IFPC) == "1"
+    disp_rep = DISP_REP in selected
+    nvme_apst = NVME_APST in selected
+    if not scan and ttbr == "0" and not ifpc and not disp_rep and not nvme_apst:
         return
     image = kernel.read_bytes()
     if scan:
@@ -657,6 +692,15 @@ def validate_gpu_options(selected, kernel):
         marker = b"GKPT checkCpSwitch=" if ttbr == "2" else b"GKPT mode=1"
         require(b"gpu-ttbr\0" in image and marker in image,
                 "selected image lacks the requested GPU page-table mode")
+    if ifpc:
+        require(b"gk-ifpc\0" in image and b"GMU IFPC active" in image,
+                "selected image lacks A690 GMU IFPC support")
+    if disp_rep:
+        require(b"gk-disp-rep\0" in image and b"GaokunDisplayReport\0" in image,
+                "selected image lacks DCP/swap display IOReport support")
+    if nvme_apst:
+        require(b"gk-nvme-apst\0" in image and b"GaokunNvmeApst\0" in image,
+                "selected image lacks NVMe APST support")
 
 
 def requires_mp_probe(selected):
@@ -917,7 +961,10 @@ def abi(folder):
         if (
             "IOBlockStorageDevice" in name
             or "IOAccelerator" in name
+            or "IOGPUDeviceUserClient" in name
             or "IOHIDDevice" in name
+            or "IOHIDEventService" in name
+            or "IOHIDEvent" in name
             or "AppleUSBXHCI" in name
             or "IOUSBHost" in name
         ):
@@ -931,7 +978,7 @@ def abi(folder):
     unified = "_gaokun_cover_supply" in nm
     count = 118 if touch else 46
     if unified:
-        from cover_abi import BUFFER_OVERRIDE, DMA_OVERRIDE, MMIO32
+        from cover_abi import BUFFER_OVERRIDE, DEVICE_OVERRIDE, DMA_OVERRIDE, MMIO32
 
         # A typed override replaces one opaque Apple import. Keep both
         # previous layouts verifiable for installed and rollback images.
@@ -940,11 +987,56 @@ def abi(folder):
             "__ZN13IOUSBHostPipe2ioEP18IOMemoryDescriptorjP19IOUSBHostCompletionj.original"
             in dict(defs)
         )
+        # Activity Monitor / SafeEjectGPU conformance adds 3 IOGPUDeviceUserClient base symbols.
+        iogpu_uc = int("__ZN21IOGPUDeviceUserClient10gMetaClassE" in dict(defs))
+        has_hub_device = DEVICE_OVERRIDE in nm
+        hub_device_defs = sorted(n for n, _ in defs if "15IOUSBHostDevice" in n)
+        if has_hub_device:
+            require(
+                len(hub_device_defs) == len(set(hub_device_defs)) == 187
+                and hashlib.sha256("\n".join(hub_device_defs).encode()).hexdigest()
+                == "9c1e2cc4719144ceabd2beb14cc56ac8d835658f911240b2b850852bf825e518"
+                and "__ZTV15GaokunHubDevice" in nm,
+                "hub device ABI list",
+            )
+        else:
+            require(not hub_device_defs, "unexpected hub device ABI")
+        has_hid_sensors = "_gaokun_hid_sensors_start" in nm
+        has_slpi_als = "_gaokun_slpi_als_poll_start" in nm
+        hid_sensor_defs = sorted(
+            n for n, _ in defs if "17IOHIDEventService" in n or "10IOHIDEvent" in n
+        )
+        if has_hid_sensors and has_slpi_als:
+            require(
+                len(hid_sensor_defs) == len(set(hid_sensor_defs)) == 61
+                and hashlib.sha256("\n".join(hid_sensor_defs).encode()).hexdigest()
+                == "57bed192c0d0544cf1ca8d6b39c57fc12d139b43f4b7b4e851dd46eea2c5c921"
+                and "__ZTV15GaokunHidSensor" in nm
+                and "__ZTV18GaokunHidSensorBus" in nm
+                and "__ZTV16GaokunSlpiAlsHid" in nm
+                and "__ZTV16GaokunSlpiAlsNub" in nm,
+                "HID event service + SLPI ALS ABI list",
+            )
+        elif has_hid_sensors:
+            require(
+                len(hid_sensor_defs) == len(set(hid_sensor_defs)) == 60
+                and hashlib.sha256("\n".join(hid_sensor_defs).encode()).hexdigest()
+                == "49054b556cdb8fef71580a49145e5ec6a2c67ba79b7860e9b297db5b029af9d1"
+                and "__ZTV15GaokunHidSensor" in nm
+                and "__ZTV18GaokunHidSensorBus" in nm,
+                "HID event service ABI list",
+            )
+        else:
+            require(not hid_sensor_defs, "unexpected HID event service ABI")
         count = (
             307
             + 3 * async_pipe
+            + 3 * iogpu_uc
             - int(BUFFER_OVERRIDE in nm)
             - int(DMA_OVERRIDE in nm)
+            - int(has_hub_device)
+            + (len(hub_device_defs) if has_hub_device else 0)
+            + (len(hid_sensor_defs) if has_hid_sensors else 0)
             - sum(
                 "__ZN15GaokunCoverHost" + method[0] in nm for method in MMIO32.values()
             )

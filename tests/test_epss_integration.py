@@ -78,8 +78,12 @@ public:
 class IOPlatformExpert {
 public:
     std::string lastEpssProp;
+    void (*onSetProperty)(const std::string &) = nullptr;
     void setProperty(const char *k, OSString *v) {
-        if (k && !strcmp(k, "GaokunEpss") && v) lastEpssProp = v->val;
+        if (k && !strcmp(k, "GaokunEpss") && v) {
+            lastEpssProp = v->val;
+            if (onSetProperty) onSetProperty(lastEpssProp);
+        }
     }
 };
 class IOService {
@@ -338,6 +342,8 @@ static uint32_t gEpssRegs[0x4000 / 4] = {};
 static uint32_t gTsensRegs[0x200 / 4] = {};
 static uint64_t gNowNs = 1000ULL * 1000000ULL;
 static uint32_t gBootGkfq = 1u;
+static bool gHasBootFastRamp = false;
+static uint32_t gBootFastRamp = 1u;
 static uint32_t gCpuUser = 0, gCpuIdle = 0;
 static int gStep = 0;
 static unsigned gIoSleepCount = 0;
@@ -352,6 +358,10 @@ static bool gSawOffProperty1 = false;
 static bool gSawOffProperty0AfterWake = false;
 static bool gSawFrameEarlyWake = false;
 static bool gSawGpuThermalYield = false;
+static bool gSawMediaBurstEarlyWake = false;
+static bool gSawMediaBurstRaceAvoided = false;
+static bool gInjectMediaBurstOnPublish = false;
+static unsigned gWaitArmsBeforeRace = 0;
 
 static thread_continue_t gWorkerFn = nullptr;
 static void *gWorkerArg = nullptr;
@@ -364,6 +374,10 @@ void *mock_perf_map(uint64_t pa, uint64_t) {
 
 bool PE_parse_boot_argn(const char *arg, void *out, int len) {
     if (!strcmp(arg, "gkfq") && len >= 4) { *(uint32_t *)out = gBootGkfq; return true; }
+    if (gHasBootFastRamp && !strcmp(arg, "gk-epss-fast") && len >= 4) {
+        *(uint32_t *)out = gBootFastRamp;
+        return true;
+    }
     return false;
 }
 
@@ -471,6 +485,8 @@ static void advanceScenario(bool viaWaitBlock) {
     if (gStep == 10) {
         assert(prop.find("tier=4") != std::string::npos);
         assert(prop.find("off=0") != std::string::npos);
+        assert(prop.find(gHasBootFastRamp && gBootFastRamp == 0u ? "fast=0" : "fast=1") != std::string::npos);
+        assert(prop.find("sb=2995200@6") != std::string::npos);
         gSawUnblankWakeToTier2 = true;
         gSawOffProperty0AfterWake = true;
         // Now trigger GPU-priority thermal yield: GPU Level 5 @ 58.0 C, low CPU flush!
@@ -522,6 +538,61 @@ static void advanceScenario(bool viaWaitBlock) {
     }
     if (gStep == 14) {
         assert(!gLastPThrottled && gPThrottleCalls == 2u);
+        // Cool below thermal cap 4 exit and expire frame/normal holds so gear drops below Gear 4.
+        for (unsigned id = 0; id < 16; ++id) {
+            gTsensRegs[(0xA0u + 4u * id) / 4u] = (1u << 21) | 420u;
+        }
+        gNowNs += 2000ULL * 1000000ULL;
+        gCpuUser += 4; gCpuIdle += 96;
+        return;
+    }
+    if (gStep == 15) {
+        // Now below Gear 4 (viaWaitBlock == true): verify zero-duration media burst is a no-op
+        // and non-zero media burst fires immediate wakeEpss().
+        assert(viaWaitBlock);
+        const unsigned wakesBefore = gWakeupCount;
+        gaokun_perf_notify_media_burst(0u);
+        assert(gWakeupCount == wakesBefore);
+        gaokun_perf_notify_media_burst(180u);
+        assert(gWakeupCount == wakesBefore + 1u);
+        gSawMediaBurstEarlyWake = true;
+        gNowNs += 10ULL * 1000000ULL;
+        gCpuUser += 4; gCpuIdle += 96;
+        return;
+    }
+    if (gStep == 16) {
+        // Media burst immediately raised pTier to Gear 4 (!viaWaitBlock).
+        assert(!viaWaitBlock);
+        gNowNs += 10ULL * 1000000ULL;
+        gCpuUser += 4; gCpuIdle += 96;
+        return;
+    }
+    if (gStep == 17) {
+        // Gear 4 published; now expire media burst + cooldown to return below Gear 4.
+        assert(prop.find("tier=4") != std::string::npos);
+        gNowNs += 2000ULL * 1000000ULL;
+        gCpuUser += 4; gCpuIdle += 96;
+        return;
+    }
+    if (gStep == 18) {
+        // Decayed from Gear 4 -> Gear 3 (publishPending=true). On the next tick, setProperty()
+        // runs AFTER curMediaBurst & mediaBoost were read and BEFORE sleepOrWake() clears
+        // epssWakePending: inject media burst inside setProperty() to verify mediaBurstSeq
+        // prevents sleepOrWake() from arming a wait (lost-wakeup race fixed).
+        assert(viaWaitBlock);
+        gWaitArmsBeforeRace = gWaitArmCount;
+        gInjectMediaBurstOnPublish = true;
+        gNowNs += 10ULL * 1000000ULL;
+        gCpuUser += 4; gCpuIdle += 96;
+        return;
+    }
+    if (gStep == 19) {
+        // sleepOrWake() must have returned immediately via mediaBurstSeq without arming a wait,
+        // and the immediate next tick must have jumped to Gear 4 (!viaWaitBlock).
+        assert(!gInjectMediaBurstOnPublish);
+        assert(!viaWaitBlock);
+        assert(gWaitArmCount == gWaitArmsBeforeRace);
+        gSawMediaBurstRaceAvoided = true;
         throw StopWorker{};
     }
     assert(false);
@@ -589,6 +660,10 @@ static void initMockHardware() {
     setupDomain(0x0000u, kL3, 3, false);
     setupDomain(0x1000u, kLittle, 6, true);
     setupDomain(0x2000u, kBig, 6, true);
+    // Append a trailing single-core boost LUT row (core_count==1, mult=156 -> 2995200 kHz) at slot 6
+    // to verify read-only LUT telemetry (sb=2995200@6) without ever voting slot 6.
+    gEpssRegs[(0x2000u + 0x100u + 4u * 6u) / 4u] = (1u << 30) | (1u << 16) | 156u;
+    gEpssRegs[(0x2000u + 0x100u + 4u * 7u) / 4u] = (1u << 30) | (1u << 16) | 156u;
     // Simulate early boot racing GK3SMP before CPU 4 enables EPSS domain 2.
     gEpssRegs[0x2000u / 4u] = 0u;
     syncObservedFromVotes();
@@ -599,8 +674,18 @@ static void initMockHardware() {
     }
 }
 
-int main() {
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--disable-fast")) {
+        gHasBootFastRamp = true;
+        gBootFastRamp = 0u;
+    }
     initMockHardware();
+    IOService::gPlat.onSetProperty = [](const std::string &) {
+        if (gInjectMediaBurstOnPublish) {
+            gInjectMediaBurstOnPublish = false;
+            gaokun_perf_notify_media_burst(180u);
+        }
+    };
     gaokun_perf_start();
     assert(gWorkerFn != nullptr);
     try {
@@ -615,10 +700,12 @@ int main() {
     assert(gSawOffProperty0AfterWake);
     assert(gSawGpuThermalYield);
     assert(gSawFrameEarlyWake);
+    assert(gSawMediaBurstEarlyWake);
+    assert(gSawMediaBurstRaceAvoided);
     assert(gWaitArmCount >= 5u);
     assert(gIoSleepCount >= 2u);
-    assert(gWakeupCount == 3u); // blank + unblank + heavy 120Hz frame; input while blank did NOT wake!
-    puts("PASS GaokunPerf.cpp ASan/UBSan 6-gear + panel-off + GPU yield + 120Hz frame wake suite");
+    assert(gWakeupCount == 4u); // blank + unblank + heavy 120Hz frame + media burst; input while blank & 0ms burst did NOT wake!
+    puts("PASS GaokunPerf.cpp ASan/UBSan 6-gear + panel-off + GPU yield + 120Hz frame + media burst wake suite");
     return 0;
 }
 """)
@@ -630,6 +717,7 @@ int main() {
                 work / "GaokunPerfTest.cpp", harness, "-o", exe,
             ], check=True)
             subprocess.run([exe], check=True)
+            subprocess.run([exe, "--disable-fast"], check=True)
 
 
 if __name__ == "__main__":

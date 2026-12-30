@@ -3,8 +3,10 @@
 // fence and RBBM clear order. The primary handler never completes a DMA
 // fence itself. Only NativeAdrenoRing can retire a timestamp from memory.
 #include "GaokunIrq.h"
+#include "GaokunGpuIfpc.h"
 #if GK3_DEVICE
 #include "GaokunWait.inc"
+extern "C" void gaokun_gpu_note_fault(void);
 #endif
 namespace gaokun {
 namespace {
@@ -24,9 +26,15 @@ void maskOne(Route &route) {
 void fail(Route &route) {
     auto &e = *route.owner;
     uint32_t none = 0;
-    __atomic_compare_exchange_n(&e.first, &none, route.intid, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    const bool first = __atomic_compare_exchange_n(&e.first, &none, route.intid, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
     mark(e.failed, bit(route.source));
     maskOne(route);
+    if (first) {
+        if (e.onFault) e.onFault(e.onFaultCtx);
+#if GK3_DEVICE
+        else gaokun_gpu_note_fault();
+#endif
+    }
 }
 bool read(const ArmSmmu4KIo &io, unsigned reg, uint32_t &v) {
     return !io.read32(io.cookie, size_t(reg)*4, &v) && !io.barrier(io.cookie) && v != UINT32_MAX;
@@ -45,14 +53,35 @@ void primary(void *ctx) {
     if (route.source != Line::Gpu) { fail(route); return; }
     uint32_t fence = 0, status = 0;
     if (!write(e.gmu, 0x50c3, 1)) { fail(route); return; }
-    bool ok = read(e.gmu, 0x9310, fence) && !fence && !faulted(e) &&
-              read(e.gpu, 0x201, status);
-    if (ok) {
+    bool fenceOk = false;
+    if (e.pollFence) {
+        fenceOk = ifpc::irqPollFence(
+            [&](uint32_t &f) { return read(e.gmu, 0x9310, f); },
+            [&](unsigned us) { if (e.delayUs) e.delayUs(us); },
+            e.fencePolls, e.fenceTimeouts);
+    } else {
+        fenceOk = read(e.gmu, 0x9310, fence) && !fence;
+    }
+    bool ok = fenceOk && !faulted(e) && read(e.gpu, 0x201, status);
+    // A level interrupt can still be pending at the GIC after the
+    // preceding clear. Confirm an empty status under the same keepalive.
+    // A stale delivery is not a flush. Bound consecutive empty IRQs so
+    // a stuck line still trips the existing fault path.
+    if (ok && !status) ok = read(e.gpu, 0x201, status);
+    if (ok && !status) {
+        __atomic_fetch_add(&e.emptyIrqs,1u,__ATOMIC_RELAXED);
+        ok = __atomic_add_fetch(&e.emptyStreak,1u,__ATOMIC_RELAXED) <= 2u;
+    } else if (ok) {
+        __atomic_store_n(&e.emptyStreak,0u,__ATOMIC_RELAXED);
         mark(e.seen, status);
         const uint32_t asserted = status & enabled;
         ok = asserted && write(e.gpu, 0x37, asserted) && !(asserted & ~normal);
     }
-    if (!write(e.gmu, 0x50c3, 0) || !ok) { fail(route); return; }
+    if (!write(e.gmu, 0x50c3, 0) || !ok) {
+        __atomic_store_n(&e.fatalStatus,status,__ATOMIC_RELEASE);
+        fail(route);
+        return;
+    }
     if ((status & flush) && !faulted(e)) {
         __atomic_fetch_add(&e.completed, 1u, __ATOMIC_RELEASE);
 #if GK3_DEVICE

@@ -215,7 +215,8 @@ int syncOwned(const Inputs &in,const Span &s,bool cpu) {
     const bool shared=exact(c,s,fenceVa-ringVa,4096) || exact(c,s,scratchVa-ringVa,4096);
     const bool tables=exact(in.pt[0],s,0,tableBytes) || exact(in.pt[1],s,0,tableBytes);
     if (!shared && (cpu || !(tables || exact(in.heap,s,0,heapBytes) ||
-        exact(c,s,0,commandBytes) || exact(c,s,0,32768) || exact(c,s,sqeVa-ringVa,0xb000) ||
+        exact(c,s,0,commandBytes) || exact(c,s,0,32768) ||
+        exact(c,s,pwrupVa-ringVa,4096) || exact(c,s,sqeVa-ringVa,0xb000) ||
         exact(c,s,0x10000,0x4000)))) return -1;
     // Only NC data and coherent WB table walks. A barrier alone is not
     // valid for streaming cached data. Never change the caller's cache mode.

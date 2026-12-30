@@ -1,0 +1,287 @@
+--- a/NativeAdrenoMemory.h
++++ b/NativeAdrenoMemory.h
+@@ -75,7 +75,10 @@ public:
+     /* Pins bytes at address in task (a user task's own pages) instead of allocating; prepare() wires them until release().
+      * There is no kernel mapping: the owner keeps its CPU mapping and does its own cache maintenance around GPU use, so
+      * publishForDevice/acquireDeviceWrites have nothing to do for this object. Spans and PA bounds are checked as for allocate. */
+-    IOReturn importTask(void *task,uint64_t address,size_t bytes,unsigned output_bits,size_t byte_budget);
++    IOReturn importTask(void *task,uint64_t address,size_t bytes,unsigned output_bits,size_t byte_budget,
++                        uint32_t *out_stage=nullptr);
++    bool takeOverImported(NativeAdrenoMemory &source);
++    bool takeOverQuarantined(NativeAdrenoMemory &source);
+     bool imported() const {return imported_!=nullptr;}
+     bool pooled() const {return pooled_;}
+     /* An import of memory the owner maps read-only (the kernel could pin it for reading only): the GPU may read it, never write it. */
+--- a/NativeAdrenoMemory.cpp
++++ b/NativeAdrenoMemory.cpp
+@@ -208,28 +208,30 @@ static IOMemoryDescriptor *importRange(uint64_t address,size_t bytes,IODirection
+ {
+     const IOOptionBits options=static_cast<IOOptionBits>(direction)|static_cast<IOOptionBits>(kIOMemoryMapperNone);
+     IOMemoryDescriptor *range=IOMemoryDescriptor::withAddressRange(address,bytes,options|kIOMemoryPersistent,static_cast<task_t>(task));
+-    if(range) {native_adreno_import_persistent[0]=native_adreno_import_persistent[0]+1;return range;}
++    if(range) {__atomic_add_fetch(&native_adreno_import_persistent[0],1u,__ATOMIC_RELAXED);return range;}
+     range=IOMemoryDescriptor::withAddressRange(address,bytes,options,static_cast<task_t>(task));
+-    if(range)native_adreno_import_persistent[1]=native_adreno_import_persistent[1]+1;
++    if(range)__atomic_add_fetch(&native_adreno_import_persistent[1],1u,__ATOMIC_RELAXED);
+     return range;
+ }
+-IOReturn NativeAdrenoMemory::importTask(void *task,uint64_t address,size_t bytes,unsigned bits,size_t budget)
++IOReturn NativeAdrenoMemory::importTask(void *task,uint64_t address,size_t bytes,unsigned bits,size_t budget,
++                                        uint32_t *out_stage)
+ {
+-    native_adreno_import_stage=10;
++    auto setStage=[&](uint32_t st) {if(out_stage)*out_stage=st;__atomic_store_n(&native_adreno_import_stage,st,__ATOMIC_RELEASE);};
++    setStage(10);
+     if(descriptor_ || imported_ || spans_ || quarantined_)return kIOReturnBusy;
+-    native_adreno_import_stage=11;
++    setStage(11);
+     if(!task || !address || (address&4095) || !bytes || (bytes&4095) || address>UINT64_MAX-bytes || !outputWidth(bits) ||
+         !budget || budget>256u*1024u*1024u)return kIOReturnBadArgument;
+-    native_adreno_import_stage=12;
++    setStage(12);
+     if(bytes>budget)return kIOReturnNoResources;
+     NativeAdrenoCpuState cpu{};
+-    native_adreno_import_stage=13;
++    setStage(13);
+     IOReturn status=NativeAdrenoQueryCpu4K(&cpu);if(status!=kIOReturnSuccess)return status;
+     const uint64_t limit=UINT64_C(1)<<bits;
+     imported_=importRange(address,bytes,kIODirectionInOut,task);
+-    native_adreno_import_stage=14;
++    setStage(14);
+     if(!imported_)return kIOReturnNoMemory;
+-    native_adreno_import_stage=15;
++    setStage(15);
+     status=imported_->prepare();
+     if(status==kNativeAdrenoProtectionFailure) {
+         /* Read-only memory of the owner (a mapped file, constant data): cannot be pinned for writing. Pin it for reading only; the GPU then maps it
+@@ -243,9 +245,9 @@ IOReturn NativeAdrenoMemory::importTask(void *task,uint64_t address,size_t bytes
+     if(status!=kIOReturnSuccess) {imported_->release();imported_=nullptr;return status;}
+     prepared_=true;bytes_=bytes;
+     status=kIOReturnUnsupported;
+-    native_adreno_import_stage=16;
++    setStage(16);
+     if(imported_->getLength()!=bytes)goto failed;
+-    native_adreno_import_stage=17;
++    setStage(17);
+     span_capacity_=bytes/4096;
+     spans_=IONewData(NativeAdrenoPhysicalSpan,span_capacity_);
+     if(!spans_) {status=kIOReturnNoMemory;goto failed;}
+@@ -254,19 +256,66 @@ IOReturn NativeAdrenoMemory::importTask(void *task,uint64_t address,size_t bytes
+         addr64_t physical=imported_->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
+         size_t step=0;
+         if(!gkvm::stepSegment(offset,bytes,physical,length,limit,step))
+-            {native_adreno_import_stage=18;native_adreno_import_fail_pa=physical;native_adreno_import_fail_offset=offset;
++            {setStage(18);
++             __atomic_store_n(&native_adreno_import_fail_pa,physical,__ATOMIC_RELEASE);
++             __atomic_store_n(&native_adreno_import_fail_offset,offset,__ATOMIC_RELEASE);
+              status=kIOReturnUnsupported;goto failed;}
+         if(!gkvm::appendSpan(spans_,span_count_,span_capacity_,offset,physical,step))
+-            {native_adreno_import_stage=18;native_adreno_import_fail_pa=physical;native_adreno_import_fail_offset=offset;
++            {setStage(18);
++             __atomic_store_n(&native_adreno_import_fail_pa,physical,__ATOMIC_RELEASE);
++             __atomic_store_n(&native_adreno_import_fail_offset,offset,__ATOMIC_RELEASE);
+              status=kIOReturnUnsupported;goto failed;}
+         offset+=step;
+     }
+-    native_adreno_import_stage=19;
+-    native_adreno_pool_stats[7]=native_adreno_pool_stats[7]+(uint32_t)span_count_;
++    setStage(19);
++    __atomic_add_fetch(&native_adreno_pool_stats[7],(uint32_t)span_count_,__ATOMIC_RELAXED);
+     return kIOReturnSuccess;
+ failed:
+     (void)release();return status;
+ }
++bool NativeAdrenoMemory::takeOverImported(NativeAdrenoMemory &source)
++{
++    if(descriptor_ || imported_ || pooled_ || spans_ || prepared_ || quarantined_ || device_references_)
++        return false;
++    if(!source.imported_ || !source.prepared_ || !source.spans_ || !source.span_count_ ||
++       source.descriptor_ || source.pooled_ || source.quarantined_ || source.device_references_ ||
++       source.write_combined_)
++        return false;
++    imported_=source.imported_;
++    read_only_=source.read_only_;
++    spans_=source.spans_;
++    bytes_=source.bytes_;
++    span_count_=source.span_count_;
++    span_capacity_=source.span_capacity_;
++    prepared_=true;
++    source.imported_=nullptr;
++    source.read_only_=false;
++    source.spans_=nullptr;
++    source.bytes_=0;source.span_count_=0;source.span_capacity_=0;source.prepared_=false;
++    return true;
++}
++bool NativeAdrenoMemory::takeOverQuarantined(NativeAdrenoMemory &source)
++{
++    if(descriptor_ || imported_ || pooled_ || spans_ || prepared_ || quarantined_ || device_references_)
++        return false;
++    if(!source.quarantined_ || !source.imported_ ||
++       source.descriptor_ || source.pooled_ || source.device_references_)
++        return false;
++    imported_=source.imported_;
++    read_only_=source.read_only_;
++    spans_=source.spans_;
++    bytes_=source.bytes_;
++    span_count_=source.span_count_;
++    span_capacity_=source.span_capacity_;
++    prepared_=source.prepared_;
++    quarantined_=true;
++    source.imported_=nullptr;
++    source.read_only_=false;
++    source.spans_=nullptr;
++    source.bytes_=0;source.span_count_=0;source.span_capacity_=0;
++    source.prepared_=false;source.quarantined_=false;
++    return true;
++}
+ IOReturn NativeAdrenoMemory::makeWriteCombined()
+ {
+     if(!(descriptor_ || pooled_) || imported_ || !prepared_ || quarantined_ || device_references_ || write_combined_ || !mapping_ || !span_count_)
+--- a/NativeAdrenoUserClient.h
++++ b/NativeAdrenoUserClient.h
+@@ -102,6 +102,8 @@ public:
+     /* BoImport: pins the caller's pages. Only the IOKit wrapper can call it, with the calling task; dispatch() refuses the method
+      * because it has no task (the kernel mailbox path cannot import). */
+     IOReturn importBo(const NativeAdrenoAbiBoImport *,void *task,NativeAdrenoAbiBoAllocReply *);
++    IOReturn adoptImportedBo(const NativeAdrenoAbiBoImport *,NativeAdrenoMemory *staged,
++                             IOReturn prep_status,uint32_t prep_stage,NativeAdrenoAbiBoAllocReply *,bool *adopted);
+     /* Unmaps if still mapped, then releases the backing object. A failure at
+      * either step keeps the entry live and unmapped where possible. */
+     IOReturn freeBo(const NativeAdrenoAbiBoFree *);
+--- a/NativeAdrenoUserClient.cpp
++++ b/NativeAdrenoUserClient.cpp
+@@ -266,6 +266,37 @@ IOReturn NativeAdrenoUserClient::importBo(const NativeAdrenoAbiBoImport *request
+     }
+     return kIOReturnSuccess;
+ }
++IOReturn NativeAdrenoUserClient::adoptImportedBo(const NativeAdrenoAbiBoImport *request,
++    NativeAdrenoMemory *staged,IOReturn prep_status,uint32_t prep_stage,
++    NativeAdrenoAbiBoAllocReply *reply,bool *adopted)
++{
++    if(adopted)*adopted=false;
++    if(!request || !staged || !reply)return kIOReturnBadArgument;
++    reply->handle=0;
++    if(!open_)return kIOReturnNotReady;
++    native_adreno_import_diag[0]=native_adreno_import_diag[0]+1;
++    if(prep_status) {
++        noteImport(prep_status,prep_stage,request->bytes,request->address);
++        return prep_status;
++    }
++    Entry *entry=free();
++    if(!entry) {noteImport(kIOReturnNoResources,2,request->bytes,request->address);return kIOReturnNoResources;}
++    if(!entry->memory.takeOverImported(*staged)) {
++        noteImport(kIOReturnInternalError,19,request->bytes,request->address);
++        return kIOReturnInternalError;
++    }
++    if(adopted)*adopted=true;
++    publish(*entry);
++    entry->mapped=0;entry->iova=0;entry->mapped_state=false;entry->imported=true;
++    reply->handle=entry->handle;
++    native_adreno_import_live[0]=native_adreno_import_live[0]+1;
++    {
++        const unsigned slot=3+(gImportNext++%8)*4;
++        native_adreno_import_live[slot]=request->address;native_adreno_import_live[slot+1]=(uint64_t)proc_selfpid()<<40|request->bytes;
++        native_adreno_import_live[slot+2]=entry->handle;native_adreno_import_live[slot+3]=1;
++    }
++    return kIOReturnSuccess;
++}
+ IOReturn NativeAdrenoUserClient::mapBo(const NativeAdrenoAbiBoMap *request,
+     NativeAdrenoAbiBoMapReply *reply)
+ {
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -23,6 +23,18 @@
+ #include <string.h>
+ #include <kern/thread.h>
+ #include "NativeAdrenoUserClient.h"
++#include "GaokunBoImportUnlock.h"
++static gkimp::Mode gImportUnlockMode{};
++extern "C" { volatile uint32_t gaokun_import_unlock_stats[gkimp::Count]; }
++static gkimp::QuarantineBudget gImportQuarantineBudget{};
++static NativeAdrenoMemory gImportQuarantineBank[gkimp::kMaxOffLockQuarantined]{};
++static uint32_t gImportQuarantineCount=0u;
++static bool quarantineStagedImportLocked(NativeAdrenoMemory &staged) {
++    if(gImportQuarantineCount>=gkimp::kMaxOffLockQuarantined)return false;
++    if(!gImportQuarantineBank[gImportQuarantineCount].takeOverQuarantined(staged))return false;
++    ++gImportQuarantineCount;
++    return true;
++}
+ #include "GaokunGpuAppUsage.h"
+ #include <libkern/c++/OSArray.h>
+ #include <libkern/c++/OSDictionary.h>
+@@ -460,7 +472,7 @@ bool AGXDeviceUserClient::mount(bool kernel)
+         const IOReturn scoped=kernel?core->setScope(0,0,0):core->setScope(qBase,wStart,wBytes);
+         if(scoped==kIOReturnSuccess) {
+             if(!kernel && slot==0)__atomic_store_n(&gkproof::activeEnd,wStart+wBytes,__ATOMIC_RELEASE);
+-            core_=core;core=nullptr;slot_=slot;kernel_=kernel;perProc_=wantPerProc;__atomic_store_n(&yieldHint_,wantPerProc,__ATOMIC_RELEASE);procVm_=pHandle;procVmObj_=targetVm;live_=true;ok=true;
++            core_=core;core=nullptr;slot_=slot;kernel_=kernel;perProc_=wantPerProc;__atomic_store_n(&yieldHint_,wantPerProc,__ATOMIC_RELEASE);procVm_=pHandle;procVmObj_=targetVm;__atomic_store_n(&live_,true,__ATOMIC_RELEASE);ok=true;
+             if(kernel)g.kernel_client=true;else if(!wantPerProc)g.slots[slot]=true;
+             ++g.opened;
+             if(NativeAdrenoClientRecord *record=clientRecord(name_))record->slot=slot;
+@@ -504,11 +516,9 @@ void AGXDeviceUserClient::dropViews(uint32_t token)
+ }
+ IOReturn AGXDeviceUserClient::clientClose()
+ {
+-    if(gkpreflight::gate.active()) {
+-        IOLockLock(g.lock);
+-        draining_=true;
+-        IOLockUnlock(g.lock);
+-    }
++    IOLockLock(g.lock);
++    __atomic_store_n(&draining_,true,__ATOMIC_RELEASE);
++    IOLockUnlock(g.lock);
+     dropViews(0);
+     IOLockLock(g.lock);
+     IOReturn status=kIOReturnSuccess;
+@@ -520,7 +530,7 @@ IOReturn AGXDeviceUserClient::clientClose()
+         /* A failed teardown leaves the objects live and the slot taken: nothing is forced or reused. */
+         if(!status) {
+             if(g.submit && accountingSlot_)g.submit->detachAccounting(accountingSlot_,accountingGen_);
+-            live_=false;
++            __atomic_store_n(&live_,false,__ATOMIC_RELEASE);
+             if(kernel_)g.kernel_client=false;
+             else if(perProc_) {
+                 const bool switchedOff=!g.submit || g.submit->forgetVm(procVmObj_,&g.clock);
+@@ -813,10 +823,39 @@ IOReturn AGXDeviceUserClient::run(uint32_t method,const void *input,size_t input
+         NativeAdrenoAbiBoImport request{};
+         memcpy(&request,input,sizeof(request));
+         NativeAdrenoAbiBoAllocReply reply{};
++        static_assert(gkimp::kMaxImportBytes==(UINT64_C(1)<<NativeAdrenoAbiMaxBoBytesShift));
+         native_adreno_metal_diag.inflight=method+1;
+-        IOLockLock(g.lock);
+-        const IOReturn status=live_?core_->importBo(&request,current_task(),&reply):kIOReturnNotReady;
+-        IOLockUnlock(g.lock);
++        IOReturn status=kIOReturnNotReady;
++        if(gImportUnlockMode.enabled([](const char *k,unsigned *v,size_t n){return PE_parse_boot_argn(k,v,(int)n)!=0;})) {
++            NativeAdrenoMemory staged{};
++            task_t callerTask=current_task();
++            const unsigned outBits=g.output_bits;
++            status=gkimp::runOffLock<IOReturn,kIOReturnSuccess,kIOReturnNotReady,kIOReturnBadArgument,kIOReturnNoResources>(
++                request.address,request.bytes,gkimp::kMaxImportBytes,gaokun_import_unlock_stats,
++                gImportQuarantineBudget,
++                [this](){return __atomic_load_n(&live_,__ATOMIC_ACQUIRE) && !__atomic_load_n(&draining_,__ATOMIC_ACQUIRE);},
++                [&](uint32_t &prepStage){
++                    return staged.importTask(callerTask,request.address,(size_t)request.bytes,outBits,(size_t)request.bytes,&prepStage);
++                },
++                [](){IOLockLock(g.lock);},
++                [&](IOReturn prepRc,uint32_t prepStage,bool &adopted){
++                    if(!__atomic_load_n(&live_,__ATOMIC_ACQUIRE) || __atomic_load_n(&draining_,__ATOMIC_ACQUIRE))
++                        return kIOReturnNotReady;
++                    return core_->adoptImportedBo(&request,&staged,prepRc,prepStage,&reply,&adopted);
++                },
++                [](){IOLockUnlock(g.lock);gaokun_display_gate_released();},
++                [&](){return staged.backed() && !staged.quarantined();},
++                [&](){return staged.quarantined();},
++                [&](){return staged.release();},
++                [&](){return quarantineStagedImportLocked(staged);});
++        } else {
++            IOLockLock(g.lock);
++            status=(__atomic_load_n(&live_,__ATOMIC_ACQUIRE) && !__atomic_load_n(&draining_,__ATOMIC_ACQUIRE))?
++                core_->importBo(&request,current_task(),&reply):kIOReturnNotReady;
++            IOLockUnlock(g.lock);
++            gaokun_display_gate_released();
++            gkimp::bump(gaokun_import_unlock_stats,gkimp::LockedFallback);
++        }
+         native_adreno_metal_diag.inflight=0;
+         native_adreno_metal_diag.calls=native_adreno_metal_diag.calls+1;
+         native_adreno_metal_diag.last_selector=method;

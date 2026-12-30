@@ -38,13 +38,13 @@ int main() {
     }
 
     // 2. Opt-out (enabled=false) keeps EVERY SPI on cpu0.
-    for (uint32_t id : {165u, 173u, 206u, 261u, 332u, 336u, 337u, 704u, 705u, 712u, 713u, 835u, 842u}) {
+    for (uint32_t id : {165u, 173u, 206u, 240u, 261u, 332u, 336u, 337u, 704u, 705u, 712u, 713u, 835u, 842u}) {
         assert(isSpreadEligible(id));
         assert(targetAffinity(id, false, 0xffu, aff8, boot) == boot);
     }
 
     // 3. Early boot (only cpu0 online) keeps EVERY SPI on cpu0.
-    for (uint32_t id : {165u, 173u, 206u, 261u, 332u, 704u, 835u}) {
+    for (uint32_t id : {165u, 173u, 206u, 240u, 261u, 332u, 704u, 835u}) {
         assert(targetAffinity(id, true, 0x01u, aff8, boot) == boot);
     }
 
@@ -52,7 +52,7 @@ int main() {
     for (uint32_t id : {332u, 336u, 337u, 704u, 705u, 712u, 713u}) {
         assert(targetAffinity(id, true, 0xffu, aff8, boot) == 0x100ULL);
     }
-    for (uint32_t id : {165u, 261u, 835u, 842u}) {
+    for (uint32_t id : {165u, 240u, 261u, 835u, 842u}) {
         assert(targetAffinity(id, true, 0xffu, aff8, boot) == 0x200ULL);
     }
     for (uint32_t id : {173u, 206u}) {
@@ -64,12 +64,12 @@ int main() {
     // 5. 7-core COMPACTED fallback (cpu8.patch skips MPIDR 0x100 -> sequential logical IDs
     //    [0x000, 0x200, 0x300, 0x400, 0x500, 0x600, 0x700] with mask 0x7f):
     //    DMA SPIs 173 & 206 MUST route to E-core 0x300, NEVER P-core 0x400!
-    //    GPU & Interactive SPIs MUST route to E-core 0x200!
+    //    GPU & Interactive SPIs (incl. TLMM summary 240) MUST route to E-core 0x200!
     const uint64_t aff7Compact[8] = {0x000, 0x200, 0x300, 0x400, 0x500, 0x600, 0x700, 0x000};
     for (uint32_t id : {332u, 336u, 337u, 704u, 705u, 712u, 713u}) {
         assert(targetAffinity(id, true, 0x7fu, aff7Compact, boot) == 0x200ULL);
     }
-    for (uint32_t id : {165u, 261u, 835u, 842u}) {
+    for (uint32_t id : {165u, 240u, 261u, 835u, 842u}) {
         assert(targetAffinity(id, true, 0x7fu, aff7Compact, boot) == 0x200ULL);
     }
     for (uint32_t id : {173u, 206u}) {
@@ -86,7 +86,7 @@ int main() {
 
     // 7. P-cluster only online (mask 0xf1 on 8-core, or 0x79 on compacted 7-core):
     //    peripheral SPIs NEVER route to P-cores (0x400..0x700)!
-    for (uint32_t id : {165u, 173u, 206u, 332u, 704u, 835u}) {
+    for (uint32_t id : {165u, 173u, 206u, 240u, 332u, 704u, 835u}) {
         assert(targetAffinity(id, true, 0xf1u, aff8, boot) == boot);
         assert(targetAffinity(id, true, 0x79u, aff7Compact, boot) == boot);
     }
@@ -368,12 +368,12 @@ int main() {
         armcpu_smp_mpidr[c] = mpidr7[c];
         armcpu_smp_step[c] = 7;
     }
-    // Attach GPU 704, Interactive 165 (masked at attach), DMA 173 & 206, Boot 99 before spread ready.
-    for (uint32_t id : {704u, 165u, 173u, 206u, 99u}) {
+    // Attach GPU 704, Interactive 165 (masked at attach) & 240 (TLMM summary), DMA 173 & 206, Boot 99 before spread ready.
+    for (uint32_t id : {704u, 165u, 240u, 173u, 206u, 99u}) {
         assert(spiAttachUnlocked(id, false, dummyHandler, nullptr, nullptr, nullptr) == kIOReturnSuccess);
         assert(gMockDist.router[id] == 0x000ULL);
     }
-    assert(!isHwEnabled(165u) && isHwEnabled(173u) && isHwEnabled(206u));
+    assert(!isHwEnabled(165u) && isHwEnabled(240u) && isHwEnabled(173u) && isHwEnabled(206u));
     gSpiSpreadReady = 1;
     rebalanceSpisLocked();
     // E-cluster mask must be 0x7 (cpu0=0x0, cpu1=0x200, cpu2=0x300), EXCLUDING cpu3=0x400 (P)!
@@ -381,10 +381,11 @@ int main() {
     assert(spiSpreadOnlineState(affCheck) == 0x7u);
     assert(gMockDist.router[704u] == 0x200ULL);
     assert(gMockDist.router[165u] == 0x200ULL);
+    assert(gMockDist.router[240u] == 0x200ULL); // TLMM summary GPIO175 -> E-core 0x200!
     assert(gMockDist.router[173u] == 0x300ULL); // E-core 0x300, NEVER P-core 0x400!
     assert(gMockDist.router[206u] == 0x300ULL); // E-core 0x300, NEVER P-core 0x400!
     assert(gMockDist.router[99u]  == 0x000ULL);
-    assert(!isHwEnabled(165u) && isHwEnabled(173u) && isHwEnabled(206u));
+    assert(!isHwEnabled(165u) && isHwEnabled(240u) && isHwEnabled(173u) && isHwEnabled(206u));
 
     // === 2. Full 8-core + concurrent IRQ-context armcpu_spi_mask(173, true) during waitClear ===
     resetMockState();

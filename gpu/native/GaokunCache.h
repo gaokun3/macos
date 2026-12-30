@@ -90,14 +90,47 @@ constexpr bool fitsJob(size_t ibs,size_t distinct,size_t accesses,size_t legacy)
 
 // Never derive a manifest from the IB list. 4 KiB wire ranges are checked
 // even though this initial opt-in pass maintains each selected BO in full.
+constexpr size_t jobWriteWords=(flexEntries+63u)/64u;
+inline void setJobWrite(uint64_t (&mask)[jobWriteWords],size_t index) {
+    if(index<flexEntries)mask[index>>6]|=(1ull<<(index&63u));
+}
+inline bool jobWroteHandle(const uint64_t *handles,size_t count,
+                           const uint64_t *writeMask,uint64_t handle) {
+    if(!handles || !count || !writeMask || !handle)return true;
+    for(size_t i=0;i<count && i<flexEntries;++i) {
+        if(handles[i]==handle)
+            return (writeMask[i>>6]&(1ull<<(i&63u)))!=0ull;
+    }
+    return false;
+}
+struct RetireScope {
+    const uint64_t *handles=nullptr;
+    const uint64_t *writeMask=nullptr;
+    size_t count=0;
+    uint64_t vmNext=0;
+    bool scoped=false;
+    bool jobScoped=false;
+    bool scopedOnlyActive=false;
+    bool wroteHandle(uint64_t handle) const {
+        if(!handle)return false;
+        if(jobScoped)return jobWroteHandle(handles,count,writeMask,handle);
+        return vmNext!=0 && handle<vmNext;
+    }
+};
 enum Cause : unsigned { Complete, Incomplete, Empty, Invalid, Alias, Capacity, Shared };
 struct Plan {
     uint64_t handles[flexLimit];
+    uint64_t writeMask[jobWriteWords];
     unsigned count;
+
+    bool isWrite(unsigned i) const {
+        return i<count && (writeMask[i>>6]&(1ull<<(i&63u)))!=0ull;
+    }
 
     template<uint32_t N,class Resolve> Cause resolve(const List<N> &tail,Resolve entry) {
         static_assert(N<=flexLimit);
         count=0;
+        for(auto &w:writeMask)w=0;
         // HAS | COMPLETE only. Any reason (including a split batch), unknown
         // flag, mixed record layout or truncation falls back to a full pass.
         if(tail.flags!=3)return Incomplete;
@@ -116,6 +149,7 @@ struct Plan {
             // Turnip merges ranges for each BO before crossing this ABI.
             for(unsigned j=0;j<i;j++)if(handles[j]==mapped)return Invalid;
             handles[i]=mapped;
+            if(access&2u)writeMask[i>>6]|=(1ull<<(i&63u));
         }
         count=tail.count;
         return Complete;
@@ -134,7 +168,8 @@ enum Metric : unsigned {
     FullKeep, FullOmit, FullHeld, FlexCalls, FlexFailed, Wide, WideApplied,
     Unresolved, Truncated, Both, OtherReason, WcPublish, WcRetire, WcAttr, WcHeld, WcDenied,
     WcDefault, IdlePublish, IdleRetire, IdleReferenced, IdleBusy, IdleUnknown,
-    Profiled, ProfileWb, ProfileWc, ProfileOther, ProfileSplit, WcRotation, Metrics
+    Profiled, ProfileWb, ProfileWc, ProfileOther, ProfileSplit, WcRotation,
+    RetireReadOnlySkipped, UnmapReadOnlySkipped, UnmapReadOnlyBytes, Metrics
 };
 // M5 backend-xnu-adreno/abi.rs. Count *exclusive* reasons. Unknown or
 // contradictory flags must never turn an incomplete list into a trusted one.
@@ -153,7 +188,9 @@ struct Counters {
     unsigned wcFrames;
     bool wcEnabled() const {return __atomic_load_n(&wcFrames,__ATOMIC_ACQUIRE)!=0;}
     unsigned idleFrames;
+    unsigned roSkip=1u;
     bool profileImports; // Set before publication. Never used by wcAudit.
+    bool roSkipEnabled() const {return __atomic_load_n(&roSkip,__ATOMIC_ACQUIRE)!=0u;}
     bool idleEnabled() const {return __atomic_load_n(&idleFrames,__ATOMIC_ACQUIRE)==1;}
     bool armIdle(bool ready) {
         const bool allow=ready && __atomic_load_n(&wcFrames,__ATOMIC_ACQUIRE)==2 &&
@@ -448,6 +485,66 @@ bool skipFrame(Counters &c,const Mapping &m,const uint64_t *refs,size_t count,
 // In mixed mode the presenter maintains its own NC source immediately before
 // use. A live CP reader is protected by holdJob even outside the submit lock.
 // Do not extend the exception to padded, oversized or unclassified buffers.
+template<class Job,size_t N,class Vm>
+inline bool allVmJobsScoped(const Job (&jobs)[N],const Vm *vm,const Job *retiring=nullptr) {
+    if(!vm)return false;
+    for(const auto &j:jobs) {
+        if(&j==retiring || !j.active || j.vm!=vm)continue;
+        if(!j.scoped)return false;
+    }
+    return true;
+}
+// Wrap-safe 32-bit fence ordering on the single in-order Adreno ring.
+// fenceAtOrBefore(a, b) holds iff a == b or a strictly precedes b (< 2^31 steps).
+inline constexpr bool fenceAtOrBefore(uint32_t a,uint32_t b) {
+    return static_cast<uint32_t>(b-a)<0x80000000u;
+}
+inline constexpr bool fenceBefore(uint32_t a,uint32_t b) {
+    return a!=b && fenceAtOrBefore(a,b);
+}
+// Pick the oldest active job with a nonzero fence (optionally <= limit) across
+// all VMs so retirement always executes in strict ascending fence order.
+template<class Job,size_t N>
+inline Job *oldestActiveJob(Job (&jobs)[N],bool bounded=false,uint32_t limit=0) {
+    Job *oldest=nullptr;
+    for(auto &j:jobs) {
+        if(!j.active || !j.fence)continue;
+        if(bounded && !fenceAtOrBefore(j.fence,limit))continue;
+        if(!oldest || fenceBefore(j.fence,oldest->fence))oldest=&j;
+    }
+    return oldest;
+}
+// On scoped job retirement (acquireImported): an isolated, non-aliased RW
+// import with zero unacquired GPU writes on this VM (gpuWriteJobs==0) that
+// this job did NOT declare with ArmSmmu4KWrite (0x80000000) — including
+// client window textures that were only sampled — had zero GPU writes from
+// this job and no unretired prior write on this VM. Keep liveInputBytes
+// (32 MiB scanout) on the existing skipFrame/mayOmit path and fail closed if
+// any unscoped job is active on VM.
+inline bool mayOmitRetireReadOnly(bool roSkipEnabled,bool isolated,
+                                  const RetireScope &retire,uint64_t handle,
+                                  size_t bytes,size_t liveInputBytes,
+                                  uint32_t gpuWriteJobs) {
+    if(!roSkipEnabled || !isolated || !retire.scoped || !retire.scopedOnlyActive ||
+       !retire.handles || !retire.count || !retire.writeMask || !handle || !bytes)return false;
+    if(liveInputBytes && bytes>=liveInputBytes)return false;
+    if(gpuWriteJobs!=0u)return false;
+    return !jobWroteHandle(retire.handles,retire.count,retire.writeMask,handle);
+}
+// On unmap(): an isolated, never-aliased, non-coherent imported RW mapping
+// smaller than liveInputBytes (keeping 32 MiB live-frame unmap unchanged per
+// wc-frames.patch) with zero unacquired GPU writes (gpuWriteJobs==0 — every
+// prior GPU write was followed by an actual acquireDeviceWrites) needs no
+// redundant dc civac. Matches Adreno740 M4.8 R1-2.
+inline bool mayOmitUnmapReadOnly(bool roSkipEnabled,bool scopedMode,
+                                 bool imported,bool coherent,bool writable,
+                                 bool isolated,bool aliasTainted,
+                                 uint32_t gpuWriteJobs,uint64_t panelUs,
+                                 size_t bytes,size_t liveInputBytes) {
+    return roSkipEnabled && scopedMode && imported && !coherent && writable &&
+           isolated && !aliasTainted && gpuWriteJobs==0u && panelUs==0u &&
+           bytes>0u && (!liveInputBytes || bytes<liveInputBytes);
+}
 inline bool mayOmit(const uint64_t *set,size_t count,uint64_t handle,
                     size_t bytes,unsigned jobs,size_t liveInputBytes,bool mixed=false) {
     if(liveInputBytes && (!bytes || jobs || bytes>liveInputBytes ||

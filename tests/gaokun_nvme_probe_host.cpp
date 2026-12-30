@@ -42,6 +42,8 @@ struct MockBus {
     unsigned identifyCount = 0;
     uint16_t identifyVidOverride = 0;
     bool useIdentifyVidOverride = false;
+    char identifySerial[20] = {'S','N','1','2','3','4','5','6','7','8',' ',' ',' ',' ',' ',' ',' ',' ',' ',' '};
+    char identifyFirmware[8] = {'F','W','0','1','2','A',' ',' '};
 
     std::unordered_map<uint32_t, uint32_t> dbiRegs;
     uint32_t pages[6 * 1024] = {};
@@ -166,7 +168,9 @@ struct MockBus {
                     ? identifyVidOverride
                     : static_cast<uint16_t>(pciId & 0xffffU);
                 data[0] = vid;
+                memcpy(reinterpret_cast<uint8_t *>(data) + 4, identifySerial, 20);
                 memcpy(reinterpret_cast<uint8_t *>(data) + 24, "Mock NVMe Controller                    ", 40);
+                memcpy(reinterpret_cast<uint8_t *>(data) + 64, identifyFirmware, 8);
                 data[129] = 1U;
             } else if (n == 1) {
                 data[0] = 1U; // NSID 1
@@ -217,6 +221,22 @@ void testAcceptedControllers() {
         assert(r.version == 0x00010300U);
         assert(r.sector == 512U);
         assert(r.blocks == 1048576ULL);
+        assert(strcmp(r.model, "Mock NVMe Controller") == 0);
+        assert(strcmp(r.serial, "SN12345678") == 0);
+        assert(strcmp(r.firmware, "FW012A") == 0);
+    }
+
+    // 1b. Non-printable control bytes in Identify SN/FR sanitize to spaces and trim cleanly.
+    {
+        MockBus bus;
+        memset(bus.identifySerial, 0x00, sizeof(bus.identifySerial));
+        memcpy(bus.identifySerial, "GK3\x01\x7f" "99", 7);
+        memset(bus.identifyFirmware, ' ', sizeof(bus.identifyFirmware));
+        GaokunNvme::Report r = {};
+        const char *res = runProbe(bus, r);
+        assert(strcmp(res, "identified") == 0);
+        assert(strcmp(r.serial, "GK3  99") == 0);
+        assert(strcmp(r.firmware, "") == 0);
     }
 
     // 2. Alternate OEM NVMe (Samsung 144d:a80a), NVMe 1.4

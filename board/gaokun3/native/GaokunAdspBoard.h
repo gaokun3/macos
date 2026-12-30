@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "GaokunAudioReach.h"
+#include "GaokunIpcc.h"
 extern "C" {
 #include "QcomGlink.h"
 #include "QcomSmp2p.h"
@@ -29,12 +30,12 @@ namespace gaokun::adsp_board {
 
 constexpr uint64_t kSmemBase       = 0x80900000ULL;
 constexpr uint32_t kSmemSize       = 0x00200000U;
-constexpr uint64_t kTcsrMutex3Base = 0x01F43000ULL; // 0x01F40000 + 3 * 0x1000
-constexpr size_t   kTcsrMutexLen   = 0x00001000U;
-constexpr uint64_t kIpccBase       = 0x00408000ULL;
-constexpr size_t   kIpccLen        = 0x00001000U;
-constexpr uint32_t kIpccSpi        = 229U;
-constexpr uint32_t kIpccIntId      = 32U + kIpccSpi; // 261
+using gaokun::ipcc::kTcsrMutex3Base;
+using gaokun::ipcc::kTcsrMutexLen;
+using gaokun::ipcc::kIpccBase;
+using gaokun::ipcc::kIpccLen;
+using gaokun::ipcc::kIpccSpi;
+using gaokun::ipcc::kIpccIntId;
 
 constexpr uint16_t kHostApps       = 0U;
 constexpr uint16_t kRemotePidAdsp  = 2U;

@@ -182,6 +182,11 @@ inline bool smrMatchesSid(uint32_t smr, uint32_t sid) {
     return ((sid & ~mask) == (id & ~mask));
 }
 
+inline bool validVideoPll0L(uint32_t l) {
+    const uint32_t low = l & 0xffffu;
+    return low == 0x25u || low == 0x34u || low == 0x39u || low == 0x45u;
+}
+
 template <class Bus>
 inline void captureSnapshot(Bus &gccBus, Bus &vccBus, Bus &irisBus, Snapshot &out,
                             bool ownedPower = false) {
@@ -215,7 +220,7 @@ inline void captureSnapshot(Bus &gccBus, Bus &vccBus, Bus &irisBus, Snapshot &ou
     // with positive evidence from the PLL, RCG, both domains and branches.
     const bool indirect = ownedPower && !out.vccAhbCbcr && !out.vccXoCbcr &&
         out.vccPll0Mode != UINT32_MAX && (out.vccPll0Mode & 0x80000005) == 0x80000005 &&
-        out.vccPll0L == 0x25 && !(out.vccMvs0Cmd & 0x80000003u) &&
+        out.vccPll0L != UINT32_MAX && validVideoPll0L(out.vccPll0L) && !(out.vccMvs0Cmd & 0x80000003u) &&
         gdscPowered(out.vccMvs0Gdscr) && !(out.vccMvs0Gdscr & kGdscSwCollapse) &&
         cbcrRunning(out.vccMvs0Cbcr) && !(out.vccMvs0Cbcr & kCbcrAres);
     if (!gdscPowered(out.vccMvs0cGdscr) || (out.vccMvs0cGdscr & kGdscSwCollapse) ||
@@ -248,18 +253,66 @@ struct StreamSurvey {
     }
 };
 
-// During a live Iris session the board owns two exact, disjoint
-// aliases. Only the Q6APM observer under the routing lock can supply
-// those two slots. Wildcards, overlaps and other context banks fail.
+// Observers hold the media lease. A quarantined stream can outlive
+// either sibling, but its SID, slot and CB (or FAULT) must still match.
+inline constexpr uint32_t kFault = 2u << 16;
 struct IrisSlots {
     unsigned first=kSmmuGroups,second=kSmmuGroups;
+    unsigned arpFirst=kSmmuGroups,arpSecond=kSmmuGroups;
+    bool videoRetained=false,arpRetained=false;
     bool active() const {return first<kSmmuGroups && second<kSmmuGroups && first!=second;}
+    bool ownsArp(unsigned i,uint32_t smr,uint32_t route) const {
+        return (arpRetained || active()) && arpFirst!=arpSecond &&
+            (route==kArpBank || (arpRetained && route==kFault)) &&
+            ((i==arpFirst && smr==(0x80000000u|kSmmuSidArp)) ||
+             (i==arpSecond && smr==(0x80000000u|kSmmuSidArp|kSmmuSidMask)));
+    }
     bool owns(unsigned i,uint32_t smr,uint32_t route) const {
-        return active() && route==kVideoBank &&
+        return first!=second && (route==kVideoBank || (videoRetained && route==kFault)) &&
             ((i==first && smr==(0x80000000u|kSmmuSidDma)) ||
              (i==second && smr==(0x80000000u|kSmmuSidDma|kSmmuSidMask)));
     }
+    bool complete(const SmmuAudit &a) const {
+        const unsigned dma=(first<kSmmuGroups?1u:0u)|(second<kSmmuGroups?2u:0u);
+        const unsigned arp=(arpFirst<kSmmuGroups?1u:0u)|(arpSecond<kSmmuGroups?2u:0u);
+        return (!dma || ((videoRetained || dma==3) && a.dma.hits==dma &&
+                owns(a.dma.index,a.dma.smr,a.dma.s2cr))) &&
+               (!arp || ((arpRetained || arp==3) && a.arp.hits==arp &&
+                ownsArp(a.arp.index,a.arp.smr,a.arp.s2cr)));
+    }
 };
+
+template<class Lease> inline IrisSlots mediaSlots(const Lease &lease) {
+    const auto &r=lease.state;
+    return {r.first,r.second,r.arpFirst,r.arpSecond,r.videoRetained,r.arpRetained};
+}
+
+// Called only for a failed close/attach under the media lease. Never
+// release backing memory here. Count still-valid reserved SMRs
+// and keep the bank quarantined. The next audit rechecks every route.
+template<unsigned Bank,class Lease,class Bus>
+inline void retainIrisSlots(Lease &lease,Bus &bus,unsigned first,unsigned second,bool counted) {
+    static_assert(Bank==kArpBank || Bank==kVideoBank);
+    constexpr bool arp=Bank==kArpBank;
+    auto &r=lease.state;
+    auto &a=arp?r.arpFirst:r.first;
+    auto &b=arp?r.arpSecond:r.second;
+    if (counted) {
+        if (a!=first || b!=second) return;
+        lease.releasePersistent(2);
+    } else if (a!=~0u || b!=~0u) return;
+    auto live=[&](unsigned slot) {
+        if (slot>=kSmmuGroups) return ~0u;
+        if (!(bus.read(0x800u+4*slot)>>31)) return ~0u;
+        // Leave an unexpected valid slot in the expected set so that
+        // complete() rejects a foreign SID, mask or context on recheck.
+        return slot;
+    };
+    a=live(first);b=live(second);
+    const unsigned n=(a!=~0u)+(b!=~0u);
+    (arp?r.arpRetained:r.videoRetained)=n!=0;
+    lease.claimPersistent(n);
+}
 
 template <class Bus>
 inline void auditSmmu(Bus &smmuBus, SmmuAudit &out, StreamSurvey *extra=nullptr, IrisSlots iris={}) {
@@ -311,8 +364,9 @@ inline void auditSmmu(Bus &smmuBus, SmmuAudit &out, StreamSurvey *extra=nullptr,
                             (unsigned(smrMatchesSid(smr, sid | kSmmuSidMask)) << 1);
             if (!hits) return;
             if (stream.hits) {
-                const bool pair=extra && sid==kSmmuSidDma && !(hits&stream.hits) &&
-                    iris.owns(stream.index,stream.smr,stream.s2cr) && iris.owns(i,smr,s2cr);
+                const bool pair=extra && !(hits&stream.hits) &&
+                    ((sid==kSmmuSidDma && iris.owns(stream.index,stream.smr,stream.s2cr) && iris.owns(i,smr,s2cr)) ||
+                     (sid==kSmmuSidArp && iris.ownsArp(stream.index,stream.smr,stream.s2cr) && iris.ownsArp(i,smr,s2cr)));
                 if (!pair) out.ambiguous=true;
             }
             stream = {stream.hits | hits, s2cr, smr, i};
@@ -345,7 +399,7 @@ inline void auditSmmu(Bus &smmuBus, SmmuAudit &out, StreamSurvey *extra=nullptr,
     if (out.videoAttr2 == UINT32_MAX) return;
     if ((out.dma.hits && (out.dma.index == out.fw.index || out.dma.index == out.arp.index)) ||
         (out.arp.hits && out.arp.index == out.fw.index)) out.ambiguous = true;
-    if (iris.active() && (out.dma.hits!=3 || !iris.owns(out.dma.index,out.dma.smr,out.dma.s2cr))) out.ambiguous=true;
+    if (!iris.complete(out) || (!extra && (iris.videoRetained || iris.arpRetained))) out.ambiguous=true;
     out.ok = !out.ambiguous && !out.gfsr && smmuBus.read(0x000u) == cr0 &&
              smmuBus.read(0x048u) == 0u;
     if (extra) extra->complete=out.ok;

@@ -5,10 +5,130 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSData.h>
+#include <pexpert/pexpert.h>
+#include <sys/errno.h>
+#include <sys/systm.h>
 #include "BootPower.h"
+#include "GaokunPowerPolicy.h"
 
 extern "C" void gaokun_power_install(void);
 extern "C" void gaokun_log_transition(const char *);
+extern "C" __attribute__((weak)) void gaokun_perf_notify_pm_policy(void) {}
+extern "C" __attribute__((weak)) void gaokun_cover_notify_pm_policy(void) {}
+extern "C" __attribute__((weak)) void gaokun_nvme_notify_pm_policy(void) {}
+extern "C" __attribute__((weak)) void sheng_wifi_wake(void) {}
+
+namespace {
+uint32_t gPmP0InitState = 0u; // 0=uninit, 1=initing, 2=ready
+uint32_t gPmP0BootOff   = 0u;
+uint32_t gPmP0Mask      = gaokun::power_p0::kPmAllP0;
+uint32_t gPmP0UsbIdleMs = gaokun::power_p0::kUsbDefaultIdleMaxMs;
+
+void ensurePmP0Init() {
+    if (__builtin_expect(__atomic_load_n(&gPmP0InitState, __ATOMIC_ACQUIRE) == 2u, 1))
+        return;
+    uint32_t expected = 0u;
+    if (__atomic_compare_exchange_n(&gPmP0InitState, &expected, 1u, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        unsigned off = 0u;
+        (void)PE_parse_boot_argn("gk-pm-off", &off, sizeof(off));
+        const uint32_t bootOff = gaokun::power_p0::sanitizeMask(off);
+        const uint32_t mask = gaokun::power_p0::computeInitialMask(bootOff);
+        __atomic_store_n(&gPmP0BootOff, bootOff, __ATOMIC_RELEASE);
+        __atomic_store_n(&gPmP0Mask, mask, __ATOMIC_RELEASE);
+        __atomic_store_n(&gPmP0UsbIdleMs, gaokun::power_p0::kUsbDefaultIdleMaxMs, __ATOMIC_RELEASE);
+        __atomic_store_n(&gPmP0InitState, 2u, __ATOMIC_RELEASE);
+        if (bootOff != 0u) {
+            IOLog("GK3PowerP0: gk-pm-off=0x%x active_mask=0x%x\n",
+                  unsigned(bootOff), unsigned(mask));
+        }
+        return;
+    }
+    while (__atomic_load_n(&gPmP0InitState, __ATOMIC_ACQUIRE) != 2u) {
+        __asm__ volatile("yield" ::: "memory");
+    }
+}
+} // namespace
+
+extern "C" void gaokun_pm_p0_init(void) {
+    ensurePmP0Init();
+}
+
+extern "C" uint32_t gaokun_pm_p0_mask(void) {
+    ensurePmP0Init();
+    return __atomic_load_n(&gPmP0Mask, __ATOMIC_ACQUIRE);
+}
+
+extern "C" uint32_t gaokun_pm_p0_boot_off(void) {
+    ensurePmP0Init();
+    return __atomic_load_n(&gPmP0BootOff, __ATOMIC_ACQUIRE);
+}
+
+extern "C" int gaokun_pm_p0_set_mask(uint32_t mask) {
+    ensurePmP0Init();
+    if (mask > gaokun::power_p0::kPmAllP0) return EINVAL;
+    const uint32_t prev = __atomic_exchange_n(&gPmP0Mask, mask, __ATOMIC_ACQ_REL);
+    if (prev != mask) {
+        const uint32_t diff = prev ^ mask;
+        if (diff & (gaokun::power_p0::kPmUsbEmptyGate |
+                    gaokun::power_p0::kPmUsbIdleBackoff |
+                    gaokun::power_p0::kPmUsbNoBlindU3)) {
+            gaokun_cover_notify_pm_policy();
+        }
+        if (diff & gaokun::power_p0::kPmWifiMsiBackoff) {
+            sheng_wifi_wake();
+        }
+        if (diff & gaokun::power_p0::kPmEpssQuietFloor) {
+            gaokun_perf_notify_pm_policy();
+        }
+        if (diff & gaokun::power_p0::kPmNvmeIdleThrottle) {
+            gaokun_nvme_notify_pm_policy();
+        }
+        IOLog("GK3PowerP0: mask 0x%x -> 0x%x\n", unsigned(prev), unsigned(mask));
+    }
+    return 0;
+}
+
+extern "C" uint32_t gaokun_pm_p0_usb_idle_ms(void) {
+    ensurePmP0Init();
+    return __atomic_load_n(&gPmP0UsbIdleMs, __ATOMIC_ACQUIRE);
+}
+
+extern "C" int gaokun_pm_p0_set_usb_idle_ms(uint32_t ms) {
+    ensurePmP0Init();
+    if (ms < gaokun::power_p0::kUsbMinIdleMaxMs || ms > gaokun::power_p0::kUsbMaxIdleMaxMs)
+        return EINVAL;
+    const uint32_t prev = __atomic_exchange_n(&gPmP0UsbIdleMs, ms, __ATOMIC_ACQ_REL);
+    if (prev != ms) {
+        gaokun_cover_notify_pm_policy();
+        IOLog("GK3PowerP0: usb_idle_ms %u -> %u\n", unsigned(prev), unsigned(ms));
+    }
+    return 0;
+}
+
+extern "C" int gaokun_pm_p0_info_read(char *out, size_t size) {
+    if (!out || size < 32u) return 0;
+    ensurePmP0Init();
+    const uint32_t m = __atomic_load_n(&gPmP0Mask, __ATOMIC_ACQUIRE);
+    const uint32_t off = __atomic_load_n(&gPmP0BootOff, __ATOMIC_ACQUIRE);
+    const uint32_t usbMs = __atomic_load_n(&gPmP0UsbIdleMs, __ATOMIC_ACQUIRE);
+    const unsigned wifiFb = gaokun::power_p0::wifiFallbackMs(m);
+    const unsigned hudS = (m & gaokun::power_p0::kPmNvmeIdleThrottle) ? 60u : 2u;
+    const unsigned smartS = unsigned(gaokun::power_p0::nvmeSmartIntervalUs(m) / 1000000ULL);
+    const int n = snprintf(
+        out, size,
+        "mask=0x%02x boot_off=0x%02x usb_empty=%u usb_idle=%u(%ums) usb_nou3=%u "
+        "wifi_fb=%ums epss_q=%u nvme_hud=%us nvme_smart=%us",
+        unsigned(m), unsigned(off),
+        (m & gaokun::power_p0::kPmUsbEmptyGate) ? 1u : 0u,
+        (m & gaokun::power_p0::kPmUsbIdleBackoff) ? 1u : 0u,
+        unsigned(usbMs),
+        (m & gaokun::power_p0::kPmUsbNoBlindU3) ? 1u : 0u,
+        wifiFb,
+        (m & gaokun::power_p0::kPmEpssQuietFloor) ? 1u : 0u,
+        hudS, smartS);
+    return (n > 0 && static_cast<size_t>(n) < size) ? (n + 1) : 0;
+}
 
 namespace {
 bool canOff,canRestart;
@@ -39,6 +159,7 @@ int haltRestart(unsigned type) {
 }
 }
 extern "C" void gaokun_power_install(void) {
+    ensurePmP0Init();
     auto *node=IORegistryEntry::fromPath("/psci",gIODTPlane);
     auto *method=node?OSDynamicCast(OSData,node->getProperty("method")):nullptr;
     bool smc=method && method->getLength()==4 && !memcmp(method->getBytesNoCopy(),"smc",4);

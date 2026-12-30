@@ -102,8 +102,23 @@ def fixture(name):
             [e[1] for e in spec["slots"]] == [e[1] for e in pinned["slots"]],
             "display PAC drift",
         )
+        # Preserve slot 309 (IOMobileFramebufferLegacy::set_matrix, PAC 0x8901)
+        # from the pinned 26C62 ABI so NativeLegacyDisplay can hook Night Shift.
+        slot309_method = spec["methods"]["setDisplayMatrix"]
+        slot309_proto = spec["prototypes"]["setDisplayMatrix"]
+        slot309_name = spec["names"]["setDisplayMatrix"]
+        require(
+            slot309_method == 309
+            and slot309_proto == "IOReturn setDisplayMatrix(uint32_t,const void *)"
+            and spec["slots"][309][1] == "0x8901",
+            "display setDisplayMatrix ABI drift",
+        )
         for key in ("methods", "prototypes", "names"):
-            spec[key] = pinned[key]
+            spec[key] = dict(pinned[key])
+        spec["methods"]["setDisplayMatrix"] = slot309_method
+        spec["prototypes"]["setDisplayMatrix"] = slot309_proto
+        spec["names"].pop("opaque309", None)
+        spec["names"]["setDisplayMatrix"] = slot309_name
         old = json.loads(source("scripts/legacy-display-26C5035r.json"))
         alias = "_native_legacy_relbufinfo_notify_dispatch"
         upstream = "_native_legacy_relbuf_notify"
@@ -195,7 +210,10 @@ def symbols():
                     for t in (
                         "IOBlockStorageDevice",
                         "IOAccelerator",
+                        "IOGPUDeviceUserClient",
                         "IOHIDDevice",
+                        "IOHIDEventService",
+                        "IOHIDEvent",
                         "AppleUSBXHCI",
                         "IOUSBHost",
                         "IOUSBInterface",

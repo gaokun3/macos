@@ -189,6 +189,15 @@ extern "C" IOReturn gaokun_destroy_process_vm(void *handle) {
     return kIOReturnSuccess;
 }
 
+extern "C" void gaokun_quarantine_process_vm(void *handle);
+extern "C" void gaokun_quarantine_process_vm(void *handle) {
+    auto *p = static_cast<perproc::ProcessVm *>(handle);
+    if (!p || !p->attached) return;
+    // TTBR0 switch-back or fence wait failed: retain tables & ASID permanently
+    // so an IFPC exit or in-flight SQE walk can never UAF freed page tables.
+    gaokun_gpu_log("GKPT quarantine unswitched VM asid=%u", p->asid);
+}
+
 namespace perproc {
 
 static void initPerProc(Desktop &s, Device &d, const NativeAdrenoRingClock &clock) {

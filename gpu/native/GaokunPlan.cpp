@@ -2,6 +2,9 @@
 #include "GaokunA690.h"
 #if GK3_DEVICE
 #include "GaokunDesktop.h"
+#if GK3_MAIN
+extern "C" bool PE_parse_boot_argn(const char *, void *, int);
+#endif
 #endif
 #include "NativeAdrenoSha256.h"
 #include "AdrenoHfiVotes.h"
@@ -142,7 +145,9 @@ static bool firmware(Device &d) {
 }
 struct Layout {
     const uint64_t g, c;
+    const bool ifpc;
     static constexpr unsigned R = ArmSmmu4KRead, W = R | ArmSmmu4KWrite, P = ArmSmmu4KPrivileged;
+    static constexpr unsigned cpLeafPages(bool withIfpc) { return withIfpc ? 22u : 21u; }
     // 16 KiB CPU allocations, 4 KiB GPU leaf entries. Leave debug padding unmapped.
     // a6xx_gmu_memory_alloc sets MSM_BO_MAP_PRIV for fixed IOVA requests.
     // The log and HFI allocations intentionally have different access bits.
@@ -151,23 +156,28 @@ struct Layout {
                                   {0x60004000, g + 0x1000000, 0x4000, W, 0, 2},
                                   {0x60008000, g + 0x1004000, 0x4000, W, 0, 2},
                                   {0x60400000, g + 0x1008000, 0x7000, W | P, 0, 2}};
+    // When IFPC is active (gk-ifpc=1), expand cp[1] from 0x1000 -> 0x2000 (W|P) so
+    // pwrupVa = fenceVa + 0x1000 is mapped identically in CB0 and every gpu-ttbr=2
+    // process VM (CP_APRIV_CNTL=0x6e prevents unprivileged writes while allowing
+    // SQE cpu_gpu_lock spinlock updates on IFPC exit).
     const ArmSmmu4KRange cp[4] = {{ringVa, c, 0x8000, R | P, 0, 2},
-                                 {fenceVa, c + 0x8000, 0x1000, W | P, 0, 2},
+                                 {fenceVa, c + 0x8000, ifpc ? 0x2000u : 0x1000u, W | P, 0, 2},
                                  {scratchVa, c + (scratchVa - ringVa), 0x1000, W, 0, 2},
                                  {sqeVa, c + 0x14000, 0xb000, R | ArmSmmu4KExecute, 0, 2}};
 };
 
 #if GK3_DEVICE
 int installDesktopRanges(Device &d) {
-    const Layout layout{d.in.heap.pa,d.in.command.pa};
-    return attachDesktopBank(d,layout.cp,4);
+    const Layout layout{d.in.heap.pa, d.in.command.pa, A690GmuEnableIfpc != 0u};
+    return attachDesktopBank(d, layout.cp, 4);
 }
 #endif
 // The SMMU uses 4 KiB descriptors inside two independent 16 KiB-aligned
 // allocations. Read the actual descriptor graph. Never rebuild it to verify it.
 int auditTables(Device &d, bool hardware) {
     const auto &v = d.in;
-    const Layout layout{v.heap.pa, v.command.pa};
+    const bool ifpc = A690GmuEnableIfpc != 0u;
+    const Layout layout{v.heap.pa, v.command.pa, ifpc};
     constexpr unsigned pages = tableBytes / 4096;
     ArmSmmu4KTableMemory memory{};
     memory.count = 2;
@@ -201,7 +211,7 @@ int auditTables(Device &d, bool hardware) {
             ArmSmmu4KAuditDeclaredContext(&bank.ctx,&plan,&bank.audit);
         if (rc) return rc;
         const auto &walk=bank.audit.lower;
-        if (!bank.audit.complete || !walk.complete || walk.leaf_pages != (n ? 4111u : 21u) ||
+        if (!bank.audit.complete || !walk.complete || walk.leaf_pages != (n ? 4111u : Layout::cpLeafPages(ifpc)) ||
             walk.descriptor_reads != bank.tables.table_pages * 512) return ArmSmmu4KStateMismatch;
     }
     return ArmSmmu4KSuccess;
@@ -209,7 +219,8 @@ int auditTables(Device &d, bool hardware) {
 static bool planTables(Device &d) {
     auto &v = d.in;
     const uint64_t g = v.heap.pa;
-    const Layout layout{g, v.command.pa};
+    const bool ifpc = A690GmuEnableIfpc != 0u;
+    const Layout layout{g, v.command.pa, ifpc};
     const auto &gmu = layout.gmu;
     const auto &cp = layout.cp;
     // SC8280XP uses a 16 KiB dummy allocation, so there are two more
@@ -218,7 +229,7 @@ static bool planTables(Device &d) {
     static_assert(gmuPages == 4111);
     for (unsigned n = 0; n < 2; n++) {
         Bank &b = d.bank[n];
-        b.cfg = {n ? 32u : 34u, 36, v.pt[n].pa, n ? gmuPages : 21u};
+        b.cfg = {n ? 32u : 34u, 36, v.pt[n].pa, n ? gmuPages : Layout::cpLeafPages(ifpc)};
         if (ArmSmmu4KBuild(&b.cfg, n ? gmu : cp, n ? 5 : 4, static_cast<uint64_t *>(v.pt[n].cpu),
                            v.pt[n].bytes / 4096, &b.tables) ||
             b.tables.leaf_pages != b.cfg.leaf_budget)
@@ -257,6 +268,13 @@ Failure prepare(Device &d, const Inputs &in) {
         return d.error = Failure::Firmware;
     if (!powerPlan(d))
         return d.error = Failure::Board;
+#if GK3_DEVICE && GK3_MAIN
+    {
+        unsigned ifpcArg = 1u;
+        PE_parse_boot_argn("gk-ifpc", &ifpcArg, sizeof(ifpcArg));
+        A690GmuEnableIfpc = (ifpcArg != 0u) ? 1u : 0u;
+    }
+#endif
     if (!planTables(d) || auditTables(d, false))
         return d.error = Failure::Table;
     d.step = Step::Prepared;

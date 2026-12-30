@@ -86,24 +86,62 @@ def trial_menu(body: bytes, mode: str) -> bytes:
     return text.encode()
 
 
-def speaker_menu(body: bytes, *, microphone: bool = False) -> bytes:
+def speaker_menu(body: bytes, *, microphone: bool = False, slpi: bool = False, nsp0: bool = False) -> bytes:
     """AdspTrial chains to the RW2 kernel on the same volume."""
     text = body.decode()
     (entry,) = tomllib.loads(text)["entry"]
     flags = entry["args"]
     require(entry["type"] == "xnu" and entry["path"] == "Payloads/kernel-d31.macho" and
-            not any(x.startswith(("gk-spk=", "gk-mic=", "gk-adsp-pre=", "gaokun-usb-store=")) for x in flags.split()),
-            "expected an internal XNU entry without ADSP handoff parameters")
+            not any(x.startswith(("gk-spk=", "gk-mic=", "gk-adsp-pre=", "gk-slpi-pre=", "gk-nsp0-pre=", "gaokun-usb-store=")) for x in flags.split()),
+            "expected an internal XNU entry without ADSP/SLPI/NSP0 handoff parameters")
     extension = " gk-mic=1" if microphone else ""
-    require(len((flags+extension).encode()) < 935, "no room for the ADSP handoff")
+    final_args = f"{flags} gk-spk=1{extension}"
+    handoff_bytes = 14 * (1 + int(slpi) + int(nsp0))
+    require(len(final_args.encode()) + handoff_bytes <= 935, "no room for the DSP preload handoff")
     for old, new in (('type = "xnu"', 'type = "efi"'),
                      ('path = "Payloads/kernel-d31.macho"', 'path = "Payloads/AdspTrial.efi"'),
-                     (f'args = "{flags}"', f'args = "{flags} gk-spk=1{extension}"')):
+                     (f'args = "{flags}"', f'args = "{final_args}"')):
         require(text.count(old) == 1, "unexpected speaker boot menu")
         text = text.replace(old, new)
     (result,) = tomllib.loads(text)["entry"]
     require(result == dict(entry, type="efi", path="Payloads/AdspTrial.efi",
-                           args=flags+" gk-spk=1"+extension), "speaker entry drift")
+                           args=final_args), "speaker entry drift")
+    return text.encode()
+
+
+def slpi_menu(body: bytes) -> bytes:
+    """SlpiTrial chains to the RW2 kernel on the same volume without enabling ADSP."""
+    text = body.decode()
+    (entry,) = tomllib.loads(text)["entry"]
+    flags = entry["args"]
+    require(entry["type"] == "xnu" and entry["path"] == "Payloads/kernel-d31.macho" and
+            not any(x.startswith(("gk-spk=", "gk-mic=", "gk-adsp-pre=", "gk-slpi-pre=", "gk-nsp0-pre=", "gaokun-usb-store=")) for x in flags.split()),
+            "expected an internal XNU entry without ADSP/SLPI/NSP0 handoff parameters")
+    require(len(flags.encode()) + 14 <= 935, "no room for the SLPI handoff")
+    for old, new in (('type = "xnu"', 'type = "efi"'),
+                     ('path = "Payloads/kernel-d31.macho"', 'path = "Payloads/SlpiTrial.efi"')):
+        require(text.count(old) == 1, "unexpected SLPI boot menu")
+        text = text.replace(old, new)
+    (result,) = tomllib.loads(text)["entry"]
+    require(result == dict(entry, type="efi", path="Payloads/SlpiTrial.efi"), "SLPI entry drift")
+    return text.encode()
+
+
+def nsp0_menu(body: bytes) -> bytes:
+    """Nsp0Trial chains to the RW2 kernel on the same volume without enabling ADSP or SLPI."""
+    text = body.decode()
+    (entry,) = tomllib.loads(text)["entry"]
+    flags = entry["args"]
+    require(entry["type"] == "xnu" and entry["path"] == "Payloads/kernel-d31.macho" and
+            not any(x.startswith(("gk-spk=", "gk-mic=", "gk-adsp-pre=", "gk-slpi-pre=", "gk-nsp0-pre=", "gaokun-usb-store=")) for x in flags.split()),
+            "expected an internal XNU entry without ADSP/SLPI/NSP0 handoff parameters")
+    require(len(flags.encode()) + 14 <= 935, "no room for the NSP0 handoff")
+    for old, new in (('type = "xnu"', 'type = "efi"'),
+                     ('path = "Payloads/kernel-d31.macho"', 'path = "Payloads/Nsp0Trial.efi"')):
+        require(text.count(old) == 1, "unexpected NSP0 boot menu")
+        text = text.replace(old, new)
+    (result,) = tomllib.loads(text)["entry"]
+    require(result == dict(entry, type="efi", path="Payloads/Nsp0Trial.efi"), "NSP0 entry drift")
     return text.encode()
 
 
@@ -122,12 +160,18 @@ def main() -> None:
     ap.add_argument("--serial", default=None, help="optional private system serial number (8-20 ASCII alphanumeric chars) written to /device-tree/serial-number")
     ap.add_argument("--mlb-serial", default=None, help="optional private MLB serial number (12-24 ASCII alphanumeric chars, requires --serial)")
     ap.add_argument("--speaker-efi", type=Path,
-                    help="AdspTrial.efi from build_adsp_efi.py for an internal RW2 speaker boot")
+                    help="AdspTrial.efi from build_adsp_efi.py for an internal RW2 speaker (or ADSP+SLPI/NSP0) boot")
+    ap.add_argument("--slpi-efi", type=Path,
+                    help="SlpiTrial.efi from build_adsp_efi.py --slpi-only for an internal RW2 SLPI-only boot")
+    ap.add_argument("--nsp0-efi", type=Path,
+                    help="Nsp0Trial.efi from build_adsp_efi.py --nsp0-only for an internal RW2 NSP0-only boot")
     ap.add_argument("--microphone", action="store_true",
                     help="enable the separate GaokunMic HAL endpoint on the internal speaker entry")
     args = ap.parse_args()
     if args.package is not None and not args.package.strip():
         ap.error("--package requires a non-empty digest or candidate name")
+    if sum(bool(x) for x in (args.speaker_efi, args.slpi_efi, args.nsp0_efi)) > 1:
+        ap.error("--speaker-efi, --slpi-efi, and --nsp0-efi are mutually exclusive (combine in AdspTrial.efi)")
     if args.microphone and not args.speaker_efi:
         ap.error("--microphone requires --speaker-efi")
     if args.mlb_serial and not args.serial:
@@ -199,17 +243,41 @@ def main() -> None:
         if part != MAC27EFI_PART_GUID:
             print("[esp_export] note: the dedicated MAC27EFI image and kernel logger require the board PARTUUID", file=sys.stderr)
 
-    speaker_app = None
+    preload_app = None
+    preload_name = None
     if args.speaker_efi:
         require(not trial and args.boot_args, "speaker boot needs internal --boot-args")
-        speaker_app = args.speaker_efi.read_bytes()
-        require(efi_pair.subsystem(speaker_app) == 10 and
-                "kernel-rw2.macho".encode("utf-16-le") in speaker_app and
-                "gk-adsp-pre=".encode("utf-16-le") in speaker_app, "unexpected ADSP EFI app")
+        preload_app = args.speaker_efi.read_bytes()
+        require(efi_pair.subsystem(preload_app) == 10 and
+                "kernel-rw2.macho".encode("utf-16-le") in preload_app and
+                "gk-adsp-pre=".encode("utf-16-le") in preload_app, "unexpected ADSP EFI app")
         require(b"gk-spk\0" in (root / device_package.D31).read_bytes(), "kernel lacks speaker startup")
         if args.microphone:
             require(b"gk-mic\0" in (root / device_package.D31).read_bytes(), "kernel lacks microphone support")
-        body = speaker_menu(body, microphone=args.microphone)
+        has_slpi = "gk-slpi-pre=".encode("utf-16-le") in preload_app
+        has_nsp0 = "gk-nsp0-pre=".encode("utf-16-le") in preload_app
+        body = speaker_menu(body, microphone=args.microphone, slpi=has_slpi, nsp0=has_nsp0)
+        preload_name = "EFI/UniXNU/Payloads/AdspTrial.efi"
+    elif args.slpi_efi:
+        require(not trial and args.boot_args, "SLPI boot needs internal --boot-args")
+        preload_app = args.slpi_efi.read_bytes()
+        require(efi_pair.subsystem(preload_app) == 10 and
+                "kernel-rw2.macho".encode("utf-16-le") in preload_app and
+                "gk-slpi-pre=".encode("utf-16-le") in preload_app and
+                "gk-adsp-pre=".encode("utf-16-le") not in preload_app and
+                "gk-nsp0-pre=".encode("utf-16-le") not in preload_app, "unexpected SLPI EFI app")
+        body = slpi_menu(body)
+        preload_name = "EFI/UniXNU/Payloads/SlpiTrial.efi"
+    elif args.nsp0_efi:
+        require(not trial and args.boot_args, "NSP0 boot needs internal --boot-args")
+        preload_app = args.nsp0_efi.read_bytes()
+        require(efi_pair.subsystem(preload_app) == 10 and
+                "kernel-rw2.macho".encode("utf-16-le") in preload_app and
+                "gk-nsp0-pre=".encode("utf-16-le") in preload_app and
+                "gk-adsp-pre=".encode("utf-16-le") not in preload_app and
+                "gk-slpi-pre=".encode("utf-16-le") not in preload_app, "unexpected NSP0 EFI app")
+        body = nsp0_menu(body)
+        preload_name = "EFI/UniXNU/Payloads/Nsp0Trial.efi"
     out.mkdir(parents=True, exist_ok=True)
     # 1. Validated kernel payloads and menu from make kernel / make package.
     for path in sorted(p for p in root.rglob("*") if p.is_file() and p.name != "sha256.json"):
@@ -245,13 +313,13 @@ def main() -> None:
         require(adt_out.is_file(), "missing ADT for --serial injection")
         adt_out.write_bytes(device_package.adt_set_serial(adt_out.read_bytes(), args.serial, mlb=args.mlb_serial))
     installed = device_package.D31
-    if speaker_app:
+    if preload_app and preload_name:
         installed = installed.replace("kernel-d31.macho", "kernel-rw2.macho")
         for ext in ("", ".adt", ".vroot", ".trustcache", ".gpuaddon"):
             src = out / (device_package.D31 + ext)
             if ext != ".gpuaddon" or src.exists():
                 src.rename(out / (installed + ext))
-        (out / "EFI/UniXNU/Payloads/AdspTrial.efi").write_bytes(speaker_app)
+        (out / preload_name).write_bytes(preload_app)
     for rel, data in firmware.items():
         dst = out / rel
         dst.parent.mkdir(parents=True, exist_ok=True)

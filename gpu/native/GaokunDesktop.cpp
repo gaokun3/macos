@@ -18,9 +18,11 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
 #include "GaokunGpuPerfStats.h"
+#include "GaokunGpuIfpc.h"
 #include <sys/errno.h>
 #if GK3_MAIN
 #include <mach/mach_time.h>
+#include <sys/sysctl.h>
 #include "GaokunCache.h"
 #include "GaokunPreflight.h"
 #include "GaokunNativeMetal.h"
@@ -57,6 +59,9 @@ void publishInit() __asm__("__GLOBAL__sub_I_NativeAdrenoPublish.cpp");
 void acceleratorInit() __asm__("__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp");
 IOService *native_adreno_accelerator_allocate();
 unsigned native_adreno_accelerator_instance_size();
+#if GK3_MAIN
+unsigned native_adreno_userclient_base_size();
+#endif
 IOService *native_adreno_published_service();
 IOReturn native_adreno_publish(NativeAdrenoVm *,NativeAdrenoSubmit *,NativeAdrenoRing *,
     const NativeAdrenoRingClock *,const NativeAdrenoTimer *,const NativeAdrenoAbiDeviceInfo *,uint32_t,uint32_t);
@@ -71,6 +76,7 @@ bool gaokun_desktop_live(void);
 extern uint32_t gk_present[6];
 #if GK3_MAIN
 extern volatile uint32_t native_adreno_client_stats[5][6];
+extern volatile uint32_t gaokun_import_unlock_stats[6];
 extern volatile uint64_t native_adreno_submit_phase[7],native_adreno_cache_stats[5];
 extern uint32_t gk_query[4];
 extern volatile uint32_t native_adreno_io_coherent,native_adreno_coherent_skips[4];
@@ -85,9 +91,12 @@ void gaokun_acquire_sample(unsigned *,unsigned *);
 void gaokun_gpu_sample(char (*)[96]);
 void gaokun_client_sample(char *,size_t);
 bool native_adreno_fences(uint32_t *,uint32_t *);
+bool gaokun_ifpc_active(void);
+void gaokun_ifpc_stats(gaokun::ifpc::BurstLeaseStats *);
 }
 
 namespace gaokun {
+void armIfpc(Platform &, NativeAdrenoRing &);
 namespace {
 constexpr uint64_t limit=sqeVa+0xb000;
 // SC8280XP, as recorded by MSM_GET_PARAM in board/a690-msm.json.
@@ -108,15 +117,18 @@ Desktop *desktop;
 Desktop *published;
 IOService *publishedAcc;
 perfstats::Tracker perfTracker{};
-void publishPerfStats(unsigned busyPct, bool busyValid, uint32_t recoveries, uint64_t nowUs, bool force) {
+void publishPerfStats(const perfstats::Interval &interval, bool busyValid, uint32_t recoveries, uint64_t nowUs, bool force) {
     auto *acc = __atomic_load_n(&publishedAcc, __ATOMIC_ACQUIRE);
     if (!acc) return;
     const uint32_t usedMiB = __atomic_load_n(&native_adreno_pool_stats[3], __ATOMIC_RELAXED);
     const uint64_t pool = NativeAdrenoMemory::poolBytes();
     perfstats::Snapshot snap{};
-    if (!perfTracker.observe(busyPct, busyValid, nowUs, usedMiB, pool, recoveries, snap, force))
+    if (!perfTracker.observe(interval, busyValid, nowUs, usedMiB, pool, recoveries, snap, force))
         return;
-    auto *dict = OSDictionary::withCapacity(4);
+    ifpc::BurstLeaseStats ifpcStats{};
+    gaokun_ifpc_stats(&ifpcStats);
+    const bool showIfpc = (ifpcStats.active || ifpcStats.sets || ifpcStats.errs);
+    auto *dict = OSDictionary::withCapacity(showIfpc ? 13 : 4);
     if (!dict) return;
     auto putNum = [&](const char *key, uint64_t val, unsigned bits) {
         if (auto *num = OSNumber::withNumber(val, bits)) {
@@ -129,6 +141,17 @@ void publishPerfStats(unsigned busyPct, bool busyValid, uint32_t recoveries, uin
     putNum("In use system memory", snap.inUseBytes, 64);
     putNum("Alloc system memory", snap.allocBytes, 64);
     putNum("recoveryCount", snap.recoveryCount, 32);
+    if (showIfpc) {
+        putNum("GaokunIfpcActive", ifpcStats.active, 32);
+        putNum("GaokunIfpcOobHeld", ifpcStats.oobHeld, 32);
+        putNum("GaokunIfpcHoldMs", ifpcStats.idleHoldoffMs, 32);
+        putNum("GaokunIfpcSets", ifpcStats.sets, 32);
+        putNum("GaokunIfpcClears", ifpcStats.clears, 32);
+        putNum("GaokunIfpcGxOff", ifpcStats.gxWasOff, 32);
+        putNum("GaokunIfpcErrs", ifpcStats.errs, 32);
+        putNum("GaokunIfpcWaitUsMax", ifpcStats.setWaitUsMax, 32);
+        putNum("GaokunIfpcWaitUsTotal", ifpcStats.setWaitUsTotal, 32);
+    }
     acc->setProperty("PerformanceStatistics", dict);
     dict->release();
 }
@@ -344,9 +367,10 @@ int attachDesktopBank(Device &d,const ArmSmmu4KRange *fixed,size_t count) {
     if(!rc)rc=s.vm.installCp(fixed,count);
     if(!rc)gaokun::perproc::saveCpFixed(fixed,count,d.lease.asids[0],d.lease.asids[1]);
     const size_t leaves=s.smmu.stateHandle()->tables.leaf_pages;
+    const size_t expectedLeaves=A690GmuEnableIfpc ? 22u : 21u;
     gaokun_gpu_log("CB0 dynamic rc=%x tables=%lu leaves=%lu",unsigned(rc),
         (unsigned long)s.pages.pageCount(),(unsigned long)leaves);
-    return rc || leaves!=21 || s.smmu.observe() ? -208:0;
+    return rc || leaves!=expectedLeaves || s.smmu.observe() ? -208:0;
 }
 int startDesktop(Platform &,Cp &,NativeAdrenoRingClock,int (*)(void *,uint32_t,uint32_t *));
 int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void *,uint32_t,uint32_t *)) {
@@ -412,6 +436,9 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
                     livePanel->nativeView=livePanel->flow && flow>=2;
                     livePanel->softwareView=livePanel->flow && flow>=3;
                     livePanel->guardStream=livePanel->flow && flow>=4;
+                    unsigned postResizeArg=1u;
+                    GK_BOOT_ARG("gk-post-resize",&postResizeArg,sizeof(postResizeArg));
+                    livePanel->postResize=livePanel->guardStream && postResizeArg!=0u;
                     livePanel->blitRequested=livePanel->flow && flow>=5;
                     livePanel->preserveSeed=livePanel->flow && flow>=6;
                     /* gkh=8 is the M9 flow: GMEM binning + private color UBWC4 in the signed plugin. Keep the full flow ladder and
@@ -492,8 +519,25 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
     auto &s=*desktop;
     s.ring=&cp.ring;
     s.platform=&p;
-    const NativeAdrenoTimeIo time{&p,read};
-    if(s.submit.attach(&s.vm,s.ring) || s.timer.attach(&time,NativeAdrenoTimeCp))return -210;
+    // Under IFPC (gk-ifpc=1), read GMU_ALWAYS_ON_COUNTER (CX/AO domain) for
+    // NativeAdrenoMethodGetTimestamp so timestamp queries never wake GX.
+    auto readGmuAoTimer = [](void *ctx, uint32_t off, uint32_t *out) -> int {
+        auto &plat = *static_cast<Platform *>(ctx);
+        if (!out || (off != NativeAdrenoTimer::gmuLowOffset() && off != NativeAdrenoTimer::gmuHighOffset()) ||
+            !plat.held || !plat.clocksAllowed || faulted(plat.events) ||
+            !plat.device || plat.device->poisoned || plat.device->owner.healthy(&plat))
+            return -1;
+        auto &gmuIo = plat.io[2];
+        if (!gmuIo.read32 || !gmuIo.barrier || gmuIo.read32(gmuIo.cookie, off, out) ||
+            gmuIo.barrier(gmuIo.cookie))
+            return -1;
+        return 0;
+    };
+    const NativeAdrenoTimeIo time = A690GmuEnableIfpc
+        ? NativeAdrenoTimeIo{&p, readGmuAoTimer}
+        : NativeAdrenoTimeIo{&p, read};
+    const uint32_t timerSource = A690GmuEnableIfpc ? NativeAdrenoTimeGmu : NativeAdrenoTimeCp;
+    if(s.submit.attach(&s.vm,s.ring) || s.timer.attach(&time,timerSource))return -210;
     // IOBufferMemoryDescriptor and vm_map_enter_upl_range both allocate in
     // KMEM_RANGE_ID_DATA_SHARED. Its size changes on every physical boot.
     // Bound only the up-front reservation, not the user VA or the CB0 lease.
@@ -519,6 +563,13 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
     auto *base=key?OSMetaClass::getMetaClassWithName(key):nullptr;
     OSSafeReleaseNULL(key);
     if(!base || base->getClassSize()!=136 || native_adreno_accelerator_instance_size()!=136)return -211;
+#if GK3_MAIN
+    OSKextLoadKextWithIdentifier("com.apple.iokit.IOGPUFamily");
+    auto *ucKey=OSSymbol::withCString("IOGPUDeviceUserClient");
+    auto *ucBase=ucKey?OSMetaClass::getMetaClassWithName(ucKey):nullptr;
+    OSSafeReleaseNULL(ucKey);
+    if(!ucBase || ucBase->getClassSize()!=304 || native_adreno_userclient_base_size()!=304)return -211;
+#endif
     void *token=OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if(!token)return -212;
     publishInit();
@@ -532,6 +583,9 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
     unsigned fast=0;
     if(PE_parse_boot_argn("gaokun-gpu-fence",&fast,sizeof(fast)) && fast==1)
         __atomic_store_n(&gk_fast_enabled,1u,__ATOMIC_RELEASE);
+    unsigned roSkipArg=1u;
+    GK_BOOT_ARG("gk-ro-unmap-skip",&roSkipArg,sizeof(roSkipArg));
+    __atomic_store_n(&gkcache::stats.roSkip,roSkipArg?1u:0u,__ATOMIC_RELEASE);
     if(liveCache && (bo>=1 && bo<=5) && !legacyCache) {
         if(indexed && livePanel && livePanel->job.armed && s.vm.cacheIsolated()) {
             gkcache::stats.liveInputBytes=nm::live::inputBytes;
@@ -559,9 +613,6 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
         __atomic_store_n(&gkcache::requested,cache,__ATOMIC_RELEASE);
     }
 #endif
-    auto rc=native_adreno_publish(&s.vm,&s.submit,s.ring,&clock,&s.timer,&info,34,36);
-    auto *parent=native_adreno_published_service();
-    if(rc || !parent || !parent->getRegistryEntryID())return -215;
     gaokun::perproc::initPerProc(s,*p.device,clock);
     // gk-pt=1 (diagnostic, M0): make the first framed submission switch the CP explicitly to the kernel's own
     // table (TTBR0 root with the bank ASID), exercising a6xx_set_pagetable Gen6 packets before another table exists.
@@ -571,15 +622,23 @@ int startDesktop(Platform &p,Cp &cp,NativeAdrenoRingClock clock,int (*read)(void
         s.ring->useTable(ttbr);
         gaokun_gpu_log("GKPT arm ttbr=%llx asid=%u",(unsigned long long)ttbr,unsigned(s.smmu.configuration()->asid));
     }
+    // Arm IFPC strictly before registering NativeAdrenoGpu / AGXAccelerator or
+    // publishing `desktop` so CP_SET_MARKER framing, shadow RPTR mode, and
+    // gIfpcLock/gIfpcActive are immutable before any client or DCVS worker starts.
+    armIfpc(p,cp.ring);
+    auto rc=native_adreno_publish(&s.vm,&s.submit,s.ring,&clock,&s.timer,&info,34,36);
+    auto *parent=native_adreno_published_service();
+    if(rc || !parent || !parent->getRegistryEntryID())return -215;
     gaokun_gpu_log("NativeAdrenoGPU registered chip=%x gmem=%u",info.chip_id,info.gmem_bytes);
     auto *acc=native_adreno_accelerator_allocate();
     if(!acc || !acc->init() || !acc->attach(parent))return -216;
-    if(!acc->setProperty("MetalPluginName","NativeAdrenoMetal") ||
+    if(!acc->setProperty("IOClass","AGXAccelerator") ||
+       !acc->setProperty("MetalPluginName","NativeAdrenoMetal") ||
        !acc->setProperty("MetalPluginClassName","NativeAdrenoMetalDevice") ||
        !acc->setProperty("model","Qualcomm Adreno 690") ||
        !acc->start(parent) || !acc->metaCast(base) || !acc->getRegistryEntryID())return -217;
     __atomic_store_n(&publishedAcc,acc,__ATOMIC_RELEASE);
-    publishPerfStats(0u,false,0u,0ULL,true);
+    publishPerfStats({},false,0u,0ULL,true);
     acc->registerService(kIOServiceAsynchronous);
     __atomic_store_n(&published,&s,__ATOMIC_RELEASE);
 #if GK3_MAIN
@@ -619,6 +678,21 @@ extern "C" unsigned gaokun_idle_frames_sample(char (*rows)[96],bool desktopReady
     return 2;
 }
 #include "GaokunGpuTelemetry.inc"
+namespace {
+int gaokun_dcvs_input_lv_sysctl SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+    int value = int(gaokun_dcvs_get_input_floor()), changed = 0;
+    const int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+    if (error || !changed) return error;
+    if (value < int(gaokun::dcvs::floorLevel) ||
+        value > int(gaokun::dcvs::kMaxInputFloorLv))
+        return EINVAL;
+    return gaokun_dcvs_set_input_floor(unsigned(value)) ? 0 : EINVAL;
+}
+SYSCTL_PROC(_kern, OID_AUTO, gaokun_dcvs_input_lv, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+            nullptr, 0, gaokun_dcvs_input_lv_sysctl, "I",
+            "A690 DCVS HID input floor OPP level (1=270 MHz default, 2..3=80 ms hold, 4=380 ms legacy)");
+} // namespace
 #endif
 extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
     auto *s=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
@@ -627,8 +701,10 @@ extern "C" void gaokun_gpu_sample(char (*rows)[96]) {
 #if GK3_MAIN
     // A missed try-lock is an unavailable sample, not a GPU reset.
     if(s && !valid) {
-        snprintf(rows[0],96,"GPU WS=%u images=%x probeMiss=1 irq=%u",
-            gk_ws_map_pid,gk_ws_map_bits,s->platform->events.first);
+        const auto &e=s->platform->events;
+        snprintf(rows[0],96,"GPU WS=%u images=%x probeMiss=1 irq=%u raw=%x empty=%u",
+            gk_ws_map_pid,gk_ws_map_bits,e.first,__atomic_load_n(&e.fatalStatus,__ATOMIC_ACQUIRE),
+            __atomic_load_n(&e.emptyIrqs,__ATOMIC_RELAXED));
     } else
 #else
     (void)valid;
@@ -933,12 +1009,14 @@ uint32_t checkPresent(void *vm,gkproof::Request request,uint64_t last,uint64_t s
                 return true;
             });
         const auto next=s->vm.nextHandle();
+        const bool targetMode=p.postResize && selected!=0;
         if(p.guardStream && why==gkproof::Eligible && stream.last) {
             if(request.fence!=stream.last+2)countGuard(RingGap);
-            if(next!=stream.water)countGuard(NewHandle);
+            if(targetMode ? !stream.hasTarget(selected) : (next!=stream.water))
+                countGuard(NewHandle);
         }
         const bool steady=!p.guardStream ||
-            stream.regular(now,request.fence,next,why==gkproof::Eligible);
+            stream.regular(now,request.fence,next,why==gkproof::Eligible,targetMode?selected:0);
         if(why==gkproof::Stale && !blocked)countGuard(old?OldProof:NoProof);
         if(why==gkproof::Eligible && !steady && trial.open(now)) {
             p.bump(p.guarded);
@@ -1158,8 +1236,10 @@ extern "C" unsigned gaokun_gpu_cost_sample(char (*rows)[96]) {
         live+=r[0]; if(r[1]>peak)peak=r[1];
         if(r[2]){failed+=r[2];code=r[3];size=r[4];}
     }
-    snprintf(rows[2],96,"BO live=%u peak=%u refused=%u failure=%x bytes=%u",
-        live,peak,failed,code,size);
+    snprintf(rows[2],96,"BO live=%u peak=%u refused=%u failure=%x bytes=%u impOff=%u/%u",
+        live,peak,failed,code,size,
+        __atomic_load_n(&gaokun_import_unlock_stats[0],__ATOMIC_RELAXED),
+        __atomic_load_n(&gaokun_import_unlock_stats[1],__ATOMIC_RELAXED));
     auto query=[](unsigned n){return __atomic_load_n(&gk_query[n],__ATOMIC_RELAXED);};
     snprintf(rows[3],96,"PROBE lockBusy=%u ready=%u inFlight=%u invalid=%u",
         query(0),query(1),query(2),query(3));
@@ -1250,7 +1330,9 @@ extern "C" unsigned gaokun_gpu_cost_sample(char (*rows)[96]) {
             n(Partial),n(NoAccess),n(Bad),n(Aliased),n(TooMany),n(Foreign));
         snprintf(rows[count++],96,"A2B pubKiB=%llu couldKiB=%llu skipKiB=%llu",
             kib(PublishBytes),kib(PotentialBytes),kib(OmittedBytes));
-        snprintf(rows[count++],96,"A2B acqKiB=%llu savedKiB=%llu",kib(AcquireBytes),kib(RetireOmitted));
+        snprintf(rows[count++],96,"A2B acqKiB=%llu savedKiB=%llu ro=%u/%u/%llu",
+            kib(AcquireBytes),kib(RetireOmitted),
+            n(RetireReadOnlySkipped),n(UnmapReadOnlySkipped),kib(UnmapReadOnlyBytes));
         if(stats.flexEnabled()) {
             snprintf(rows[count++],96,"A2F m21=%u err=%u wide=%u used=%u",
                 n(FlexCalls),n(FlexFailed),n(Wide),n(WideApplied));

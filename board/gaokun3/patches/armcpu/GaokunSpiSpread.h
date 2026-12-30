@@ -41,8 +41,9 @@ constexpr Role classify(uint32_t intid) {
         case 712u:
         case 713u:
             return Role::Gpu;
-        // Interactive USB cover (165), USB-C C0/C1 (835, 842), ADSP IPCC (261).
+        // Interactive USB cover (165), TLMM summary/touch GPIO175 (240), ADSP IPCC (261), USB-C C0/C1 (835, 842).
         case 165u:
+        case 240u:
         case 261u:
         case 835u:
         case 842u:

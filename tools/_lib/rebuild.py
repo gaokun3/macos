@@ -173,8 +173,9 @@ def scaled_gop():
     rotate = Z / "display/landscape.patch"
     extra = Z / "display/GaokunLandscape.h"
     fence = Z / "display/producer-fence.patch"
+    dcvs_fence = Z / "display/dcvs-fence-complete.patch"
     suffix = (
-        ("-native-" + digest(rotate)[:10] + digest(extra)[:10] + digest(fence)[:10])
+        ("-native-" + digest(rotate)[:10] + digest(extra)[:10] + digest(fence)[:10] + digest(dcvs_fence)[:10])
         if physical
         else ""
     )
@@ -241,6 +242,7 @@ def scaled_gop():
                 run("git", "apply", "--no-index", live, cwd=stage)
                 run("git", "apply", "--no-index", dispatch, cwd=stage)
                 shutil.copyfile(dispatch_header,stage / dispatch_header.name)
+            run("git", "apply", "--no-index", dcvs_fence, cwd=stage)
             shutil.copyfile(extra, stage / extra.name)
         if not path.exists():
             stage.rename(path)

@@ -25,9 +25,9 @@ def kernel_cpp(tree, src, obj, extra):
         if src.suffix == ".cpp"
         else "osfmk/DEVELOPMENT/startup.o.json"
     )
-    # The sysctl helper and all QBT units include BSD headers. Mixing
-    # sys/systm.h with osfmk startup flags conflicts on copyinstr.
-    if src.name in ("GaokunBacklightSysctl.c", "qbt_core.c", "gk_runtime.c", "qbt_tty.c"):
+    # The sysctl helpers and QBT units require BSD headers and flags.
+    if src.name in ("GaokunBacklightSysctl.c", "GaokunTelemetrySysctl.c",
+                    "qbt_core.c", "gk_runtime.c", "qbt_tty.c"):
         record = base / "bsd/DEVELOPMENT/bsd_init.o.json"
     r = json.loads(record.read_text().strip().rstrip(","))
     args = iter(r["arguments"])

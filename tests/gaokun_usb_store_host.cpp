@@ -326,7 +326,8 @@ void testSmmuBankSelectionAndArenaTables() {
     assert(isReservedAppsSmmuCb(kCbIris));  // CB101
     assert(isReservedAppsSmmuCb(102));
     assert(isReservedAppsSmmuCb(103));
-    assert(!isReservedAppsSmmuCb(104));
+    assert(isReservedAppsSmmuCb(104));
+    assert(!isReservedAppsSmmuCb(105));
     assert(!isReservedAppsSmmuCb(119));
     assert(isReservedAppsSmmuCb(120));
     assert(isReservedAppsSmmuCb(126));
@@ -357,20 +358,20 @@ void testSmmuBankSelectionAndArenaTables() {
         cbSctlr[cb] = 0x000000E0U;
         cbFsr[cb] = 0U;
     }
-    // CB100 (Cover) and CB101 (Iris) are reserved even if idle.
-    // Mark CB107 used by S2CR[10], CB108 enabled, CB104 RAZ/WI (0/0), CB105 faulted, CB106 nested target.
+    // CB100 (Cover), CB101 (Iris), CB104 (SLPI) are reserved even if idle.
+    // Mark CB108 used by S2CR[10], CB109 enabled, CB105 RAZ/WI (0/0), CB106 faulted, CB107 nested target.
     smr[10] = (1U << 31) | 0x0800U;
-    s2cr[10] = 107U;
-    cbSctlr[108] = 0x000000E1U;
-    cbSctlr[104] = 0U;
-    cbFsr[104] = 0U;
-    cbFsr[105] = (1U << 1); // TF fault bit
-    cbar[20] = (3U << 16) | (106U << 8); // nested Stage-2 target CB106
+    s2cr[10] = 108U;
+    cbSctlr[109] = 0x000000E1U;
+    cbSctlr[105] = 0U;
+    cbFsr[105] = 0U;
+    cbFsr[106] = (1U << 1); // TF fault bit
+    cbar[20] = (3U << 16) | (107U << 8); // nested Stage-2 target CB107
 
     const int32_t picked = selectFreeAppsSmmuCb(128, 128, smr, s2cr, cbar, cbSctlr, cbFsr);
-    assert(picked == 109);
+    assert(picked == 110);
 
-    // Exhaust all CB104..119 -> must fail without touching CB100, CB101, or CB120..127.
+    // Exhaust all CB105..119 -> must fail without touching CB100..104 or CB120..127.
     for (uint32_t cb = kUsbStoreCbFirst; cb <= kUsbStoreCbLast; ++cb) {
         cbSctlr[cb] = 0x000000E1U;
     }

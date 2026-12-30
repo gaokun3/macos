@@ -2,14 +2,25 @@
 // A690 single-writer GMU policy. Adapt the runtime HFI vote in
 // UniXNU-sheng 969ce47b GpuPowerProbe.cpp, not its A740 levels or OOB.
 #include "GaokunDcvs.h"
+#include "GaokunGpuPerfStats.h"
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <kern/cpu_data.h>
+#include <pexpert/pexpert.h>
 
 extern "C" uint32_t gk_display_submit;
 extern "C" void gaokun_dcvs_retire(char *,size_t);
 extern "C" void gaokun_dcvs_notify_input(void);
 extern "C" void gaokun_dcvs_notify_submit(void);
+extern "C" void gaokun_dcvs_observe_fence_complete(uint32_t us);
+extern "C" void gaokun_dcvs_set_low_power(bool);
+extern "C" void gaokun_dcvs_set_panel_off(bool);
+extern "C" void gaokun_dcvs_notify_policy(void);
+extern "C" unsigned gaokun_dcvs_get_input_floor(void);
+extern "C" bool gaokun_dcvs_set_input_floor(unsigned lv);
+extern "C" bool gaokun_ifpc_active(void);
+extern "C" void gaokun_ifpc_idle_tick(bool panelOff);
+extern "C" uint32_t gaokun_ifpc_sleep_cap_ms(bool panelOff);
 
 extern "C" int gaokun_dcvs_read(char *,size_t);
 extern "C" void gaokun_dcvs_thermal_state(unsigned *,unsigned *);
@@ -19,17 +30,24 @@ enum Stage : unsigned { Sampling, Running, Retired, Failed };
 struct State {
     unsigned enabled, stop, stage, current, reason, changes, high, bad, error, fwError;
     unsigned cooling, hottest, polls, busy, demand, recoveries, temperature, invalidReason;
-    unsigned inputSeq, wakeArmed, wakePending, wakes;
+    unsigned inputSeq, wakeArmed, wakePending, wakes, lowPower, lpmEnabled, panelOff;
+    unsigned frameBudgetOn, frameBoosts, lastFrameUs, deafCount;
+    unsigned inputFloorLv, policySeq, lastSleepMs;
 };
 static State st{};
+static FenceCompleteCounter gFenceComplete{};
 static unsigned get(const unsigned &n) {return __atomic_load_n(&n,__ATOMIC_ACQUIRE);}
 static void put(unsigned &n,unsigned value) {__atomic_store_n(&n,value,__ATOMIC_RELEASE);}
+static unsigned effectiveInputFloor() {
+    const unsigned lv = get(st.inputFloorLv);
+    return (lv >= floorLevel && lv <= kMaxInputFloorLv) ? lv : kInteractiveFloorLv;
+}
 static uint64_t nowUs() {
     uint64_t ns=0;
     absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
     return ns/1000;
 }
-enum WakeBit : unsigned { WakeInput = 1u, WakeSubmit = 2u };
+enum WakeBit : unsigned { WakeInput = 1u, WakeSubmit = 2u, WakeLpm = 4u, WakePanel = 8u, WakePolicy = 16u };
 static void wakeWorker(unsigned bit) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (__atomic_load_n(&st.wakeArmed, __ATOMIC_ACQUIRE) & bit) {
@@ -37,7 +55,7 @@ static void wakeWorker(unsigned bit) {
             thread_wakeup(event_t(&st.wakePending));
     }
 }
-static void sleepOrWake(unsigned ms, unsigned wakeMask, uint32_t expectedSubmit, uint32_t expectedInput) {
+static void sleepOrWake(unsigned ms, unsigned wakeMask, uint32_t expectedSubmit, uint32_t expectedInput, unsigned expectedLpm, unsigned expectedPanelOff, unsigned expectedPolicy) {
     if (!wakeMask) {
         if (get(st.stop)) return;
         if (assert_wait_timeout(event_t(&st.wakePending), THREAD_UNINT, ms, kMillisecondScale) != THREAD_WAITING)
@@ -51,10 +69,14 @@ static void sleepOrWake(unsigned ms, unsigned wakeMask, uint32_t expectedSubmit,
     }
     auto changed = [&]() {
         return ((wakeMask & WakeSubmit) && get(gk_display_submit) != expectedSubmit) ||
-               ((wakeMask & WakeInput) && get(st.inputSeq) != expectedInput);
+               ((wakeMask & WakeInput) && get(st.inputSeq) != expectedInput) ||
+               ((wakeMask & WakeLpm) && get(st.lowPower) != expectedLpm) ||
+               ((wakeMask & WakePanel) && get(st.panelOff) != expectedPanelOff) ||
+               ((wakeMask & WakePolicy) && get(st.policySeq) != expectedPolicy);
     };
     __atomic_store_n(&st.wakePending, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&st.wakeArmed, wakeMask, __ATOMIC_SEQ_CST);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (get(st.stop) || changed()) {
         put(st.wakeArmed, 0u);
         if (!get(st.stop)) put(st.wakes, get(st.wakes) + 1);
@@ -93,7 +115,7 @@ static bool send(Platform &p,unsigned level) {
     uint32_t rpmh=0,ready=0,reset=0,fault=0;
     if(gmu.poisoned || h.poisoned || h.pending_header || h.cookie!=&gmu ||
        !gmu.startup.completed || !d.gx.gx_on || d.gx.vote_status || d.gx.vote_error ||
-       !telemetry::accessible(p) || !telemetry::word(p.io[2],0x5000,reset) || reset ||
+       !telemetry::accessible(p, !gaokun_ifpc_active()) || !telemetry::word(p.io[2],0x5000,reset) || reset ||
        !telemetry::word(p.io[2],0x5180,ready) || !(ready&1) ||
        !telemetry::word(p.io[2],0x5192,fault) || (fault&0x800000) ||
        !telemetry::word(p.io[2],0x50e8,rpmh) || (rpmh&0xf11)!=0xf11 ||
@@ -124,25 +146,57 @@ static bool send(Platform &p,unsigned level) {
     return true;
 }
 
+// Dispatch validated hardware counter interval to GaokunDesktop::publishPerfStats;
+// retains compatibility with DCVS-only unit test harnesses that stub the 5-arg form.
+template <typename Iv,typename Busy>
+static auto dispatchPerfStats(int,const Iv &iv,Busy,bool valid,uint32_t rec,uint64_t us)
+    -> decltype(gaokun::publishPerfStats(iv,valid,rec,us,false),void()) {
+    gaokun::publishPerfStats(iv,valid,rec,us,false);
+}
+template <typename Iv,typename Busy>
+static auto dispatchPerfStats(long,const Iv &,Busy busy,bool valid,uint32_t rec,uint64_t us)
+    -> decltype(gaokun::publishPerfStats(busy,valid,rec,us,false),void()) {
+    gaokun::publishPerfStats(busy,valid,rec,us,false);
+}
+
 static void run(void *cookie,wait_result_t) {
     auto &p=*static_cast<Platform *>(cookie);
     thread_set_thread_name(current_thread(),"gaokun-gpu-dcvs");
     Policy policy{};
     ReadingWindow window{};
+    unsigned fbArg=1u;
+    PE_parse_boot_argn("gk-dcvs-frame",&fbArg,sizeof(fbArg));
+    const bool frameBudgetOn=(fbArg!=0u);
+    put(st.frameBudgetOn,unsigned(frameBudgetOn));
+    FenceTracker fenceTracker{};
+    fenceTracker.seed(gFenceComplete);
+    unsigned lpmArg=1u;
+    PE_parse_boot_argn("gk-lpm-gpu",&lpmArg,sizeof(lpmArg));
+    const bool lpmEnabled=(lpmArg!=0u);
+    put(st.lpmEnabled,lpmEnabled?1u:0u);
     uint32_t submitted=get(gk_display_submit);
     uint32_t inputSeen=get(st.inputSeq);
     unsigned misses=0, faults=0;
     Qualification recovery{};
     bool recheck=false;
     // Keep the qualified GMU-only cadence on the SYSMEM profile.
-    // CP table-switch validation applies to the ordered M9 path.
-    const bool checkCp=livePanel && livePanel->orderedScan;
+    // CP table-switch validation applies to the ordered M9 path when IFPC is off;
+    // ordered cadence (36 ms active / 200 ms quiet) is preserved when IFPC is on.
+    const bool ifpcOn=gaokun_ifpc_active();
+    const bool ordered=livePanel && livePanel->orderedScan;
+    const bool checkCp=ordered && !ifpcOn;
     const bool rotationGuard=livePanel && livePanel->timed;
     while(!get(st.stop)) {
         if(rotationGuard && !gaokun_rotation_active()) {
             put(st.reason,Shutdown);
             break; // normal floor request below, never replay a failed vote
         }
+        const unsigned curPanelOff=get(st.panelOff);
+        const unsigned curPolicySeq=get(st.policySeq);
+        const unsigned curInputFloor=effectiveInputFloor();
+        policy.setInputFloorLevel(curInputFloor);
+        if(ifpcOn && !get(st.stop))
+            gaokun_ifpc_idle_tick(curPanelOff!=0u);
         Reading sample{};
         int peak=0;
         const unsigned mask=gaokun_gpuss_temperature(&peak);
@@ -152,15 +206,19 @@ static void run(void *cookie,wait_result_t) {
         sample.us=start+(end-start)/2;
         const auto seq=get(gk_display_submit);
         const auto inSeq=get(st.inputSeq);
+        const unsigned curLowPower=get(st.lowPower);
         const bool inputWake=(inSeq!=inputSeen);
-        const bool demand=(seq!=submitted) || inputWake;
+        const bool inputDemands=!frameBudgetOn || (curInputFloor>floorLevel);
+        const bool demand=(seq!=submitted) || (inputWake && inputDemands);
         submitted=seq;
         inputSeen=inSeq;
         unsigned busy=0;
         const bool ok=!rc && end>=start && end-start<=1000;
         if(!window.cur.us && ok) {
             window.record(sample,checkCp);
-            sleepOrWake(checkCp?50:20,0u,submitted,inputSeen);
+            const unsigned seedMs=checkCp?50u:20u;
+            put(st.lastSleepMs,seedMs);
+            sleepOrWake(seedMs,0u,submitted,inputSeen,curLowPower,curPanelOff,curPolicySeq);
             continue;
         }
         const Reading *ref=ok ? window.reference(sample.us,checkCp) : nullptr;
@@ -178,16 +236,31 @@ static void run(void *cookie,wait_result_t) {
             recovery={};
             put(st.recoveries,get(st.recoveries)+1);
         }
+        // Snapshot validated [ref, sample] counters before window.record() mutates cur/prev.
+        const perfstats::Interval perfIv=valid
+            ? perfstats::Interval{ref->us,sample.us,ref->c.xo,sample.c.xo,ref->c.busy,sample.c.busy}
+            : perfstats::Interval{};
         if(ok)window.record(sample,checkCp);
         else window.reset();
         const unsigned cur=get(st.current);
-        auto decision=policy.step(cur,sample.us,demand && !recheck,busy,mask,peak,valid,inputWake && !recheck);
+        const FrameSample frame=fenceTracker.sample(
+            gFenceComplete,gaokun::gaokun_runtime_hz(),frameBudgetOn && !recheck);
+        const bool prevDeaf=(policy.deafUntilUs!=0ULL && sample.us<policy.deafUntilUs);
+        const bool lpmActive=lpmEnabled && (curLowPower!=0u);
+        auto decision=policy.step(cur,sample.us,demand && !recheck,busy,mask,peak,valid,
+                                  inputWake && !recheck,frame,
+                                  lpmActive ? kLowPowerMaxLevel : kMaxLevel);
+        decision=clampDecisionForLowPower(decision,lpmActive);
         if(get(st.stop))break;
+        const bool nowDeaf=(policy.deafUntilUs!=0ULL && sample.us<policy.deafUntilUs);
+        if(policy.frameBoosted)put(st.frameBoosts,get(st.frameBoosts)+1u);
+        put(st.lastFrameUs,policy.lastFrameUs);
+        if(!prevDeaf && nowDeaf)put(st.deafCount,get(st.deafCount)+1u);
         put(st.reason,decision.reason);
         put(st.polls,get(st.polls)+1);
         put(st.demand,get(st.demand)+unsigned(demand));
         put(st.busy,valid ? busy : 101);
-        gaokun::publishPerfStats(busy,valid,get(st.recoveries),sample.us,false);
+        dispatchPerfStats(0,perfIv,busy,valid,get(st.recoveries),sample.us);
         put(st.cooling,policy.cooling);
         put(st.temperature,sensors ? unsigned(peak) : 0);
         if(mask==255 && peak>0 && unsigned(peak)>get(st.hottest))put(st.hottest,unsigned(peak));
@@ -199,12 +272,29 @@ static void run(void *cookie,wait_result_t) {
         if(decision.level!=cur && !send(p,decision.level))break;
         if(faults>=3) {put(st.error,104);break;}
         if(get(st.stop))break;
-        const unsigned sleepMs=pollIntervalMs(checkCp,decision.level,misses);
-        const bool canEarly=misses==0 && !recheck && !policy.cooling &&
-                            decision.level==floorLevel &&
-                            window.canEarlyWake(uint64_t(sleepMs)*1000u,checkCp);
-        const unsigned wakeMask=canEarly?(policy.settledLow?WakeInput:(WakeInput|WakeSubmit)):0u;
-        sleepOrWake(sleepMs,wakeMask,submitted,inputSeen);
+        const bool quietIdle=(decision.reason==Quiet);
+        unsigned sleepMs=pollIntervalMs(checkCp,decision.level,misses,quietIdle,ordered);
+        if(ifpcOn && !recheck) {
+            const uint32_t ifpcCap=gaokun_ifpc_sleep_cap_ms(curPanelOff!=0u);
+            if(ifpcCap>0u && ifpcCap<sleepMs)sleepMs=ifpcCap;
+        }
+        put(st.lastSleepMs,sleepMs);
+        const bool canEarlyWindow=misses==0 && !recheck && !policy.cooling &&
+                                  window.canEarlyWake(uint64_t(sleepMs)*1000u,checkCp);
+        unsigned wakeMask=0u;
+        if(canEarlyWindow) {
+            const bool wantInputWake=!frameBudgetOn || (curInputFloor>floorLevel);
+            if(decision.level==floorLevel) {
+                if(policy.settledLow)
+                    wakeMask=wantInputWake ? WakeInput : 0u;
+                else
+                    wakeMask=wantInputWake ? (WakeInput|WakeSubmit) : WakeSubmit;
+            }
+            if(lpmEnabled) wakeMask|=WakeLpm;
+            if(ifpcOn) wakeMask|=WakePanel;
+            wakeMask|=WakePolicy;
+        }
+        sleepOrWake(sleepMs,wakeMask,submitted,inputSeen,curLowPower,curPanelOff,curPolicySeq);
     }
     // No new request after a failed HFI transaction. Report the last ACK
     // and uncertainty explicitly. A failed budget check sent no command.
@@ -226,7 +316,7 @@ static unsigned sample(Platform &p,char (*rows)[96],unsigned rc,unsigned mask,
         unsigned busy=0;
         const Reading cur{v,us};
         const bool usable=!rc && mask==255 && peak>0 && peak<=cool;
-        const bool checkCp=livePanel && livePanel->orderedScan;
+        const bool checkCp=livePanel && livePanel->orderedScan && !gaokun_ifpc_active();
         const bool ready=start.observe(usable && loadPct(last,cur,busy,checkCp),cur.c.busy>last.c.busy);
         last=usable?cur:Reading{};
         if(ready && !get(st.stop)) {
@@ -266,6 +356,42 @@ extern "C" void gaokun_dcvs_notify_submit(void) {
     wakeWorker(WakeSubmit);
 }
 
+extern "C" void gaokun_dcvs_observe_fence_complete(uint32_t us) {
+    gaokun::dcvs::gFenceComplete.record(us);
+}
+
+extern "C" void gaokun_dcvs_set_low_power(bool enabled) {
+    using namespace gaokun::dcvs;
+    const unsigned next=enabled?1u:0u;
+    if(__atomic_exchange_n(&st.lowPower,next,__ATOMIC_SEQ_CST)!=next)
+        wakeWorker(WakeLpm);
+}
+
+extern "C" void gaokun_dcvs_set_panel_off(bool off) {
+    using namespace gaokun::dcvs;
+    const unsigned next=off?1u:0u;
+    if(__atomic_exchange_n(&st.panelOff,next,__ATOMIC_SEQ_CST)!=next)
+        wakeWorker(WakePanel);
+}
+
+extern "C" void gaokun_dcvs_notify_policy(void) {
+    using namespace gaokun::dcvs;
+    __atomic_add_fetch(&st.policySeq, 1u, __ATOMIC_SEQ_CST);
+    wakeWorker(WakePolicy);
+}
+
+extern "C" unsigned gaokun_dcvs_get_input_floor(void) {
+    return gaokun::dcvs::effectiveInputFloor();
+}
+
+extern "C" bool gaokun_dcvs_set_input_floor(unsigned lv) {
+    using namespace gaokun::dcvs;
+    if(lv<floorLevel || lv>kMaxInputFloorLv)return false;
+    put(st.inputFloorLv,lv);
+    gaokun_dcvs_notify_policy();
+    return true;
+}
+
 extern "C" void gaokun_dcvs_thermal_state(unsigned *level,unsigned *tempDeciC) {
     using namespace gaokun::dcvs;
     const bool running=(get(st.stage)==Running);
@@ -276,12 +402,16 @@ extern "C" void gaokun_dcvs_thermal_state(unsigned *level,unsigned *tempDeciC) {
 extern "C" int gaokun_dcvs_read(char *text,size_t bytes) {
     using namespace gaokun::dcvs;
     if(!text || !bytes)return 0;
+    const unsigned lpmActive=(get(st.lpmEnabled) && get(st.lowPower))?1u:0u;
     const int n=snprintf(text,bytes,
         "state=%u ack=%u high=%u votes=%u reason=%u err=%u fw=%u polls=%u active=%u "
-        "busy=%u bad=%u lastBad=%u cooling=%u max_dC=%u wakes=%u",
+        "busy=%u bad=%u lastBad=%u cooling=%u max_dC=%u wakes=%u fb=%u fhit=%u fus=%u "
+        "deaf=%u lpm=%u inlv=%u poll=%u",
         get(st.stage),get(st.current),get(st.high),get(st.changes),get(st.reason),
         get(st.error),get(st.fwError),get(st.polls),get(st.demand),get(st.busy),
-        get(st.bad),get(st.invalidReason),get(st.cooling),get(st.hottest),get(st.wakes));
+        get(st.bad),get(st.invalidReason),get(st.cooling),get(st.hottest),get(st.wakes),
+        get(st.frameBudgetOn),get(st.frameBoosts),get(st.lastFrameUs),get(st.deafCount),
+        lpmActive,effectiveInputFloor(),get(st.lastSleepMs));
     return n>0 && size_t(n)<bytes?n+1:0;
 }
 

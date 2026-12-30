@@ -173,23 +173,163 @@ const char *probeReadOnly(Bus &wrapper, Bus &se, Info &info) {
 // gcc-sc8280xp.c: wrap0 S6, M/S AHB, core and core 2x voted branches.
 // All 5 branches share APPS vote register PA 0x00152008 (gcc + 0x52008).
 // Only m_ahb (idx 1, 0x17004) and s_ahb (idx 2, 0x17008) declare hwcg_bit=1.
-constexpr uint32_t kGccBase           = 0x00100000U;
-constexpr uint32_t kGccBranchLen      = 0x0001c000U;
-constexpr uint32_t kGccVotePage       = 0x00152000U;
-constexpr uint32_t kGccVoteLen        = 0x00001000U;
-constexpr uint32_t kGccAppsVoteOff    = 0x00000008U;
-constexpr uint32_t kGccBranchOffs[5]  = {0x17864U, 0x17004U, 0x17008U, 0x1700cU, 0x17014U};
-constexpr uint32_t kGccVoteBits[5]    = {1U << 16, 1U << 6, 1U << 7, 1U << 8, 1U << 9};
-constexpr uint32_t kGccBranchHwcgMask = (1U << 1) | (1U << 2);
-// Read-only SE6 RCG observation offsets (never written on SC8280XP).
-constexpr uint32_t kGccSe6RcgCmdOff   = 0x17868U;
-constexpr uint32_t kGccSe6RcgCfgOff   = 0x1786cU;
-constexpr uint32_t kGccSe6RcgDfsrOff  = 0x17880U;
-constexpr uint32_t kCbcrClkOff        = 1U << 31;
-constexpr uint32_t kCbcrHwCtl         = 1U << 1;
-constexpr uint32_t kCbcrNocFsmShift   = 28U;
-constexpr uint32_t kCbcrNocFsmMask    = 0x7U;
-constexpr uint32_t kCbcrNocFsmOn      = 2U;
+// Shared GCC_GPLL0 (600 MHz main, 300 MHz even) uses PA 0x00152028 bit 0, lock at 0x00000 bit 31.
+constexpr uint32_t kGccBase              = 0x00100000U;
+constexpr uint32_t kGccBranchLen         = 0x0001c000U;
+// Lucid/Trion Alpha PLL registers for GCC_GPLL0 (clk-alpha-pll.c:130-145, gcc-sc8280xp.c:112-146):
+//   MODE=0x00 (bit31 LOCK_DET), L_VAL=0x04, USER_CTL=0x0c (OUT_EVEN postdiv [11:8]), ALPHA_VAL=0x40 (16-bit).
+constexpr uint32_t kGccGpll0ModeOff      = 0x00000000U;
+constexpr uint32_t kGccGpll0LValOff      = 0x00000004U;
+constexpr uint32_t kGccGpll0UserCtlOff   = 0x0000000cU;
+constexpr uint32_t kGccGpll0AlphaOff     = 0x00000040U;
+constexpr uint32_t kGccGpll0ActiveBit    = 1U << 31;
+constexpr uint32_t kGccVotePage          = 0x00152000U;
+constexpr uint32_t kGccVoteLen           = 0x00001000U;
+constexpr uint32_t kGccAppsVoteOff       = 0x00000008U;
+constexpr uint32_t kGccGpll0VoteOff      = 0x00000028U;
+constexpr uint32_t kGccGpll0VoteBit      = 1U << 0;
+constexpr uint32_t kGccBranchOffs[5]     = {0x17864U, 0x17004U, 0x17008U, 0x1700cU, 0x17014U};
+constexpr uint32_t kGccVoteBits[5]       = {1U << 16, 1U << 6, 1U << 7, 1U << 8, 1U << 9};
+constexpr uint32_t kGccBranchHwcgMask    = (1U << 1) | (1U << 2);
+// SE6 RCG2 & DFS offsets (gcc-sc8280xp.c:1600-1629 + clk-rcg2.c:25-60, 1694):
+//   CMD_RCGR = 0x17868, CFG_RCGR = 0x1786c, M_REG = 0x17870, N_REG = 0x17874,
+//   SE_CMD_DFSR = cmd_rcgr + 0x14 = 0x1787c (bit0=DFS_EN, [4:1]=active),
+//   SE_PERF_DFSR(l) = cmd_rcgr + 0x1c + 4*l, M = +0x5c + 4*l, N = +0x9c + 4*l.
+constexpr uint32_t kGccSe6RcgCmdOff      = 0x17868U;
+constexpr uint32_t kGccSe6RcgCfgOff      = 0x1786cU;
+constexpr uint32_t kGccSe6RcgMOff        = 0x17870U;
+constexpr uint32_t kGccSe6RcgNOff        = 0x17874U;
+constexpr uint32_t kGccSe6RcgDfsrOff     = 0x1787cU;
+constexpr uint32_t kGccSe6DfsPerfCfgBase = 0x17884U;
+constexpr uint32_t kGccSe6DfsPerfMBase   = 0x178c4U;
+constexpr uint32_t kGccSe6DfsPerfNBase   = 0x17904U;
+constexpr uint32_t kGccRcgCmdUpdate      = 1U << 0;
+constexpr uint32_t kGccDfsEnableBit      = 1U << 0;
+constexpr unsigned kGccDfsActiveShift    = 1U;
+constexpr uint32_t kGccDfsActiveMask     = 0xfU;
+constexpr unsigned kGccDfsLevels         = 8U;
+// gcc-sc8280xp.c:1611: F(120000000, P_GCC_GPLL0_OUT_MAIN, 5, 0, 0)
+//   gcc_parent_map_0: P_GCC_GPLL0_OUT_MAIN = 1 (600 MHz), hid = 2*5-1 = 9 (/5), mode = 0 (no MND).
+constexpr uint32_t kGccSe6CfgMask        = 0x0010371FU; // HID[4:0] | SRC_SEL[10:8] | MODE[13:12] | HW_CLK_CTRL[20]
+constexpr uint32_t kGccSe6Cfg120MHz      = (1U << 8) | 9U;
+constexpr uint32_t kSpiTcxoHz            = 19200000U;
+constexpr uint32_t kSpiGpll0MainHz       = 600000000U;
+constexpr uint32_t kSpiGpll0EvenHz       = 300000000U;
+constexpr uint32_t kSpiSclk120MHz        = 120000000U;
+constexpr uint32_t kSpiTargetHz12M       = 12000000U;
+constexpr uint32_t kSpiFallbackHz9M6     = 9600000U;
+constexpr uint32_t kGeniClkSelMask       = 0x7U;
+constexpr uint32_t kCbcrClkOff           = 1U << 31;
+constexpr uint32_t kCbcrHwCtl            = 1U << 1;
+constexpr uint32_t kCbcrNocFsmShift      = 28U;
+constexpr uint32_t kCbcrNocFsmMask       = 0x7U;
+constexpr uint32_t kCbcrNocFsmOn         = 2U;
+
+enum ClockMode : uint8_t {
+    kClkModeTcxo   = 0U, // 19.2 MHz BI_TCXO / 2 = 9.6 MHz (legacy / fallback / gk-touch-12m=0)
+    kClkModeDfs    = 1U, // Hardware DFS table selected via SE_GENI_CLK_SEL (0 GCC RCG writes)
+    kClkModeRcg120 = 2U, // Direct SE6 RCG2 = GPLL0/5 (120 MHz) / 10 = 12.0 MHz (when DFS=0)
+};
+
+struct ClockPlan {
+    uint32_t clkSel;
+    uint32_t div;
+    uint32_t sclkHz;
+    uint32_t actualHz;
+};
+
+// gcc_parent_map_0 (gcc-sc8280xp.c:227): 0=BI_TCXO, 1=GPLL0_OUT_MAIN, 6=GPLL0_OUT_EVEN.
+inline uint64_t rcgSourceHz(unsigned srcSel,
+                            uint64_t gpll0MainHz = kSpiGpll0MainHz,
+                            uint64_t gpll0EvenHz = kSpiGpll0EvenHz) {
+    if (srcSel == 0U) return kSpiTcxoHz;
+    if (srcSel == 1U) return gpll0MainHz;
+    if (srcSel == 6U) return gpll0EvenHz;
+    return 0ULL;
+}
+
+// Compute Lucid 5LPE GPLL0 main and OUT_EVEN rates from hardware registers
+// (clk-alpha-pll.c:clk_trion_pll_recalc_rate + clk_alpha_pll_postdiv_fabia_recalc_rate).
+inline bool calcGpll0Rates(uint32_t lVal, uint32_t alphaVal, uint32_t userCtl,
+                           uint64_t &mainHzOut, uint64_t &evenHzOut) {
+    mainHzOut = 0ULL;
+    evenHzOut = 0ULL;
+    if (lVal == UINT32_MAX || alphaVal == UINT32_MAX || userCtl == UINT32_MAX) return false;
+    const uint64_t l = lVal & 0xffffULL;
+    if (l == 0ULL) return false;
+    const uint64_t frac = alphaVal & 0xffffULL;
+    const uint64_t mainHz = uint64_t(kSpiTcxoHz) * l + ((uint64_t(kSpiTcxoHz) * frac) >> 16);
+    if (mainHz < 100000000ULL || mainHz > 1500000000ULL) return false;
+    const unsigned postField = (userCtl >> 8) & 0xfU;
+    unsigned evenDiv = 1U;
+    if (postField == 0x1U) evenDiv = 2U;
+    else if (postField == 0x3U) evenDiv = 4U;
+    else if (postField == 0x7U) evenDiv = 8U;
+    else if (postField == 0xfU) evenDiv = 16U;
+    mainHzOut = mainHz;
+    evenHzOut = mainHz / evenDiv;
+    return true;
+}
+
+// Linux clk-rcg2.c:calc_rate() + clk_rcg2_dfs_populate_freq().
+inline uint64_t calcRcgRateHz(uint64_t parentHz, uint32_t m, uint32_t n,
+                              unsigned mode, unsigned hid) {
+    if (!parentHz) return 0ULL;
+    uint64_t rate = parentHz;
+    if (hid) {
+        rate = (rate * 2ULL) / uint64_t(hid + 1U);
+    }
+    if (mode) {
+        if (!m || !n || m > n) return 0ULL;
+        rate = (rate * uint64_t(m)) / uint64_t(n);
+    }
+    return rate;
+}
+
+inline uint64_t decodeDfsLevelHz(uint32_t cfg, uint32_t mReg, uint32_t nReg,
+                                 uint64_t gpll0MainHz = kSpiGpll0MainHz,
+                                 uint64_t gpll0EvenHz = kSpiGpll0EvenHz) {
+    if (cfg == UINT32_MAX) return 0ULL;
+    const unsigned src  = (cfg >> 8) & 0x7U;
+    const unsigned mode = (cfg >> 12) & 0x3U;
+    const unsigned hid  = cfg & 0x1fU;
+    uint32_t m = 0U, n = 0U;
+    if (mode) {
+        if (mReg == UINT32_MAX || nReg == UINT32_MAX) return 0ULL;
+        m = mReg & 0xffffU;
+        n = ((~nReg) & 0xffffU) + m;
+    }
+    return calcRcgRateHz(rcgSourceHz(src, gpll0MainHz, gpll0EvenHz), m, n, mode, hid);
+}
+
+// Pick the DFS level giving the highest SPI clock <= targetHz (never overclocking),
+// breaking ties in favor of the smallest divider (lowest source clock power).
+inline bool chooseDfsClock(const uint64_t *levelHz, unsigned count,
+                           unsigned oversampling, uint32_t targetHz,
+                           ClockPlan &out) {
+    out = {};
+    if (!levelHz || !count || !oversampling || !targetHz) return false;
+    bool found = false;
+    for (unsigned l = 0U; l < count && l <= kGeniClkSelMask; ++l) {
+        const uint64_t f = levelHz[l];
+        if (!f || f > UINT32_MAX) continue;
+        const uint64_t denom = uint64_t(targetHz) * uint64_t(oversampling);
+        uint64_t div = (f + denom - 1ULL) / denom;
+        if (div == 0ULL) div = 1ULL;
+        if (div > 0xfffULL) continue;
+        const uint64_t actual = f / (uint64_t(oversampling) * div);
+        if (!actual || actual > targetHz) continue;
+        if (!found || actual > out.actualHz ||
+            (actual == out.actualHz && div < out.div)) {
+            out.clkSel   = l;
+            out.div      = static_cast<uint32_t>(div);
+            out.sclkHz   = static_cast<uint32_t>(f);
+            out.actualHz = static_cast<uint32_t>(actual);
+            found = true;
+        }
+    }
+    return found;
+}
 
 struct VoteSurvey {
     uint32_t haltBefore;
@@ -451,6 +591,11 @@ const char *transferFifo(Bus &se, const Info &info,
     size_t rxDone = 0U;
     const unsigned maxFifoWords = info.txFifoDepth;
     const size_t maxInFlight = info.rxFifoDepth > 2U ? size_t(info.rxFifoDepth - 2U) * 4U : 4U;
+    // In full-duplex mode with txFifoDepth >= rxFifoDepth, txDone - rxDone <= maxInFlight
+    // already strictly bounds TX FIFO occupancy (< txFifoDepth), avoiding a per-iteration
+    // uncached kGeniTxFifoStatus MMIO read across the QUP0 AHB bridge.
+    const bool fullDuplexBounded =
+        (tx != nullptr && rx != nullptr && info.txFifoDepth >= info.rxFifoDepth);
 
     for (unsigned iter = 0; iter < pollLimit; ++iter) {
         st.polls = iter + 1U;
@@ -487,70 +632,80 @@ const char *transferFifo(Bus &se, const Info &info,
         if (tx && txDone < len) {
             const size_t inFlightNow = (rx && txDone > rxDone) ? (txDone - rxDone) : 0U;
             if (!rx || inFlightNow < maxInFlight) {
-                const uint32_t txUsed = se.read(kGeniTxFifoStatus) & kTxFifoWcMask;
-                if (txUsed < maxFifoWords) {
-                    const unsigned avail = maxFifoWords - txUsed;
-                    for (unsigned w = 0; w < avail && txDone < len; ++w) {
-                        const size_t rem = len - txDone;
-                        const size_t chunk = (rem < 4U) ? rem : 4U;
-                        const size_t inFlight = (txDone > rxDone) ? (txDone - rxDone) : 0U;
-                        if (rx && inFlight + chunk > maxInFlight) break;
-                        uint32_t word = 0U;
-                        if (chunk == 4U) {
-                            memcpy(&word, tx + txDone, 4U);
-                            txDone += 4U;
-                        } else {
-                            for (size_t b = 0; b < chunk; ++b) {
-                                word |= uint32_t(tx[txDone++]) << (b * 8U);
-                            }
+                unsigned avail = 0U;
+                if (fullDuplexBounded) {
+                    const size_t headroom = maxInFlight - inFlightNow;
+                    avail = static_cast<unsigned>((headroom + 3U) / 4U);
+                    if (avail > maxFifoWords) avail = maxFifoWords;
+                } else {
+                    const uint32_t txUsed = se.read(kGeniTxFifoStatus) & kTxFifoWcMask;
+                    if (txUsed < maxFifoWords) avail = maxFifoWords - txUsed;
+                }
+                for (unsigned w = 0; w < avail && txDone < len; ++w) {
+                    const size_t rem = len - txDone;
+                    const size_t chunk = (rem < 4U) ? rem : 4U;
+                    const size_t inFlight = (txDone > rxDone) ? (txDone - rxDone) : 0U;
+                    if (rx && inFlight + chunk > maxInFlight) break;
+                    uint32_t word = 0U;
+                    if (chunk == 4U) {
+                        memcpy(&word, tx + txDone, 4U);
+                        txDone += 4U;
+                    } else {
+                        for (size_t b = 0; b < chunk; ++b) {
+                            word |= uint32_t(tx[txDone++]) << (b * 8U);
                         }
-                        se.write(kGeniTxFifo0, word);
-                        progressed = true;
                     }
+                    se.write(kGeniTxFifo0, word);
+                    progressed = true;
                 }
             }
         }
 
-        // 3. Check IRQ / completion / errors (avoid per-iteration GENI_STATUS MMIO read).
-        const uint32_t irq = se.read(kGeniMIrqStatus);
-        st.lastIrq = irq;
-        if (irq & kMIrqErrors) {
-            st.lastStatus = se.read(kGeniStatus);
-            se.write(kGeniMIrqClear, irq);
-            st.txBytes = txDone;
-            st.rxBytes = rxDone;
-            st.cancelled = true;
-            cancelCommand(se, 64U);
-            return "geni-err";
-        }
-        if (irq & kMIrqCmdDone) {
-            st.lastStatus = se.read(kGeniStatus);
-            se.write(kGeniMIrqClear, irq);
-            // Final RX drain after CMD_DONE.
-            if (rx && rxDone < len) {
-                const uint32_t rxStat = se.read(kGeniRxFifoStatus);
-                const unsigned wc = rxStat & kRxFifoWcMask;
-                const bool hasLast = (rxStat & kRxFifoLast) != 0U;
-                const unsigned lastValid = (rxStat >> 28) & kRxFifoLastValidMask;
-                for (unsigned w = 0; w < wc && rxDone < len; ++w) {
-                    const uint32_t word = se.read(kGeniRxFifo0);
-                    unsigned bytes = 4U;
-                    if (hasLast && w + 1U == wc && lastValid > 0U && lastValid <= 4U)
-                        bytes = lastValid;
-                    const size_t rem = len - rxDone;
-                    if (bytes == 4U && rem >= 4U) {
-                        memcpy(rx + rxDone, &word, 4U);
-                        rxDone += 4U;
-                    } else {
-                        for (unsigned b = 0; b < bytes && rxDone < len; ++b)
-                            rx[rxDone++] = static_cast<uint8_t>((word >> (b * 8U)) & 0xffU);
+        // 3. Check IRQ / completion / errors. Avoid a per-iteration uncached MMIO
+        // read of kGeniMIrqStatus while actively streaming mid-frame words; always
+        // check on stall, completion boundary, or every 16th iteration for faults.
+        const bool transferDone = rx ? (rxDone >= len) : (txDone >= len);
+        if (!progressed || transferDone || ((iter & 15U) == 15U)) {
+            const uint32_t irq = se.read(kGeniMIrqStatus);
+            st.lastIrq = irq;
+            if (irq & kMIrqErrors) {
+                st.lastStatus = se.read(kGeniStatus);
+                se.write(kGeniMIrqClear, irq);
+                st.txBytes = txDone;
+                st.rxBytes = rxDone;
+                st.cancelled = true;
+                cancelCommand(se, 64U);
+                return "geni-err";
+            }
+            if (irq & kMIrqCmdDone) {
+                st.lastStatus = se.read(kGeniStatus);
+                se.write(kGeniMIrqClear, irq);
+                // Final RX drain after CMD_DONE.
+                if (rx && rxDone < len) {
+                    const uint32_t rxStat = se.read(kGeniRxFifoStatus);
+                    const unsigned wc = rxStat & kRxFifoWcMask;
+                    const bool hasLast = (rxStat & kRxFifoLast) != 0U;
+                    const unsigned lastValid = (rxStat >> 28) & kRxFifoLastValidMask;
+                    for (unsigned w = 0; w < wc && rxDone < len; ++w) {
+                        const uint32_t word = se.read(kGeniRxFifo0);
+                        unsigned bytes = 4U;
+                        if (hasLast && w + 1U == wc && lastValid > 0U && lastValid <= 4U)
+                            bytes = lastValid;
+                        const size_t rem = len - rxDone;
+                        if (bytes == 4U && rem >= 4U) {
+                            memcpy(rx + rxDone, &word, 4U);
+                            rxDone += 4U;
+                        } else {
+                            for (unsigned b = 0; b < bytes && rxDone < len; ++b)
+                                rx[rxDone++] = static_cast<uint8_t>((word >> (b * 8U)) & 0xffU);
+                        }
                     }
                 }
+                st.txBytes = txDone;
+                st.rxBytes = rxDone;
+                if ((tx && txDone != len) || (rx && rxDone != len)) return "short-xfer";
+                return nullptr;
             }
-            st.txBytes = txDone;
-            st.rxBytes = rxDone;
-            if ((tx && txDone != len) || (rx && rxDone != len)) return "short-xfer";
-            return nullptr;
         }
         if (!progressed) se.delayUs(1U);
     }
@@ -572,17 +727,155 @@ struct Session {
     uint32_t addedVotes;
     uint32_t rcgCmd;
     uint32_t rcgCfg;
+    uint32_t rcgCfgOrig;
     uint32_t rcgDfsr;
+    uint32_t rcgDfsrAfter;
+    uint32_t dfsPerfCfg;
+    uint32_t dfsPerfM;
+    uint32_t dfsPerfN;
+    uint32_t gpll0L;
+    uint32_t gpll0Alpha;
+    uint32_t gpll0UserCtl;
+    uint32_t gpll0MainHz;
+    uint32_t gpll0EvenHz;
+    uint32_t clkSel;
     uint32_t clkDiv;
+    uint32_t sclkHz;
+    uint32_t actualSpeedHz;
+    uint8_t clockMode;
+    uint8_t dfsActiveLevel;
     bool voteModified;
+    bool rcgModified;
+    bool seConfigured;
     bool active;
 };
 
-template <typename GccVoteBus>
-void releaseFifoSession(GccVoteBus &voteBus, Session &sess) {
+// Read-only parent clock resolution from an RCG2 (CFG_RCGR, M_REG, N_REG) or
+// DFS perf entry (SE_PERF_DFSR[l], M[l], N[l]). Performs ZERO GCC/GPLL0 writes.
+// Returns 0 on unreadable registers, unknown source, invalid MND, or unlocked GPLL0.
+template <typename GccBus>
+inline uint32_t resolveParentClockHz(const GccBus &gcc, uint32_t cfg,
+                                     uint32_t mReg, uint32_t nReg,
+                                     Session &sess) {
+    if (cfg == UINT32_MAX) return 0U;
+    const unsigned src = (cfg >> 8) & 0x7U;
+    uint64_t gpll0Main = 0ULL;
+    uint64_t gpll0Even = 0ULL;
+    if (src == 1U || src == 6U) {
+        const uint32_t mode = gcc.read(kGccGpll0ModeOff);
+        if (mode == UINT32_MAX || (mode & kGccGpll0ActiveBit) == 0U) return 0U;
+        const uint32_t lVal    = gcc.read(kGccGpll0LValOff);
+        const uint32_t alpha   = gcc.read(kGccGpll0AlphaOff);
+        const uint32_t userCtl = gcc.read(kGccGpll0UserCtlOff);
+        if (!calcGpll0Rates(lVal, alpha, userCtl, gpll0Main, gpll0Even)) return 0U;
+        sess.gpll0L       = lVal;
+        sess.gpll0Alpha   = alpha;
+        sess.gpll0UserCtl = userCtl;
+        sess.gpll0MainHz  = static_cast<uint32_t>(gpll0Main);
+        sess.gpll0EvenHz  = static_cast<uint32_t>(gpll0Even);
+    } else if (src != 0U) {
+        return 0U;
+    }
+    const uint64_t hz = decodeDfsLevelHz(cfg, mReg, nReg, gpll0Main, gpll0Even);
+    if (!hz || hz > UINT32_MAX) return 0U;
+    return static_cast<uint32_t>(hz);
+}
+
+// Verify GCC DFS hardware latched targetSel in SE_CMD_DFSR[4:1] (clk-rcg2.c:1694).
+template <typename GccBus>
+inline bool waitDfsActiveLevel(GccBus &gcc, uint32_t targetSel,
+                               uint32_t &dfsrOut, uint8_t &activeOut,
+                               unsigned pollLimit = 100U) {
+    for (unsigned i = 0U; i < pollLimit; ++i) {
+        const uint32_t d = gcc.read(kGccSe6RcgDfsrOff);
+        dfsrOut = d;
+        if (d != UINT32_MAX && (d & kGccDfsEnableBit) != 0U) {
+            const uint32_t active = (d >> kGccDfsActiveShift) & kGccDfsActiveMask;
+            activeOut = static_cast<uint8_t>(active);
+            if (active == targetSel) return true;
+        }
+        if (i + 1U < pollLimit) gcc.delayUs(1U);
+    }
+    return false;
+}
+
+// Select DFS level `targetSel`, verify SE_GENI_CLK_SEL readback, program
+// GENI_SER_M_CLK_CFG from `targetSclk`, and confirm SE_CMD_DFSR[4:1] == targetSel.
+// Gates GENI_SER_M_CLK_CFG = 0 if readback or DFS latch verification fails.
+template <typename GccBus, typename SeBus>
+inline bool programAndVerifyDfsLevel(GccBus &gcc, SeBus &se, Session &sess,
+                                     uint32_t targetSpeed, uint32_t targetSclk,
+                                     uint32_t targetSel, unsigned pollLimit = 100U) {
+    se.write(kGeniClkSel, targetSel);
+    const uint32_t selRb = se.read(kGeniClkSel);
+    if (selRb == UINT32_MAX || (selRb & kGeniClkSelMask) != targetSel) {
+        se.write(kGeniSerMClkCfg, 0U);
+        return false;
+    }
+    if (setClock(se, sess.info, targetSpeed, targetSclk, targetSel, sess.clkDiv) != nullptr) {
+        se.write(kGeniSerMClkCfg, 0U);
+        return false;
+    }
+    if (!waitDfsActiveLevel(gcc, targetSel, sess.rcgDfsrAfter, sess.dfsActiveLevel, pollLimit)) {
+        se.write(kGeniSerMClkCfg, 0U);
+        return false;
+    }
+    return true;
+}
+
+template <typename GccBus, typename GccVoteBus>
+inline bool ensureGpll0Locked(const GccBus &gcc, GccVoteBus &voteBus,
+                              unsigned pollLimit = 1000U) {
+    const uint32_t orig = voteBus.read(kGccGpll0VoteOff);
+    if (orig == UINT32_MAX) return false;
+    if ((orig & kGccGpll0VoteBit) == 0U) {
+        voteBus.write(kGccGpll0VoteOff, orig | kGccGpll0VoteBit);
+        const uint32_t ack = voteBus.read(kGccGpll0VoteOff);
+        if (ack == UINT32_MAX || (ack & kGccGpll0VoteBit) == 0U) return false;
+    }
+    for (unsigned i = 0U; i < pollLimit; ++i) {
+        const uint32_t mode = gcc.read(kGccGpll0ModeOff);
+        if (mode != UINT32_MAX && (mode & kGccGpll0ActiveBit) != 0U) return true;
+        voteBus.delayUs(10U);
+    }
+    return false;
+}
+
+template <typename GccBus>
+inline bool updateSe6RcgCfg(GccBus &gcc, uint32_t newCfg, unsigned pollLimit = 1000U) {
+    const uint32_t cmd = gcc.read(kGccSe6RcgCmdOff);
+    if (cmd == UINT32_MAX || (cmd & kGccRcgCmdUpdate) != 0U) return false;
+    gcc.write(kGccSe6RcgCfgOff, newCfg);
+    gcc.write(kGccSe6RcgCmdOff, cmd | kGccRcgCmdUpdate);
+    bool cleared = false;
+    for (unsigned i = 0U; i < pollLimit; ++i) {
+        const uint32_t cur = gcc.read(kGccSe6RcgCmdOff);
+        if (cur != UINT32_MAX && (cur & kGccRcgCmdUpdate) == 0U) {
+            cleared = true;
+            break;
+        }
+        gcc.delayUs(1U);
+    }
+    if (!cleared) return false;
+    const uint32_t rb = gcc.read(kGccSe6RcgCfgOff);
+    return rb != UINT32_MAX && (rb & kGccSe6CfgMask) == (newCfg & kGccSe6CfgMask);
+}
+
+template <typename GccBus, typename GccVoteBus, typename SeBus>
+void releaseFifoSession(GccBus &gcc, GccVoteBus &voteBus, SeBus &se, Session &sess) {
+    if (sess.clockMode == kClkModeDfs) {
+        se.write(kGeniSerMClkCfg, 0U);
+        se.write(kGeniClkSel, 0U);
+    } else if (sess.rcgModified) {
+        se.write(kGeniSerMClkCfg, 0U);
+        (void)updateSe6RcgCfg(gcc, sess.rcgCfgOrig, 1000U);
+        sess.rcgModified = false;
+    } else if (sess.seConfigured) {
+        se.write(kGeniSerMClkCfg, 0U);
+    }
     // RMW only the SE6-exclusive clock vote (bit 16) if newly added by this session,
-    // preserving shared QUP0 AHB/core clocks (needed by I2C4 fallback) and any
-    // concurrent votes set by other subsystems (e.g. Wi-Fi PCIe4).
+    // preserving shared QUP0 AHB/core clocks (needed by I2C4 fallback), shared
+    // GCC_GPLL0 vote (0x52028 bit 0, shared with EC/Wi-Fi), and concurrent votes.
     const uint32_t clearBits = sess.addedVotes & kGccVoteBits[0];
     if (sess.voteModified && clearBits != 0U) {
         const uint32_t cur = voteBus.read(kGccAppsVoteOff);
@@ -590,13 +883,21 @@ void releaseFifoSession(GccVoteBus &voteBus, Session &sess) {
     }
     sess.voteModified = false;
     sess.addedVotes = 0U;
+    sess.clockMode = kClkModeTcxo;
+    sess.seConfigured = false;
     sess.active = false;
 }
 
 // Acquire QUP0 SE6 strictly in FIFO/PIO mode (no DMA, no forced FIFO when
-// FIFO_IF_DISABLE is set). On failure, RMW-clears only SE6-exclusive vote.
-template <typename GccRoBus, typename GccVoteBus, typename SeBus>
-const char *acquireFifoSession(GccRoBus &gcc, GccVoteBus &voteBus,
+// FIFO_IF_DISABLE is set). When speedHz > 9.6 MHz (e.g. 12.0 MHz DSDT rate):
+//   - If hardware DFS is already enabled (SE_CMD_DFSR bit 0 = 1), votes shared
+//     GCC_GPLL0 and selects the optimal DFS level via SE_GENI_CLK_SEL (0 GCC RCG writes).
+//   - If DFS is disabled (bit 0 = 0), votes GCC_GPLL0 and programs SE6 RCG2 to
+//     Linux F(120MHz, GPLL0_MAIN, 5, 0, 0) (no MND) -> /10 = exact 12.0 MHz.
+//   - On any lock/DFS/RCG failure, fails closed cleanly to 9.6 MHz BI_TCXO/2.
+// On failure, restores any modified clock state and RMW-clears only SE6-exclusive vote.
+template <typename GccBus, typename GccVoteBus, typename SeBus>
+const char *acquireFifoSession(GccBus &gcc, GccVoteBus &voteBus,
                                SeBus &wrapper, SeBus &se,
                                Session &sess,
                                unsigned mode, unsigned chipSelect,
@@ -621,7 +922,7 @@ const char *acquireFifoSession(GccRoBus &gcc, GccVoteBus &voteBus,
     // requested vote reached GCC before using the HWCG exception.
     const uint32_t ack = voteBus.read(kGccAppsVoteOff);
     if (ack == UINT32_MAX || (ack & allVotes) != allVotes) {
-        releaseFifoSession(voteBus, sess);
+        releaseFifoSession(gcc, voteBus, se, sess);
         return "vote-unconfirmed";
     }
     uint32_t halted = UINT32_MAX;
@@ -631,15 +932,16 @@ const char *acquireFifoSession(GccRoBus &gcc, GccVoteBus &voteBus,
         voteBus.delayUs(1U);
     }
     auto fail = [&](const char *reason) -> const char * {
-        releaseFifoSession(voteBus, sess);
+        releaseFifoSession(gcc, voteBus, se, sess);
         return reason;
     };
     if (halted != 0U) return fail("clocks-stuck");
 
-    // Read-only SE6 RCG/DFSR snapshot to verify 19.2 MHz BI_TCXO source (zero writes).
-    sess.rcgCmd  = gcc.read(kGccSe6RcgCmdOff);
-    sess.rcgCfg  = gcc.read(kGccSe6RcgCfgOff);
-    sess.rcgDfsr = gcc.read(kGccSe6RcgDfsrOff);
+    // Snapshot SE6 RCG/DFSR state (0x17868, 0x1786c, 0x1787c).
+    sess.rcgCmd     = gcc.read(kGccSe6RcgCmdOff);
+    sess.rcgCfg     = gcc.read(kGccSe6RcgCfgOff);
+    sess.rcgCfgOrig = sess.rcgCfg;
+    sess.rcgDfsr    = gcc.read(kGccSe6RcgDfsrOff);
 
     const char *probe = probeReadOnly(wrapper, se, sess.info);
     if (strcmp(probe, "ready") != 0) return fail(probe);
@@ -648,12 +950,166 @@ const char *acquireFifoSession(GccRoBus &gcc, GccVoteBus &voteBus,
 
     if (const char *err = initFifo(wrapper, se, sess.info, /*allowFifoDisabled=*/false))
         return fail(err);
+    sess.seConfigured = true;
     if (const char *err = setupMode(se, mode, chipSelect))
         return fail(err);
-    if (const char *err = setClock(se, sess.info, speedHz, sclkHz, 0U, sess.clkDiv))
-        return fail(err);
+    if (!speedHz || !sclkHz) return fail("bad-clk");
+    if (sess.rcgDfsr == UINT32_MAX) return fail("clk-src-unknown");
 
-    sess.active = true;
+    // Safe fallback ceiling when 12 MHz is disabled or unavailable: <= 9.6 MHz,
+    // ALWAYS divided from the real hardware parent clock (never a blind 19.2 MHz assumption).
+    const uint32_t fallbackSpeed = (speedHz > kSpiFallbackHz9M6) ? kSpiFallbackHz9M6 : speedHz;
+    uint32_t chosenSpeed = fallbackSpeed;
+    uint32_t chosenSclk  = 0U;
+    uint32_t chosenSel   = 0U;
+    sess.clockMode       = kClkModeTcxo;
+    sess.rcgDfsrAfter    = sess.rcgDfsr;
+    sess.dfsActiveLevel  = static_cast<uint8_t>((sess.rcgDfsr >> kGccDfsActiveShift) & kGccDfsActiveMask);
+
+    if ((sess.rcgDfsr & kGccDfsEnableBit) != 0U) {
+        // Path A: Hardware DFS enabled.
+        bool dfsPromoted = false;
+        if (speedHz > kSpiFallbackHz9M6 && ensureGpll0Locked(gcc, voteBus)) {
+            sess.gpll0L       = gcc.read(kGccGpll0LValOff);
+            sess.gpll0Alpha   = gcc.read(kGccGpll0AlphaOff);
+            sess.gpll0UserCtl = gcc.read(kGccGpll0UserCtlOff);
+            uint64_t gpll0Main = 0ULL, gpll0Even = 0ULL;
+            if (calcGpll0Rates(sess.gpll0L, sess.gpll0Alpha, sess.gpll0UserCtl, gpll0Main, gpll0Even)) {
+                sess.gpll0MainHz = static_cast<uint32_t>(gpll0Main);
+                sess.gpll0EvenHz = static_cast<uint32_t>(gpll0Even);
+                uint64_t levelHz[kGccDfsLevels]{};
+                uint32_t perfCfg[kGccDfsLevels]{};
+                uint32_t perfM[kGccDfsLevels]{};
+                uint32_t perfN[kGccDfsLevels]{};
+                for (unsigned l = 0U; l < kGccDfsLevels; ++l) {
+                    perfCfg[l] = gcc.read(kGccSe6DfsPerfCfgBase + l * 4U);
+                    perfM[l]   = gcc.read(kGccSe6DfsPerfMBase + l * 4U);
+                    perfN[l]   = gcc.read(kGccSe6DfsPerfNBase + l * 4U);
+                    levelHz[l] = decodeDfsLevelHz(perfCfg[l], perfM[l], perfN[l], gpll0Main, gpll0Even);
+                }
+                ClockPlan plan{};
+                if (chooseDfsClock(levelHz, kGccDfsLevels, sess.info.oversampling, speedHz, plan) &&
+                    plan.actualHz > kSpiFallbackHz9M6 &&
+                    programAndVerifyDfsLevel(gcc, se, sess, speedHz, plan.sclkHz, plan.clkSel, 100U)) {
+                    sess.dfsPerfCfg = perfCfg[plan.clkSel];
+                    sess.dfsPerfM   = perfM[plan.clkSel];
+                    sess.dfsPerfN   = perfN[plan.clkSel];
+                    chosenSpeed     = speedHz;
+                    chosenSclk      = plan.sclkHz;
+                    chosenSel       = plan.clkSel;
+                    sess.clockMode  = kClkModeDfs;
+                    dfsPromoted     = true;
+                }
+            }
+        }
+        if (!dfsPromoted) {
+            // DFS fallback or gk-touch-12m=0: resolve SE_PERF_DFSR[0] read-only (0 GCC/GPLL0 writes),
+            // verify SE_GENI_CLK_SEL == 0 readback, divide from real lvl0Hz, and confirm SE_CMD_DFSR[4:1] == 0.
+            const uint32_t perfCfg0 = gcc.read(kGccSe6DfsPerfCfgBase);
+            const uint32_t perfM0   = gcc.read(kGccSe6DfsPerfMBase);
+            const uint32_t perfN0   = gcc.read(kGccSe6DfsPerfNBase);
+            const uint32_t lvl0Hz   = resolveParentClockHz(gcc, perfCfg0, perfM0, perfN0, sess);
+            if (!lvl0Hz) return fail("clk-src-unknown");
+            se.write(kGeniSerMClkCfg, 0U);
+            if (!programAndVerifyDfsLevel(gcc, se, sess, fallbackSpeed, lvl0Hz, 0U, 100U))
+                return fail("dfs-unlatched");
+            sess.dfsPerfCfg = perfCfg0;
+            sess.dfsPerfM   = perfM0;
+            sess.dfsPerfN   = perfN0;
+            chosenSpeed     = fallbackSpeed;
+            chosenSclk      = lvl0Hz;
+            chosenSel       = 0U;
+            sess.clockMode  = kClkModeTcxo;
+        }
+    } else {
+        // Path B: Hardware DFS disabled (direct SE6 RCG2).
+        bool rcgPromoted = false;
+        if (speedHz > kSpiFallbackHz9M6 && sess.rcgCfgOrig != UINT32_MAX &&
+            sess.rcgCmd != UINT32_MAX && (sess.rcgCmd & kGccRcgCmdUpdate) == 0U &&
+            ensureGpll0Locked(gcc, voteBus)) {
+            sess.gpll0L       = gcc.read(kGccGpll0LValOff);
+            sess.gpll0Alpha   = gcc.read(kGccGpll0AlphaOff);
+            sess.gpll0UserCtl = gcc.read(kGccGpll0UserCtlOff);
+            uint64_t gpll0Main = 0ULL, gpll0Even = 0ULL;
+            if (calcGpll0Rates(sess.gpll0L, sess.gpll0Alpha, sess.gpll0UserCtl, gpll0Main, gpll0Even)) {
+                sess.gpll0MainHz = static_cast<uint32_t>(gpll0Main);
+                sess.gpll0EvenHz = static_cast<uint32_t>(gpll0Even);
+                const uint64_t rcg120 = calcRcgRateHz(gpll0Main, 0U, 0U, 0U, 9U);
+                if (rcg120 > kSpiFallbackHz9M6 && rcg120 <= UINT32_MAX) {
+                    if ((sess.rcgCfgOrig & kGccSe6CfgMask) == kGccSe6Cfg120MHz) {
+                        chosenSpeed    = speedHz;
+                        chosenSclk     = static_cast<uint32_t>(rcg120);
+                        chosenSel      = 0U;
+                        sess.clockMode = kClkModeRcg120;
+                        rcgPromoted    = true;
+                    } else {
+                        se.write(kGeniSerMClkCfg, 0U);
+                        const uint32_t targetCfg = (sess.rcgCfgOrig & ~kGccSe6CfgMask) | kGccSe6Cfg120MHz;
+                        if (updateSe6RcgCfg(gcc, targetCfg, 1000U)) {
+                            sess.rcgModified = true;
+                            sess.rcgCmd      = gcc.read(kGccSe6RcgCmdOff);
+                            sess.rcgCfg      = gcc.read(kGccSe6RcgCfgOff);
+                            chosenSpeed      = speedHz;
+                            chosenSclk       = static_cast<uint32_t>(rcg120);
+                            chosenSel        = 0U;
+                            sess.clockMode   = kClkModeRcg120;
+                            rcgPromoted      = true;
+                        } else {
+                            // Fail closed: restore original RCG config (unsticking pending CMD_UPDATE if needed)
+                            // and strictly verify CMD_UPDATE == 0 and CFG_RCGR == rcgCfgOrig before continuing.
+                            const uint32_t curCmd = gcc.read(kGccSe6RcgCmdOff);
+                            const uint32_t curCfg = gcc.read(kGccSe6RcgCfgOff);
+                            if (curCmd != UINT32_MAX && (curCmd & kGccRcgCmdUpdate) != 0U) {
+                                gcc.write(kGccSe6RcgCfgOff, sess.rcgCfgOrig);
+                                for (unsigned i = 0U; i < 1000U; ++i) {
+                                    const uint32_t c = gcc.read(kGccSe6RcgCmdOff);
+                                    if (c != UINT32_MAX && (c & kGccRcgCmdUpdate) == 0U) break;
+                                    gcc.delayUs(1U);
+                                }
+                            } else if (curCfg != UINT32_MAX &&
+                                       (curCfg & kGccSe6CfgMask) != (sess.rcgCfgOrig & kGccSe6CfgMask)) {
+                                (void)updateSe6RcgCfg(gcc, sess.rcgCfgOrig, 1000U);
+                            }
+                            const uint32_t checkCmd = gcc.read(kGccSe6RcgCmdOff);
+                            const uint32_t checkCfg = gcc.read(kGccSe6RcgCfgOff);
+                            sess.rcgCmd = checkCmd;
+                            sess.rcgCfg = checkCfg;
+                            if (checkCmd == UINT32_MAX || checkCfg == UINT32_MAX ||
+                                (checkCmd & kGccRcgCmdUpdate) != 0U ||
+                                (checkCfg & kGccSe6CfgMask) != (sess.rcgCfgOrig & kGccSe6CfgMask)) {
+                                return fail("rcg-restore-failed");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!rcgPromoted) {
+            // DFS=0 fallback or gk-touch-12m=0: strictly read-only parent clock resolution
+            // from live CFG_RCGR / M_REG / N_REG (0 GCC/GPLL0 writes).
+            const uint32_t curCmd = gcc.read(kGccSe6RcgCmdOff);
+            const uint32_t curCfg = gcc.read(kGccSe6RcgCfgOff);
+            const uint32_t curM   = gcc.read(kGccSe6RcgMOff);
+            const uint32_t curN   = gcc.read(kGccSe6RcgNOff);
+            sess.rcgCmd = curCmd;
+            sess.rcgCfg = curCfg;
+            if (curCmd == UINT32_MAX || (curCmd & kGccRcgCmdUpdate) != 0U)
+                return fail("clk-src-unknown");
+            const uint32_t parentHz = resolveParentClockHz(gcc, curCfg, curM, curN, sess);
+            if (!parentHz) return fail("clk-src-unknown");
+            chosenSpeed    = fallbackSpeed;
+            chosenSclk     = parentHz;
+            chosenSel      = 0U;
+            sess.clockMode = kClkModeTcxo;
+        }
+        if (const char *err = setClock(se, sess.info, chosenSpeed, chosenSclk, chosenSel, sess.clkDiv))
+            return fail(err);
+    }
+
+    sess.clkSel        = chosenSel;
+    sess.sclkHz        = chosenSclk;
+    sess.actualSpeedHz = chosenSclk / (sess.info.oversampling * sess.clkDiv);
+    sess.active        = true;
     return nullptr;
 }
 

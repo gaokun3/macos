@@ -23,7 +23,7 @@ The commands below are the user-facing entry points. Internal helpers live under
 ## Select the build
 
 - [Base image](SHARED_APFS.md) and [build order](../REPRODUCE.md). The default plugin is M8b. A separate M9 build uses a fresh directory and `GK3_NM_BUNDLE_DIR`.
-- [VideoToolbox](../board/gaokun3/VIDEO.md) requires `--iris-vt` and the decoder firmware on Data. Use `gk-vfw=1 gk-vt=1` for automatic registration. `iris_vt_start.sh` is for manual regression boots only.
+- [VideoToolbox](../board/gaokun3/VIDEO.md) requires `--iris-vt` and the decoder firmware on Data. Use `gk-vfw=1 gk-vt=1` for automatic registration. Add `gk-vp9=1` for VP9 Profile 0 and 2. `iris_vt_start.sh` is for manual regression boots only.
 - [Internal speakers](../board/gaokun3/AUDIO.md) use `--speaker-efi .build/efi/adsp/AdspTrial.efi` with the full internal boot arguments. The export creates the RW2 payloads and adds `gk-spk=1`. Do not add the firmware handoff marker by hand.
 - [USB-C trial](../docs/USB-TRIAL-BOOT.md) uses its dedicated loader and menu. Keep the speaker EFI option off that path.
 

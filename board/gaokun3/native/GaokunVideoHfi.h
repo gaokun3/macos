@@ -16,7 +16,11 @@ struct iris_core {
     alignas(8) uint32_t packet[QCOM_IRIS_CORE_PKT_SIZE/4];
     bool (*waitIrq)(unsigned)=nullptr;
 };
-enum Domain { DECODER };
+enum Domain { DECODER
+#if (defined(GK3_IRIS_ARP_TRIAL) || defined(GK3_IRIS_AVC)) && GK3_IRIS_VT
+    , H264_ENCODER
+#endif
+};
 struct iris_inst { uint32_t session_id; Domain domain; };
 
 static inline int iris_hfi_queue_cmd_write_locked(iris_core *core, const void *p, uint32_t n) {
@@ -66,8 +70,40 @@ inline int inspectDebug(iris_core &core,unsigned budget) {
     auto &r=*core.report;
     for (unsigned i=0;i<budget;++i) {
         auto *p=core.packet;
+#if defined(GK3_IRIS_ARP_TRIAL) && GK3_IRIS_VT
+        // The firmware debug FIFO is independent of the message and
+        // command rings. Inspect only the bounded length, never the text.
+        const auto *table=reinterpret_cast<const volatile qcom_iris_queue_table *>(core.q.base);
+        const auto &q=table->q_hdr[QcomIrisDbgQ];
+        const uint32_t old=q.read_idx,posted=q.write_idx;
+        constexpr unsigned words=QCOM_IRIS_IFACEQ_QUEUE_SIZE/4;
+        if (old>=words || posted>=words) return -163;
+        uint32_t declared=0;
+        if (r.picture && old!=posted) {
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            const auto *ring=reinterpret_cast<const volatile uint32_t *>(
+                core.q.base+sizeof(qcom_iris_queue_table)+QcomIrisDbgQ*QCOM_IRIS_IFACEQ_QUEUE_SIZE);
+            declared=ring[old];
+        }
+#endif
         const int n=qcom_iris_queue_read(&core.q,QcomIrisDbgQ,p,sizeof(core.packet));
-        if (n<0) return -163;
+        if (n<0) {
+#if defined(GK3_IRIS_ARP_TRIAL) && GK3_IRIS_VT
+            // Only tolerate a record the bounded reader already dropped
+            // to the observed producer. A zero length, stalled index or
+            // ring corruption must still terminate the transaction.
+            if (r.picture) {
+                r.debugSize=declared;
+                r.debugWords=posted>=old?posted-old:words-old+posted;
+                if (declared && old!=posted && q.read_idx==posted &&
+                    q.write_idx<words && r.debugInvalid<8) {
+                    ++r.debugInvalid;
+                    continue;
+                }
+            }
+#endif
+            return -163;
+        }
         if (!n) break;
         ++r.debug;
         if (n>=8 && p[1]==HFI_MSG_SYS_COV) continue;
@@ -164,18 +200,38 @@ inline int receive(iris_core &core, uint32_t expected, uint32_t sid = 0) {
     return -172;
 }
 
-inline int session(iris_core &core, uint32_t id, uint32_t codec) {
-    iris_inst inst{id,DECODER};
+inline int session(iris_core &core, uint32_t id, uint32_t codec, Domain domain=DECODER) {
+    iris_inst inst{id,domain};
     auto open = session_open_packet(&inst,codec);
-    if (!id || open.session_domain != HFI_SESSION_TYPE_DEC ||
+    uint32_t expected=HFI_SESSION_TYPE_DEC;
+#if defined(GK3_IRIS_ARP_TRIAL) && GK3_IRIS_VT
+    // As in iris_vb2.c, INIT precedes allocating PERSIST or loading
+    // resources. This probe stops before STREAMON and submits no buffers.
+    if (domain==H264_ENCODER) {
+        if (!core.report->encoderProbe || !core.report->separate || id!=3 ||
+            core.report->sessions!=2 || core.report->encoderOpened || codec!=HFI_VIDEO_CODEC_H264)
+            return -173;
+        expected=HFI_SESSION_TYPE_ENC;
+    }
+#endif
+    if (!id || open.session_domain != expected ||
         (codec != HFI_VIDEO_CODEC_H264 && codec != HFI_VIDEO_CODEC_HEVC)) return -173;
     int rc = iris_hfi_queue_cmd_write_locked(&core,&open,sizeof(open));
     if (!rc) rc = receive(core,HFI_MSG_SYS_SESSION_INIT,id);
     if (rc) return rc;
+#if defined(GK3_IRIS_ARP_TRIAL) && GK3_IRIS_VT
+    if (domain==H264_ENCODER) ++core.report->encoderOpened;
+#endif
     hfi_session_pkt end{};
     iris_hfi_gen1_packet_session_cmd(&inst,&end,HFI_CMD_SYS_SESSION_END);
     rc = iris_hfi_queue_cmd_write_locked(&core,&end,sizeof(end));
     if (!rc) rc = receive(core,HFI_MSG_SYS_SESSION_END,id);
+#if defined(GK3_IRIS_ARP_TRIAL) && GK3_IRIS_VT
+    if (domain==H264_ENCODER) {
+        if (!rc) ++core.report->encoderClosed;
+        return rc;
+    }
+#endif
     if (!rc) ++core.report->sessions;
     return rc;
 }
@@ -198,6 +254,14 @@ inline int probe(iris_core &core, unsigned stage) {
     rc = session(core,1,HFI_VIDEO_CODEC_H264);
     if (rc) return rc;
     r.phase = 10;
-    return session(core,2,HFI_VIDEO_CODEC_HEVC);
+    rc=session(core,2,HFI_VIDEO_CODEC_HEVC);
+#if defined(GK3_IRIS_ARP_TRIAL) && GK3_IRIS_VT
+    if (!rc && r.encoderProbe) {
+        if (stage!=6 || core.waitIrq) return -173;
+        r.phase=11;
+        rc=session(core,3,HFI_VIDEO_CODEC_H264,H264_ENCODER);
+    }
+#endif
+    return rc;
 }
 } // namespace gaokun::video::gen1

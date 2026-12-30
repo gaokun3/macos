@@ -11,6 +11,8 @@ from paths import firmware_file
 import iris
 import iris_decode
 import iris_vt_suite
+import iris_encode
+import iris_arp
 
 
 def hosts(work):
@@ -38,11 +40,18 @@ def hosts(work):
             "video_hfi_host": ["-I", work, *transport_objects],
             "video_decode_host": ["-I", work, *packet_objects, *transport_objects],
     }
+    deps["video_hfi_encoder"] = ["-DGK3_IRIS_ARP_TRIAL=1", "-DGK3_IRIS_VT=1", *deps["video_hfi_host"]]
+    native = ROOT/"board/gaokun3/native"
+    avc = [build_c(unit, "-I", native, "-I", native/"iris", "-I", work/"iris-avc",
+                   "-Wno-unused-function", "-Wno-unused-parameter")
+           for unit in iris_encode.picture(work/"iris-avc")]
+    deps["iris_avc_frame_host"] = [*deps["video_hfi_encoder"], "-I", native/"iris", *avc, *packet_objects]
     for name in deps:
+        source = "video_hfi_host" if name=="video_hfi_encoder" else name
         sp.run(["xcrun", "clang++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                 "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                 "-I", ROOT/"board/gaokun3/native",
-                ROOT/"tests"/(name+".cpp"), *deps.get(name, []),
+                ROOT/"tests"/(source+".cpp"), *deps.get(name, []),
                 "-o", work/name], check=True)
         args = [firmware_file("qcvss8280.mbn")] if name == "video_v1_host" else []
         sp.run([work/name, *args], check=True)
@@ -67,4 +76,7 @@ def iris_host(work):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         hosts(Path(tmp))
+        iris_encode.check(Path(tmp)/"encoder")
+        iris_arp.check(Path(tmp)/"ownership")
         iris_vt_suite.run(Path(tmp)/"video-host")
+        iris_vt_suite.run(Path(tmp)/"video-host-avc",avc=True)

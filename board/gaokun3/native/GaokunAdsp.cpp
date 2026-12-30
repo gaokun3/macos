@@ -39,6 +39,7 @@
 #include "GaokunVaMic.h"
 #include "GaokunMicBias.h"
 #include "GaokunAdspDma.h"
+#include "GaokunIpcc.h"
 #include "GaokunMediaRoutes.h"
 #include "GaokunReadBus.h"
 #include "GaokunUsb.h"
@@ -55,7 +56,6 @@ IOBufferMemoryDescriptor *gaokun_input_memory(uint32_t);
 #include "QcomScm.h"
 #include "QcomSmem.h"
 #include "QcomSmp2p.h"
-int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
 int gaokun_adsp_probe_now(unsigned stage);
 void gaokun_speaker_start(void);
 int gaokun_adsp_info_read(char *out, size_t cap);
@@ -64,6 +64,19 @@ int gaokun_adsp_info_read(char *out, size_t cap);
 namespace {
 
 using namespace gaokun::adsp_board;
+
+static_assert(gaokun::ipcc::kRegSend == QCOM_IPCC_SEND &&
+              gaokun::ipcc::kRegRecvId == QCOM_IPCC_RECV_ID &&
+              gaokun::ipcc::kRegRecvEnable == QCOM_IPCC_RECV_ENABLE &&
+              gaokun::ipcc::kRegRecvDisable == QCOM_IPCC_RECV_DISABLE &&
+              gaokun::ipcc::kRegRecvClear == QCOM_IPCC_RECV_CLEAR &&
+              gaokun::ipcc::kNoPendingIrq == QCOM_IPCC_NONE &&
+              gaokun::ipcc::kClientAop == QCOM_IPCC_CLIENT_AOP &&
+              gaokun::ipcc::kClientLpass == QCOM_IPCC_CLIENT_LPASS &&
+              gaokun::ipcc::kSignalGlinkQmp == QCOM_IPCC_SIGNAL_GLINK_QMP &&
+              gaokun::ipcc::kSignalSmp2p == QCOM_IPCC_SIGNAL_SMP2P &&
+              gaokun::ipcc::makeId(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P) ==
+                  ((uint32_t(QCOM_IPCC_CLIENT_LPASS) << 16) | QCOM_IPCC_SIGNAL_SMP2P));
 
 struct Window {
     IOMemoryMap *map = nullptr;
@@ -84,16 +97,7 @@ bool mapWin(Window &w, uint64_t pa, uint64_t len) {
     return true;
 }
 
-inline uint32_t rd32(const Window &w, uint64_t off) {
-    return *reinterpret_cast<volatile uint32_t *>(w.va + off);
-}
-
-inline void wr32(const Window &w, uint64_t off, uint32_t v) {
-    *reinterpret_cast<volatile uint32_t *>(w.va + off) = v;
-    __asm__ volatile("dsb sy" ::: "memory");
-}
-
-Window gSmemW{}, gMutexW{}, gIpccW{};
+Window gSmemW{};
 QcomSmem gSmem{};
 QcomSmemPartition gPart{};
 QcomSmp2p gP2p{};
@@ -150,21 +154,10 @@ volatile uint8_t *findItem(uint16_t id, uint32_t *sizeOut) {
     return gSmemW.va + at;
 }
 
-bool lockTcsrMutex() {
-    for (unsigned i = 0; i < 1000U; ++i) {
-        wr32(gMutexW, 0, 1U);
-        if (rd32(gMutexW, 0) == 1U) return true;
-        IODelay(10);
-    }
-    return false;
-}
-
-void unlockTcsrMutex() { wr32(gMutexW, 0, 0U); }
-
 int allocSmemItem(uint16_t id, uint32_t size) {
-    if (!lockTcsrMutex()) return -EBUSY;
+    gaokun::ipcc::ScopedSmemMutex lock{};
+    if (!lock.locked()) return -EBUSY;
     const int rc = qcom_smem_alloc(&gSmem, &gPart, id, size);
-    unlockTcsrMutex();
     return rc == QcomSmemExists ? 0 : rc;
 }
 
@@ -188,21 +181,17 @@ void wakeAdsp(uint32_t bits) {
     thread_wakeup(reinterpret_cast<event_t>(&gPending));
 }
 
-void ipccIrqHandler(void *) {
-    uint32_t bits = 0;
-    for (unsigned n = 0; n < 32U; ++n) {
-        const uint32_t id = rd32(gIpccW, QCOM_IPCC_RECV_ID);
-        if (id == QCOM_IPCC_NONE) break;
-        wr32(gIpccW, QCOM_IPCC_RECV_CLEAR, id);
-        if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= 1U;
-        else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) bits |= 2U;
-    }
+void onAdspIpcc(uint16_t client, uint16_t signal, void *) {
+    if (client != gaokun::ipcc::kClientLpass) return;
     __atomic_add_fetch(&gState.ipccIrqs, 1U, __ATOMIC_RELAXED);
-    if (bits) wakeAdsp(bits);
+    if (signal == gaokun::ipcc::kSignalGlinkQmp) wakeAdsp(1U);
+    else if (signal == gaokun::ipcc::kSignalSmp2p) wakeAdsp(2U);
 }
 
 void kickGlink(void *) {
-    wr32(gIpccW, QCOM_IPCC_SEND, qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP));
+    (void)gaokun::ipcc::send(gaokun::ipcc::kProtoMproc,
+                             gaokun::ipcc::kClientLpass,
+                             gaokun::ipcc::kSignalGlinkQmp);
 }
 
 void onChannelState(void *, QcomGlinkChannel *, int up) {
@@ -300,13 +289,18 @@ int runStage1Survey() {
 // The ADSP is started by firmware. Only initialise a newly allocated
 // APPS item. Existing stop and restart state belongs to the previous OS.
 void kickSmp2p() {
-    wr32(gIpccW,QCOM_IPCC_SEND,qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS,QCOM_IPCC_SIGNAL_SMP2P));
+    (void)gaokun::ipcc::send(gaokun::ipcc::kProtoMproc,
+                             gaokun::ipcc::kClientLpass,
+                             gaokun::ipcc::kSignalSmp2p);
 }
 int waitForDsp() {
     if (!gP2p.out) {
-        if (!lockTcsrMutex()) return -EBUSY;
-        const int result=qcom_smem_alloc(&gSmem,&gPart,kItemSmp2pOut,QCOM_SMP2P_ITEM_BYTES);
-        unlockTcsrMutex();
+        int result = 0;
+        {
+            gaokun::ipcc::ScopedSmemMutex lock{};
+            if (!lock.locked()) return -EBUSY;
+            result = qcom_smem_alloc(&gSmem, &gPart, kItemSmp2pOut, QCOM_SMP2P_ITEM_BYTES);
+        }
         if (result!=QcomSmemOk && result!=QcomSmemExists) return -ENOMEM;
         uint32_t size=0;
         auto *out=reinterpret_cast<volatile uint32_t *>(findItem(kItemSmp2pOut,&size));
@@ -360,21 +354,22 @@ int runStage2AttachGlink() {
     if (err) return err;
     gState.stage=2;
     if (!mayAttach(gState.pre,gState.slaveBits,gState.crashText)) return -ENXIO;
-    if (!mapWin(gMutexW, kTcsrMutex3Base, kTcsrMutexLen) ||
-        !mapWin(gIpccW, kIpccBase, kIpccLen)) {
+    if (!gaokun::ipcc::ensureSmemMutex()) {
         gState.error = -ENOMEM;
         return -ENOMEM;
     }
 
     if (!gIrqAttached) {
-        if (armcpu_spi_attach(kIpccIntId, false, ipccIrqHandler, nullptr, nullptr, nullptr) != 0) {
+        const int rc = gaokun::ipcc::registerClient(gaokun::ipcc::kClientLpass, onAdspIpcc, nullptr);
+        if (rc != 0) {
+            gState.error = rc;
+            return rc;
+        }
+        if (!gaokun::ipcc::enableSignal(gaokun::ipcc::kClientLpass, gaokun::ipcc::kSignalGlinkQmp) ||
+            !gaokun::ipcc::enableSignal(gaokun::ipcc::kClientLpass, gaokun::ipcc::kSignalSmp2p)) {
             gState.error = -EIO;
             return -EIO;
         }
-        wr32(gIpccW, QCOM_IPCC_RECV_ENABLE,
-             qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP));
-        wr32(gIpccW, QCOM_IPCC_RECV_ENABLE,
-             qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P));
         gIrqAttached = true;
     }
 
@@ -553,10 +548,10 @@ int surveyPlaybackRoute() {
     gaokun::ReadBus bus;
     gaokun::MediaLease routes(gaokun::mediaRoutes);
     SmmuAudit first{},second{};
-    auditSmmu(bus,first,&audioRoute,{routes.first(),routes.second()});
+    auditSmmu(bus,first,&audioRoute,mediaSlots(routes));
     if (!first.ok || !globalPolicy(first.cr0)) return -EIO;
     const auto saved=audioRoute;
-    auditSmmu(bus,second,&audioRoute,{routes.first(),routes.second()});
+    auditSmmu(bus,second,&audioRoute,mediaSlots(routes));
     routeStable=second.ok && first.cr0==second.cr0 && saved.same(audioRoute);
     return routeStable ? 0 : -EAGAIN;
 }

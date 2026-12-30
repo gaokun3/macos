@@ -1,0 +1,69 @@
+From: LordCasser <35390821+LordCasser@users.noreply.github.com>
+Subject: [PATCH] feat(metal): expose explicit Adreno 690 (0x06090000) device properties
+
+On SC8280XP / Adreno 690 (0x06090000), NativeAdrenoMetalV2 previously fell
+through to the generic 16 GiB OPD2404 5.5 GiB recommendedMaxWorkingSetSize
+ceiling, exceeding gaokun3's 3.5 GiB (0xE0000000) per-process IOVA aperture
+under gpu-ttbr=2.
+
+Clamp Adreno 690 recommendedMaxWorkingSetSize (and sharedMemorySize) to at
+most 3.0 GiB (and va_size - 512 MiB / 75% of smaller CB0 client windows),
+explicitly report 8 GPU cores (8 SP / 8 CCU), and match the 256 MiB fallback
+in maxBufferLength to NativeAdrenoAbiMaxBoBytesShift (28) while keeping
+kernel-reported max_bo_bytes and NATIVE_METAL_WORKING_SET_MB overrides intact.
+
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -43208,8 +43208,26 @@
+ - (void)periodicUpdateResourcePoolPurgeability {}
+ - (void)cancelPeriodicUpdateResourcePoolPurgeability {}
+ 
++// Adreno 690 (0x06090000, SC8280XP) per-process IOVA aperture under gpu-ttbr=2 is
++// 0xE0000000 (3.5 GiB). Keep recommendedMaxWorkingSetSize strictly below that window
++// (<= 3.0 GiB, leaving >= 512 MiB headroom for PVT_MEM, Tier-2 heaps, and command buffers),
++// and scale down proportionally if a smaller CB0 client window is active.
++static inline uint64_t nm_v2_a690_clamp_working_set_bytes(uint64_t defCap, uint64_t rawVaSize) {
++    constexpr uint64_t kMiB = 1024ULL * 1024ULL;
++    constexpr uint64_t kA690MaxWorkingSet = 3072ULL * kMiB; // 3.0 GiB (< 3.5 GiB IOVA)
++    uint64_t cap = (defCap < kA690MaxWorkingSet) ? defCap : kA690MaxWorkingSet;
++    if (rawVaSize > 0ULL) {
++        const uint64_t vaBudget = (rawVaSize >= 1024ULL * kMiB)
++            ? (rawVaSize - 512ULL * kMiB)
++            : ((rawVaSize * 3ULL) / 4ULL);
++        if (vaBudget < cap) cap = vaBudget;
++    }
++    return cap;
++}
++
+ - (NSUInteger)gpuCoreCount {
+     NMV2DeviceState *st = nm_v2_state(self);
++    if (st && st->_devInfo.chip_id == 0x06090000u) return 8; // Adreno 690 (8 SP / 8 CCU)
+     if (st && st->_devInfo.gpu_core_count) return st->_devInfo.gpu_core_count;
+     if (st && st->_devInfo.chip_id == 0x43050C01u) return 12; // Adreno X1-85 (6 SPs / 12 Apple-equivalent GPU cores)
+     return 8;
+@@ -43277,6 +43295,12 @@
+             const uint64_t hardCap = 5632ULL * 1024ULL * 1024ULL;
+             if (defCap > hardCap) defCap = hardCap;
+ #endif
++        }
++        {
++            NMV2DeviceState *a690St = nm_v2_state(self);
++            if (a690St && a690St->_devInfo.chip_id == 0x06090000u) {
++                defCap = nm_v2_a690_clamp_working_set_bytes(defCap, a690St->_devInfo.va_size);
++            }
+         }
+         const char *env = getenv("NATIVE_METAL_WORKING_SET_MB");
+         if (env && env[0]) {
+@@ -43369,9 +43393,9 @@
+ }
+ - (NSUInteger)maxBufferLength {
+     NMV2DeviceState *st = nm_v2_state(self);
+-    return (st && st->_devInfo.max_bo_bytes)
+-        ? (NSUInteger)st->_devInfo.max_bo_bytes
+-        : (512u * 1024u * 1024u);
++    if (st && st->_devInfo.max_bo_bytes) return (NSUInteger)st->_devInfo.max_bo_bytes;
++    if (st && st->_devInfo.chip_id == 0x06090000u) return (256u * 1024u * 1024u);
++    return (512u * 1024u * 1024u);
+ }
+ - (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(1024, 1024, 64); }
+ - (NSUInteger)maxThreadgroupMemoryLength { return 32768; }

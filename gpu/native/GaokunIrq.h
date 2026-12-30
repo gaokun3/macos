@@ -22,6 +22,12 @@ struct Events {
     ArmSmmu4KIo gpu, gmu;
     Route line[lineCount];
     uint32_t installed, failed, masked, first, seen, completed, stopping;
+    void (*onFault)(void *) = nullptr;
+    void *onFaultCtx = nullptr;
+    void (*delayUs)(unsigned) = nullptr;
+    bool pollFence = false;
+    uint32_t fencePolls = 0, fenceTimeouts = 0;
+    uint32_t emptyIrqs = 0, emptyStreak = 0, fatalStatus = 0;
 };
 bool faulted(const Events &);
 void stopEvents(Events &);

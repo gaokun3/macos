@@ -9,10 +9,10 @@ struct GaokunPanelHandoff {
     uint32_t phase;
     char result[96];
     bool verified;
-    void request(bool allow) {
+    bool request(bool allow) {
         uint32_t from = allow ? Idle : Requested;
-        __atomic_compare_exchange_n(&phase, &from, allow ? Requested : Idle,
-                                    false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+        return __atomic_compare_exchange_n(&phase, &from, allow ? Requested : Idle,
+                                           false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
     }
     bool claim(int contacts, bool pending) {
         if (contacts || pending || __atomic_load_n(&phase, __ATOMIC_RELAXED) != Requested)
@@ -76,11 +76,20 @@ struct GaokunTouchStats {
 #if GK3_NATIVE_TOUCH
     uint32_t bound,peak,palms,bus,checksum,rawOk,rawUs,fwReset;
     uint32_t missingHeader,torn,realigned,guardReads,recoveries,dupes,irqLatch;
+    uint32_t offlineRecoveries,prio;
+    uint32_t idleEnabled,idleState,idleCmds,idleFrames,idleCmdErrors,idleMisses,idleFallbacks;
+    uint32_t idleExitCmds,resetDrained;
+    uint32_t stylusNoiseHits,stylusNoisePeak;
+    uint32_t scanFreq,chargerNoiseFrames,noisePeak;
+    uint32_t fhopEnabled,fhopCmds,fhopAcks,fhopErrors;
     uint32_t filterHz,timedScans;
     uint32_t noHdrZero,noHdrOnes,noHdrShifted,noHdrOther,lastBadHdr,lastShiftOff;
     uint32_t rateCmd,rateOk,rateZero,rateHeader,rateTorn,rateError;
     uint32_t rateRecovery,ratePending,rateProbe,rateArm,rateAttempts,rateBlank;
     uint32_t rateWindowUs,rateLeft,rateRight,rateFetch;
+    uint32_t panelPitch,palmFullRej,palmFanRej;
+    uint32_t spiHz,spiClkMode,spiSclkHz,spiClkCfg;
+    uint32_t irqMode,irqFired,irqSpurious,irqStorm,irqForeignPin;
 #endif
     static void bump(uint32_t &n) { __atomic_fetch_add(&n, 1U, __ATOMIC_RELAXED); }
     static uint32_t get(const uint32_t &n) { return __atomic_load_n(&n, __ATOMIC_RELAXED); }

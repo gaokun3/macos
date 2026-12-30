@@ -38,30 +38,31 @@ static bool pair(const ArmSmmu4KIo &io, unsigned lo, uint64_t &out) {
     return true;
 }
 
-static bool accessible(const Platform &p) {
-    uint32_t status, fence;
+static bool accessible(const Platform &p, bool needGx = true) {
+    uint32_t status = 0, fence = 0;
     return p.held && p.clocksAllowed && p.gpuAllowed && !faulted(p.events) &&
            p.device && p.device->step == Step::CpVerified && !p.device->poisoned &&
            p.device->retain && p.device->gx.gx_on && p.rsc.stage == Rsc::Ready &&
            !p.device->owner.healthy(p.device->owner.cookie) &&
-           word(p.io[2], power, status) && !(status & gxOff) &&
-           word(p.io[2], ahbFence, fence) && !fence && !faulted(p.events);
+           (!needGx || (word(p.io[2], power, status) && !(status & gxOff) &&
+                        word(p.io[2], ahbFence, fence) && !fence)) &&
+           !faulted(p.events);
 }
 
 static unsigned readCounters(const Platform &p, Counters &sample, bool includeCP=true) {
     const auto &gmu = p.io[2];
     const auto &gpu = p.io[7];
-    if (!accessible(p)) return 1;
+    if (!accessible(p, includeCP)) return 1;
     uint32_t enable, select;
     // GaokunGx programs CP0=PERF_CP_ALWAYS_COUNT and XOCLK0=GPU busy.
     if (!word(gmu, countEnable, enable) || !(enable & 1) ||
         !word(gmu, countSelect, select) || (select & 0xff) != 0x20) return 2;
-    if (!accessible(p)) return 1;
+    if (!accessible(p, includeCP)) return 1;
     if (includeCP && (!word(gpu, cpControl, enable) || !(enable & 1) ||
         !word(gpu, cpSelect, select) || select != 0)) return 3;
     uint64_t before, after;
     if (!pair(gmu, alwaysLo, before) || !pair(gmu, busyLo, sample.busy)) return 4;
-    if (!accessible(p)) return 1;
+    if (!accessible(p, includeCP)) return 1;
     if (includeCP && __atomic_load_n(&gaokun_table_fences[0], __ATOMIC_ACQUIRE)) {
         auto *s = __atomic_load_n(&published, __ATOMIC_ACQUIRE);
         // Bracket the CP read with the independent, GPU-written reset
@@ -86,7 +87,7 @@ static unsigned readCounters(const Platform &p, Counters &sample, bool includeCP
         if (!sample.confirmsReset(second)) return 4;
     } else if (includeCP && !pair(gpu, cpLo, sample.cp)) return 4;
     if (!pair(gmu, alwaysLo, after)) return 4;
-    if (!accessible(p)) return 1;
+    if (!accessible(p, includeCP)) return 1;
     // 19.2 MHz. Discard a window stretched past 1 ms by preemption.
     if (!before || after <= before || after - before > 19200) return 5;
     sample.skew = after - before;
@@ -104,7 +105,7 @@ extern "C" unsigned gaokun_gpu_telemetry(char (*rows)[96],bool control) {
     unsigned mask = gaokun_gpuss_temperature(&peak);
     gaokun::telemetry::Counters v{};
     uint64_t start = mach_absolute_time();
-    unsigned rc = gaokun::telemetry::readCounters(*s->platform, v);
+    unsigned rc = gaokun::telemetry::readCounters(*s->platform, v, !gaokun_ifpc_active());
     uint64_t end = mach_absolute_time(), ns = 0, elapsed = 0;
     absolutetime_to_nanoseconds(end - start, &elapsed);
     if (!rc && elapsed > 1000000) rc = 5;

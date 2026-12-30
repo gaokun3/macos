@@ -15,6 +15,7 @@ namespace gaokun {
 namespace {
 int micros(void *, uint64_t *);
 int wait(void *, unsigned);
+void delayIrq(unsigned us) { IODelay(us); }
 int check(void *cookie) {
     auto &p = *static_cast<Platform *>(cookie);
     return !p.held || faulted(p.events) || p.healthy(p.cookie);
@@ -49,6 +50,8 @@ int acquire(void *cookie, const Inputs *inputs, Lease *out) {
     p.events.gpu = p.io[7];
     p.events.attach = armcpu_spi_attach;
     p.events.mask = armcpu_spi_mask;
+    p.events.delayUs = delayIrq;
+    p.events.pollFence = (A690GmuEnableIfpc != 0u);
     p.rsc.io = p.io[6];
     p.rsc.cookie = &p;
     p.rsc.healthy = check;

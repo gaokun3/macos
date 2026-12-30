@@ -1,0 +1,38 @@
+From: LordCasser <35390821+LordCasser@users.noreply.github.com>
+Subject: [PATCH] gaokun3: define HAS_FAST_CNTVCT in BCM2837.h for precise user/system CPU accounting
+
+Upstream UniXNU's macos-perf-strip-dev-overhead.patch adds
+config_skip_precise_user_kernel_time to MACH_DEV (matching iPhoneOS
+MACH_RELEASE). In pexpert/arm64/board_config.h, that makes
+PRECISE_USER_KERNEL_TIME expand to HAS_FAST_CNTVCT. Apple Silicon board
+headers (H13..H17) define HAS_FAST_CNTVCT=1, whereas BCM2837.h left it
+undefined, causing PRECISE_USER_KERNEL_TIME to evaluate to 0.
+
+With PRECISE_USER_KERNEL_TIME=0, recount.c's _fix_time_precision() folds
+all RCT_LVL_KERNEL time (including kernel_task, syscalls, and IRQs) into
+RCT_LVL_USER and zeroes RCT_LVL_KERNEL, so Activity Monitor, top,
+HOST_CPU_LOAD_INFO, and PROCESSOR_CPU_LOAD_INFO permanently report
+0.00% system CPU and kern.precise_user_kernel_time=0.
+
+SC8280XP reads CNTVCT_EL0 directly via architectural MSR with fast 5/4
+shift-add scaling and CPU_COUNTERS_BASE=[ ] (zero Apple PMC MSRs). Define
+HAS_FAST_CNTVCT=1 in BCM2837.h (matching H13..H17 and config/MASTER) so
+PRECISE_USER_KERNEL_TIME=1 in both DEVELOPMENT and RELEASE builds with
+zero boot-args growth and zero KEXT ABI change.
+
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -28,6 +28,13 @@
+  * TLBI instructions remain gated by ID_AA64ISAR0_EL1.TLB at pmap_bootstrap.
+  */
+ #define __ARM_RANGE_TLBI__        1
++/*
++ * SC8280XP reads CNTVCT_EL0 directly via architectural MSR (no MMIO), so keep
++ * PRECISE_USER_KERNEL_TIME=1 (matching Apple Silicon H13..H17 and MacOSX) so
++ * recount splits real system/kernel vs user CPU ticks instead of folding all
++ * kernel_task and syscall time into CPU_STATE_USER.
++ */
++#define HAS_FAST_CNTVCT           1
+
+ /* Native ARMv8.1+ targets select PAN explicitly; the original A53 target has none. */
+ #if defined(XNU_NATIVE_PAN) && XNU_NATIVE_PAN

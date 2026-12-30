@@ -42,10 +42,16 @@ def main() -> None:
                     help="build a separate 26C62 AKS development candidate without deploying it")
     ap.add_argument("--assertions", action="store_true",
                     help="keep XNU MACH_ASSERT, proc_ref_debug, and IOASSERT enabled (diagnostic DEVELOPMENT build)")
+    ap.add_argument("--iris-arp-check",action="store_true",help="add a root-only one-shot memory ownership test")
+    ap.add_argument("--iris-encode","--iris-avc",dest="iris_avc", action="store_true", help="enable the Gen1 H.264 and HEVC VideoToolbox encoders")
     args = ap.parse_args()
     bt_tty = os.environ.get("GK3_BT_TTY") == "1"
     if bt_tty and (args.package_only or args.variant not in (None, "stable")):
         ap.error("GK3_BT_TTY=1 requires a full stable board build")
+    if args.iris_avc and (not args.iris_vt or args.iris_arp_check):
+        ap.error("--iris-avc requires --iris-vt and excludes --iris-arp-check")
+    if args.iris_arp_check and not args.iris_vt:
+        ap.error("--iris-arp-check requires --iris-vt")
     if args.assertions and args.package_only:
         ap.error("--assertions requires building the kernel")
     if args.system_keychain and (args.package_only or args.variant not in (None, "stable")
@@ -62,6 +68,10 @@ def main() -> None:
         dev_args = ["--variant", args.variant] if args.variant else []
         if args.iris_vt:
             dev_args.append("--iris-vt")
+        if args.iris_avc:
+            dev_args.append("--iris-avc")
+        if args.iris_arp_check:
+            dev_args.append("--iris-arp-check")
         if args.assertions:
             dev_args.append("--assertions")
         if args.system_keychain:

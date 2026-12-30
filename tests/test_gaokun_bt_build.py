@@ -131,6 +131,7 @@ class BluetoothBuild(unittest.TestCase):
             ("gk_runtime.c", "bsd/DEVELOPMENT/bsd_init.o.json"),
             ("qbt_tty.c", "bsd/DEVELOPMENT/bsd_init.o.json"),
             ("GaokunBacklightSysctl.c", "bsd/DEVELOPMENT/bsd_init.o.json"),
+            ("GaokunTelemetrySysctl.c", "bsd/DEVELOPMENT/bsd_init.o.json"),
             ("other.c", "osfmk/DEVELOPMENT/startup.o.json"),
             ("other.cpp", "iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"),
         ):

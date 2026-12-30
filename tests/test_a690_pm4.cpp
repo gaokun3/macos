@@ -696,7 +696,416 @@ void test_unaligned_linear_rows_a2d() {
 
 } // namespace
 
+
+static unsigned count_pkt7_op(const uint32_t *words, uint32_t word_count, uint32_t op) {
+    unsigned n = 0u;
+    uint32_t i = 0u;
+    while (i < word_count) {
+        const uint32_t w = words[i];
+        const uint32_t type = w >> 28u;
+        if (type == 7u) {
+            const uint32_t cnt = w & 0x7FFFu;
+            const uint32_t pkt_op = (w >> 16u) & 0x7Fu;
+            if (pkt_op == op) ++n;
+            i += 1u + cnt;
+        } else if (type == 4u) {
+            const uint32_t cnt = w & 0x7Fu;
+            i += 1u + cnt;
+        } else {
+            ++i;
+        }
+    }
+    return n;
+}
+
+static void test_a690_msaa4x_gmem_resolve() {
+    auto run_msaa = [](uint32_t sample_count, uint32_t emit_flags) {
+        constexpr uint64_t as_gen = 91u;
+        constexpr uint32_t W = 512u, H = 512u;
+        std::vector<NmResourceDescriptor> ress = {
+            make_res(1u, NM_RES_TEXTURE_2D, 0x0000000110000000ULL, W * H * 4u * sample_count, as_gen),
+            make_res(2u, NM_RES_SHADER_BINARY, 0x0000000120000000ULL, 4096u, as_gen),
+            make_res(3u, NM_RES_SHADER_BINARY, 0x0000000120004000ULL, 4096u, as_gen),
+        };
+        std::vector<uint8_t> pay;
+        auto push_pod = [&](const auto &v) -> std::pair<uint32_t, uint32_t> {
+            while (pay.size() % 8u != 0u) pay.push_back(0u);
+            const uint32_t off = static_cast<uint32_t>(pay.size());
+            const auto *b = reinterpret_cast<const uint8_t *>(&v);
+            pay.insert(pay.end(), b, b + sizeof(v));
+            return {off, static_cast<uint32_t>(sizeof(v))};
+        };
+
+        NmRenderPassBeginPayload rp{};
+        rp.render_width = W;
+        rp.render_height = H;
+        rp.color_count = 1u;
+        rp.has_depth_stencil = 1u;
+        rp.sample_count = sample_count;
+        rp.render_mode = NM_RENDER_MODE_GMEM;
+        rp.colors[0].va = ress[0].gpu_addr.va;
+        rp.colors[0].stride_bytes = W * 4u * sample_count;
+        rp.colors[0].size_bytes = W * H * 4u * sample_count;
+        rp.colors[0].width = W;
+        rp.colors[0].height = H;
+        rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+        rp.colors[0].layout = NM_LAYOUT_LINEAR;
+        rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
+        rp.colors[0].store_action = NM_STORE_ACTION_STORE;
+        rp.colors[0].sample_count = sample_count;
+
+        rp.depth_stencil.va = 0ULL; // memoryless MSAA depth stays on-chip in 4 MiB GMEM
+        rp.depth_stencil.stride_bytes = W * 4u * sample_count;
+        rp.depth_stencil.size_bytes = W * H * 4u * sample_count;
+        rp.depth_stencil.width = W;
+        rp.depth_stencil.height = H;
+        rp.depth_stencil.pixel_format = NM_FMT_DEPTH32_FLOAT;
+        rp.depth_stencil.layout = NM_LAYOUT_LINEAR;
+        rp.depth_stencil.load_action = NM_LOAD_ACTION_CLEAR;
+        rp.depth_stencil.store_action = NM_STORE_ACTION_DONT_CARE;
+        rp.depth_stencil.sample_count = sample_count;
+        rp.depth_stencil.clear_value[0] = kClearOne;
+        auto [rp_off, rp_sz] = push_pod(rp);
+
+        NmRenderPipelinePayload pso{};
+        pso.vs_va = ress[1].gpu_addr.va;
+        pso.fs_va = ress[2].gpu_addr.va;
+        pso.vs_instrlen = 1u;
+        pso.fs_instrlen = 1u;
+        pso.vs_constlen_vec4s = 4u;
+        pso.fs_constlen_vec4s = 4u;
+        pso.vs_full_regs = 4u;
+        pso.fs_full_regs = 4u;
+        pso.vpc_stride = 4u;
+        pso.pos_loc = 0u;
+        pso.psize_loc = 255u;
+        pso.vs_out_count = 1u;
+        pso.vfd_vertex_regid = 0xFCu;
+        pso.vfd_instance_regid = 0xFCu;
+        pso.ps_ij_persp_pixel_regid = 0xFCu;
+        pso.ps_output_regid = 0u;
+        pso.color_write_mask = 0xFu;
+        pso.sample_count = sample_count;
+        pso.mrt0_format = NM_FMT_BGRA8_UNORM;
+        auto [pso_off, pso_sz] = push_pod(pso);
+
+        std::vector<NmCommandRecord> cmds;
+        NmCommandRecord bp{};
+        bp.opcode = NM_CMD_BEGIN_PASS;
+        bp.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
+        bp.pass_id = 1u;
+        bp.resource_start = 0u;
+        bp.resource_count = 1u;
+        bp.payload_offset = rp_off;
+        bp.payload_bytes = rp_sz;
+        bp.inline_args[0] = 1u;
+        bp.inline_args[1] = 1u;
+        cmds.push_back(bp);
+
+        NmCommandRecord bind{};
+        bind.opcode = NM_CMD_BIND_RENDER_PIPELINE;
+        bind.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
+        bind.pass_id = 1u;
+        bind.resource_start = 1u;
+        bind.resource_count = 2u;
+        bind.payload_offset = pso_off;
+        bind.payload_bytes = pso_sz;
+        cmds.push_back(bind);
+
+        NmCommandRecord drw{};
+        drw.opcode = NM_CMD_DRAW_PRIMITIVES;
+        drw.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
+        drw.pass_id = 1u;
+        drw.inline_args[0] = NM_PRIM_TRIANGLE_LIST;
+        drw.inline_args[1] = (3ULL << 32u);
+        drw.inline_args[2] = 1ULL;
+        cmds.push_back(drw);
+
+        NmCommandRecord ep{};
+        ep.opcode = NM_CMD_END_PASS;
+        ep.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT;
+        ep.pass_id = 1u;
+        ep.inline_args[0] = 1u;
+        cmds.push_back(ep);
+
+        auto blob = build_batch(as_gen, cmds, ress, pay);
+
+        NmPm4EmitConfig cfg{};
+        cfg.max_dwords_per_ib = 65536u;
+        cfg.max_bo_refs_per_ib = 256u;
+        cfg.max_relocs_per_ib = 1024u;
+        cfg.max_segments = 128u;
+        cfg.chip_id = 0x06090000u;
+        cfg.flags = NM_PM4_EMIT_FLAG_NO_RELOC_TABLES | emit_flags;
+
+        nm_pm4_a740_reset_pass_emit_stats();
+        NmPm4SegmentedResult res{};
+        const NmEmitStatus est = nm_pm4_a740_emit_batch(blob.data(), blob.size(), as_gen, &cfg, &res);
+        assert(est == NM_EMIT_OK);
+        NmPm4PassEmitStats st{};
+        nm_pm4_a740_get_pass_emit_stats(&st);
+        assert(st.gmem_emitted == 1u && st.sysmem_emitted == 0u);
+        assert(nm_pm4_a740_get_msaa_gmem_emitted() == 1u);
+        nm_pm4_a740_result_free(&res);
+    };
+
+    run_msaa(2u, 0u);
+    run_msaa(4u, 0u);
+    run_msaa(4u, NM_PM4_EMIT_FLAG_PREFER_GMEM_1X);
+    std::printf("PASS test_a690_msaa4x_gmem_resolve (MSAA 2x/4x GMEM, default & M9)\n");
+}
+
+static void test_a690_indirect_draw_gmem() {
+    auto run_indirect = [](bool indexed) {
+        constexpr uint64_t as_gen = 92u;
+        constexpr uint32_t W = 512u, H = 512u;
+        std::vector<NmResourceDescriptor> ress = {
+            make_res(1u, NM_RES_TEXTURE_2D, 0x0000000110000000ULL, W * H * 4u, as_gen),
+            make_res(2u, NM_RES_TEXTURE_2D, 0x0000000111000000ULL, W * H * 4u, as_gen),
+            make_res(3u, NM_RES_SHADER_BINARY, 0x0000000120000000ULL, 4096u, as_gen),
+            make_res(4u, NM_RES_SHADER_BINARY, 0x0000000120004000ULL, 4096u, as_gen),
+            make_res(5u, NM_RES_BUFFER, 0x0000000130000000ULL, 4096u, as_gen),
+            make_res(6u, NM_RES_BUFFER, 0x0000000130004000ULL, 4096u, as_gen),
+        };
+        std::vector<uint8_t> pay;
+        auto push_pod = [&](const auto &v) -> std::pair<uint32_t, uint32_t> {
+            while (pay.size() % 8u != 0u) pay.push_back(0u);
+            const uint32_t off = static_cast<uint32_t>(pay.size());
+            const auto *b = reinterpret_cast<const uint8_t *>(&v);
+            pay.insert(pay.end(), b, b + sizeof(v));
+            return {off, static_cast<uint32_t>(sizeof(v))};
+        };
+
+        NmRenderPassBeginPayload rp{};
+        rp.render_width = W;
+        rp.render_height = H;
+        rp.color_count = 1u;
+        rp.has_depth_stencil = 1u;
+        rp.sample_count = 1u;
+        rp.render_mode = NM_RENDER_MODE_GMEM;
+        rp.colors[0].va = ress[0].gpu_addr.va;
+        rp.colors[0].stride_bytes = W * 4u;
+        rp.colors[0].size_bytes = W * H * 4u;
+        rp.colors[0].width = W;
+        rp.colors[0].height = H;
+        rp.colors[0].pixel_format = NM_FMT_BGRA8_UNORM;
+        rp.colors[0].layout = NM_LAYOUT_LINEAR;
+        rp.colors[0].load_action = NM_LOAD_ACTION_CLEAR;
+        rp.colors[0].store_action = NM_STORE_ACTION_STORE;
+        rp.colors[0].sample_count = 1u;
+
+        rp.depth_stencil.va = ress[1].gpu_addr.va;
+        rp.depth_stencil.stride_bytes = W * 4u;
+        rp.depth_stencil.size_bytes = W * H * 4u;
+        rp.depth_stencil.width = W;
+        rp.depth_stencil.height = H;
+        rp.depth_stencil.pixel_format = NM_FMT_DEPTH32_FLOAT;
+        rp.depth_stencil.layout = NM_LAYOUT_LINEAR;
+        rp.depth_stencil.load_action = NM_LOAD_ACTION_CLEAR;
+        rp.depth_stencil.store_action = NM_STORE_ACTION_DONT_CARE;
+        rp.depth_stencil.sample_count = 1u;
+        rp.depth_stencil.clear_value[0] = kClearOne;
+        auto [rp_off, rp_sz] = push_pod(rp);
+
+        NmRenderPipelinePayload pso{};
+        pso.vs_va = ress[2].gpu_addr.va;
+        pso.fs_va = ress[3].gpu_addr.va;
+        pso.vs_instrlen = 1u;
+        pso.fs_instrlen = 1u;
+        pso.vs_constlen_vec4s = 4u;
+        pso.fs_constlen_vec4s = 4u;
+        pso.vs_full_regs = 4u;
+        pso.fs_full_regs = 4u;
+        pso.vpc_stride = 4u;
+        pso.pos_loc = 0u;
+        pso.psize_loc = 255u;
+        pso.vs_out_count = 1u;
+        pso.vfd_vertex_regid = 0xFCu;
+        pso.vfd_instance_regid = 0xFCu;
+        pso.ps_ij_persp_pixel_regid = 0xFCu;
+        pso.ps_output_regid = 0u;
+        pso.color_write_mask = 0xFu;
+        pso.sample_count = 1u;
+        pso.mrt0_format = NM_FMT_BGRA8_UNORM;
+        auto [pso_off, pso_sz] = push_pod(pso);
+
+        std::vector<NmCommandRecord> cmds;
+        NmCommandRecord bp{};
+        bp.opcode = NM_CMD_BEGIN_PASS;
+        bp.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
+        bp.pass_id = 1u;
+        bp.resource_start = 0u;
+        bp.resource_count = 2u;
+        bp.payload_offset = rp_off;
+        bp.payload_bytes = rp_sz;
+        bp.inline_args[0] = 1u;
+        bp.inline_args[1] = 1u;
+        cmds.push_back(bp);
+
+        NmCommandRecord bind{};
+        bind.opcode = NM_CMD_BIND_RENDER_PIPELINE;
+        bind.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
+        bind.pass_id = 1u;
+        bind.resource_start = 2u;
+        bind.resource_count = 2u;
+        bind.payload_offset = pso_off;
+        bind.payload_bytes = pso_sz;
+        cmds.push_back(bind);
+
+        NmCommandRecord drw{};
+        drw.flags = NM_CMD_FLAG_IN_UNSPLITTABLE_PASS;
+        drw.pass_id = 1u;
+        if (!indexed) {
+            drw.opcode = NM_CMD_DRAW_PRIMITIVES_INDIRECT;
+            drw.resource_start = 4u;
+            drw.resource_count = 1u;
+            drw.inline_args[0] = ress[4].gpu_addr.va;
+            drw.inline_args[1] = uint64_t(NM_PRIM_TRIANGLE_LIST) | (1ULL << 32u);
+            drw.inline_args[2] = 16ULL;
+        } else {
+            drw.opcode = NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT;
+            drw.resource_start = 4u;
+            drw.resource_count = 2u;
+            drw.inline_args[0] = ress[5].gpu_addr.va;
+            drw.inline_args[1] = ress[4].gpu_addr.va;
+            drw.inline_args[2] = uint64_t(NM_PRIM_TRIANGLE_LIST) | (uint64_t(NM_INDEX_TYPE_UINT32) << 32u);
+            drw.inline_args[3] = 1024ULL | (1ULL << 32u);
+            drw.inline_args[4] = 20ULL;
+        }
+        cmds.push_back(drw);
+
+        NmCommandRecord ep{};
+        ep.opcode = NM_CMD_END_PASS;
+        ep.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT;
+        ep.pass_id = 1u;
+        ep.inline_args[0] = 1u;
+        cmds.push_back(ep);
+
+        auto blob = build_batch(as_gen, cmds, ress, pay);
+
+        NmPm4EmitConfig cfg{};
+        cfg.max_dwords_per_ib = 65536u;
+        cfg.max_bo_refs_per_ib = 256u;
+        cfg.max_relocs_per_ib = 1024u;
+        cfg.max_segments = 128u;
+        cfg.chip_id = 0x06090000u;
+        cfg.flags = NM_PM4_EMIT_FLAG_NO_RELOC_TABLES | NM_PM4_EMIT_FLAG_PREFER_GMEM_1X;
+
+        nm_pm4_a740_reset_pass_emit_stats();
+        NmPm4SegmentedResult res{};
+        const NmEmitStatus est = nm_pm4_a740_emit_batch(blob.data(), blob.size(), as_gen, &cfg, &res);
+        assert(est == NM_EMIT_OK);
+        NmPm4PassEmitStats st{};
+        nm_pm4_a740_get_pass_emit_stats(&st);
+        assert(st.gmem_emitted == 1u && st.sysmem_emitted == 0u);
+        assert(count_pkt7_op(res.words, res.word_count, 0x13u) >= 1u); // CP_WAIT_FOR_ME in IB1
+        assert(count_pkt7_op(res.words, res.word_count, 0x2Au) >= 1u); // CP_DRAW_INDIRECT_MULTI
+        nm_pm4_a740_result_free(&res);
+    };
+
+    run_indirect(false);
+    run_indirect(true);
+    std::printf("PASS test_a690_indirect_draw_gmem (non-indexed & indexed indirect draw in 4 MiB GMEM)\n");
+}
+
+
+static void test_a690_mismatched_offset_copybuf_a2d() {
+    auto run_copy_buf = [](uint64_t src_va, uint64_t dst_va, uint64_t bytes) {
+        constexpr uint64_t as_gen = 93u;
+        const std::vector<NmResourceDescriptor> ress = {
+            make_res(1u, NM_RES_BUFFER, src_va & ~4095ULL, bytes + 4096u, as_gen),
+            make_res(2u, NM_RES_BUFFER, dst_va & ~4095ULL, bytes + 4096u, as_gen),
+        };
+        NmCommandRecord c{};
+        c.opcode = NM_CMD_BLIT_COPY_BUFFER;
+        c.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT;
+        c.resource_start = 0u;
+        c.resource_count = 2u;
+        c.inline_args[0] = src_va;
+        c.inline_args[1] = dst_va;
+        c.inline_args[2] = bytes;
+        auto blob = build_batch(as_gen, {c}, ress, {});
+        NmPm4EmitConfig cfg{};
+        cfg.max_dwords_per_ib = 65536u;
+        cfg.max_bo_refs_per_ib = 64u;
+        cfg.max_relocs_per_ib = 256u;
+        cfg.max_segments = 16u;
+        cfg.chip_id = 0x06090000u;
+        cfg.flags = NM_PM4_EMIT_FLAG_NO_RELOC_TABLES;
+        NmPm4SegmentedResult out{};
+        assert(nm_pm4_a740_emit_batch(blob.data(), blob.size(), as_gen, &cfg, &out) == NM_EMIT_OK);
+        return out;
+    };
+
+    // Disjoint 4B-aligned buffers with mismatched mod-64 offsets (4 vs 60) -> A2D CP_BLIT (0x2C), no CP_MEMCPY (0x75)
+    {
+        auto out = run_copy_buf(0x20000004ULL, 0x3000003CULL, 65548ULL);
+        assert(count_pkt7_op(out.words, out.word_count, 0x2Cu) >= 2u);
+        assert(count_pkt7_op(out.words, out.word_count, 0x75u) == 0u);
+        nm_pm4_a740_result_free(&out);
+    }
+    // Opt-out via NATIVE_METAL_DISABLE_A690_LINEAR_A2D=1 -> reverts to CP_MEMCPY
+    {
+        setenv("NATIVE_METAL_DISABLE_A690_LINEAR_A2D", "1", 1);
+        auto out = run_copy_buf(0x20000004ULL, 0x3000003CULL, 65548ULL);
+        unsetenv("NATIVE_METAL_DISABLE_A690_LINEAR_A2D");
+        assert(count_pkt7_op(out.words, out.word_count, 0x2Cu) == 0u);
+        assert(count_pkt7_op(out.words, out.word_count, 0x75u) >= 1u);
+        nm_pm4_a740_result_free(&out);
+    }
+    std::printf("PASS test_a690_mismatched_offset_copybuf_a2d (A2D interleaved CopyBuf + opt-out)\n");
+}
+
+static void test_wave4_packets() {
+    constexpr uint64_t gen = 94, va = 0x20000000;
+    const auto bo = make_res(1, NM_RES_BUFFER, va, 4096, gen);
+    NmPm4EmitConfig cfg{};
+    cfg.max_dwords_per_ib = 65536;
+    cfg.max_bo_refs_per_ib = 64;
+    cfg.max_relocs_per_ib = 256;
+    cfg.max_segments = 16;
+    cfg.chip_id = 0x06090000;
+    cfg.flags = NM_PM4_EMIT_FLAG_NO_RELOC_TABLES;
+    NmCommandRecord cmd{};
+    cmd.resource_count = 1;
+    cmd.flags = NM_CMD_FLAG_SAFE_SPLIT_POINT;
+    NmPm4SegmentedResult out{};
+    auto emit = [&]() {
+        auto bytes = build_batch(gen, {cmd}, {bo}, {});
+        return nm_pm4_a740_emit_batch(bytes.data(), bytes.size(), gen, &cfg, &out);
+    };
+    cmd.opcode = NM_CMD_BLIT_FILL_BUFFER;
+    cmd.inline_args[0] = va;
+    cmd.inline_args[1] = 256;
+    cmd.inline_args[2] = 0xbabababa;
+    assert(emit() == NM_EMIT_OK);
+    assert(count_pkt7_op(out.words, out.word_count, 0x2c) == 1);
+    nm_pm4_a740_result_free(&out);
+    cmd.inline_args[0] += 4;
+    assert(emit() == NM_EMIT_OK);
+    assert(!count_pkt7_op(out.words, out.word_count, 0x2c));
+    nm_pm4_a740_result_free(&out);
+    cmd.opcode = NM_CMD_WRITE_TIMESTAMP;
+    cmd.inline_args[1] = cmd.inline_args[2] = 0;
+    assert(emit() == NM_EMIT_ERR_INVALID_ALIGNMENT);
+    nm_pm4_a740_result_free(&out);
+    cmd.inline_args[0] = va + 8;
+    assert(emit() == NM_EMIT_OK);
+    assert(count_pkt7_op(out.words, out.word_count, 0x3e) == 1);
+    bool found = false;
+    for (size_t i = 2; i + 3 < out.word_count; ++i) {
+        auto op = [&](size_t j) { return (out.words[j] >> 16) & 127; };
+        if (op(i) == 0x3e && (out.words[i+1] & 0x3ffff) == 0x980 &&
+            out.words[i+2] == va + 8 && out.words[i+3] == 0)
+            found = op(i-2) == 0x26 && op(i-1) == 0x13;
+    }
+    assert(found);
+    nm_pm4_a740_result_free(&out);
+    std::puts("PASS A690 ordered timestamps + aligned fills");
+}
+
 int main() {
+    test_wave4_packets();
     test_fc_cap_512_boundary();
     test_clear_depth_direction_guard();
     test_gmem_full_batch_lrz();
@@ -704,6 +1113,9 @@ int main() {
     test_compute_bindless(128, false);
     test_compute_bindless(264, true);
     test_unaligned_linear_rows_a2d();
+    test_a690_mismatched_offset_copybuf_a2d();
+    test_a690_msaa4x_gmem_resolve();
+    test_a690_indirect_draw_gmem();
     std::printf("ALL A690 PM4 TESTS PASSED!\n");
     return 0;
 }

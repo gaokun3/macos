@@ -48,12 +48,16 @@ static bool digest_picture(CVPixelBufferRef b, struct Frame *f)
     return ok;
 }
 
-static bool idle_snapshot(struct GkVtStats *s) {
+static bool idle_snapshot(struct GkVtStats *s, bool before) {
     for (unsigned i=0;i<80;++i) {
         char text[512]={0};
         size_t n=sizeof(text);
         if (sysctlbyname("kern.gaokun_vt_info",text,&n,NULL,0) || !n || n>sizeof(text) ||
-            text[n-1] || !gk_stats_parse(text,s) || !s->up || s->fault || s->result) return false;
+            text[n-1] || !gk_stats_parse(text,s) || !s->up || s->fault) return false;
+        if (s->result) {
+            if (!before || !gk_stats_can_start(s)) return false;
+            if (i>=10) return true; // let the one-second thermal backoff expire
+        }
         if (gk_stats_idle(s)) return true;
         usleep(100000);
     }

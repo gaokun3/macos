@@ -4,7 +4,12 @@
 // iris_hfi_gen1_command.c and iris_hfi_gen1_response.c.
 #include "GaokunIrisLive.h"
 #include "GaokunVideoDecode.h"
+#ifdef GK3_IRIS_AVC
+#include "GaokunAvcLive.h"
+#endif
 #include <sys/errno.h>
+
+extern "C" __attribute__((weak)) void gk_iris_notify_media_burst(void) {}
 
 namespace {
 using Session = qcom_iris_session;
@@ -16,8 +21,14 @@ constexpr qcom_iris_buffer inputTypes[]={QcomIrisBufPersist,QcomIrisBufBin,QcomI
 
 bool valid(const Session *s) {
     return s && s->ops && s->ops->send && s->ops->allocate && s->ops->release &&
-           s->ops->wait && s->ops->signal && s->session_id && !s->encoder &&
-           (s->codec==QcomIrisCodecH264 || s->codec==QcomIrisCodecHevc) && s->num_vpp_pipe==4;
+           s->ops->wait && s->ops->signal && s->session_id &&
+#ifdef GK3_IRIS_AVC
+           (!s->encoder || s->codec==QcomIrisCodecH264 || s->codec==QcomIrisCodecHevc) &&
+#else
+           !s->encoder &&
+#endif
+           (s->codec==QcomIrisCodecH264 || s->codec==QcomIrisCodecHevc ||
+            s->codec==QcomIrisCodecVp9) && s->num_vpp_pipe==4;
 }
 int fail(Session *s,uint32_t error) {
     qcom_iris_session_fail(s,error);
@@ -192,7 +203,7 @@ int notify(Session *s) {
     info.output_min_count=s->output_min_count;
     info.bit_depth=ten ? Depth10 : Depth8;
     info.profile=g.profile;info.level=g.level;info.color_info=g.color;
-    info.supported=g.progressive && (!ten || s->codec==QcomIrisCodecHevc) && info.output_size &&
+    info.supported=g.progressive && (!ten || s->codec!=QcomIrisCodecH264) && info.output_size &&
                    info.output_min_count && info.output_min_count<=32;
     if (s->ops->settings_change) s->ops->settings_change(s->ops->context,s,&info);
     return info.supported ? 0 : -ENOTSUP;
@@ -211,12 +222,30 @@ int queue(Session *s,bool in,uint32_t index,uint64_t addr,uint32_t size,uint32_t
     }
     auto c=channel(s);
     gk_gen1_buffer b{in ? QcomIrisBufInput : QcomIrisBufOutput,index,uint32_t(addr),size,offset,bytes,timestamp};
+#ifdef GK3_IRIS_AVC
+    if (s->encoder && (s->g1.encFlushed || !s->g1.arp || !size ||
+        (in ? (size<s->g1.encRaw || bytes!=s->src_width*s->src_height*3/2) : size<s->g1.encCapacity))) return -EINVAL;
+    const int rc=s->encoder ? gk_avc_buffer(&c,&b) : gk_gen1_queue(&c,&b);
+    if (s->encoder && in && !rc) gk_avc_add(GkAvcSubmitted,1);
+#else
     const int rc=gk_gen1_queue(&c,&b);
-    if (!rc) slot={b.address,size,timestamp};
+#endif
+    if (!rc) {
+        slot={b.address,size,timestamp};
+        if (in) {
+            ++s->g1.queued_frames;
+            const uint32_t avail=UINT32_MAX-s->g1.queued_bytes;
+            s->g1.queued_bytes+=bytes<avail ? bytes : avail;
+            if (bytes>s->g1.queued_peak_bytes) s->g1.queued_peak_bytes=bytes;
+        }
+    }
     return rc;
 }
 } // namespace
 
+#ifdef GK3_IRIS_AVC
+#include "GaokunAvcSession.inc"
+#endif
 namespace {
 int unset(void *ctx,const void *packet,uint32_t length) {
     return submit(static_cast<Session *>(ctx),packet,length,HFI_MSG_SESSION_RELEASE_BUFFERS);
@@ -254,6 +283,9 @@ int replyInput(Session *s,const uint32_t *p,uint32_t size) {
     f.device_addr=slot.iova;
     f.timestamp=slot.timestamp;
     f.error=b.shdr.error_type!=0;
+#ifdef GK3_IRIS_AVC
+    if (s->encoder && !f.error && !s->g1.flushing && !s->g1.closing) gk_avc_add(GkAvcConsumed,1);
+#endif
     slot={};
     if (s->ops->input_done) s->ops->input_done(s->ops->context,s,&f);
     return f.error ? -EIO : 0;
@@ -315,11 +347,15 @@ int dispatch(Session *s,const uint32_t *p,uint32_t size) {
     case HFI_MSG_EVENT_NOTIFY:
         if (size<sizeof(hfi_msg_event_notify_pkt)) return -EINVAL;
         if (p[3]==HFI_EVENT_SYS_ERROR || p[3]==HFI_EVENT_SESSION_ERROR) return fail(s,p[4]);
-        if (p[3]!=HFI_EVENT_SESSION_SEQUENCE_CHANGED || g.closing) return 0;
+        if (p[3]!=HFI_EVENT_SESSION_SEQUENCE_CHANGED || g.closing || s->encoder) return 0;
         if (const auto rc=change(s,p,size)) return rc;
         return g.flushing ? 0 : notify(s);
     case HFI_MSG_SESSION_EMPTY_BUFFER: return replyInput(s,p,size);
-    case HFI_MSG_SESSION_FILL_BUFFER: return replyPicture(s,p,size);
+    case HFI_MSG_SESSION_FILL_BUFFER:
+#ifdef GK3_IRIS_AVC
+        if (s->encoder) return replyBitstream(s,p,size);
+#endif
+        return replyPicture(s,p,size);
     case HFI_MSG_SESSION_FLUSH:
         if (!g.flushing || size<sizeof(hfi_msg_session_flush_done_pkt) || p[4]!=g.sent_flush) return -EINVAL;
         g.flushing=false;
@@ -357,12 +393,36 @@ extern "C" void qcom_iris_session_handle(Session *s,const void *data) {
 extern "C" int qcom_iris_session_open(Session *s) {
     if (!valid(s) || s->state!=QcomIrisDeinit) return -EINVAL;
     iris_inst inst{s->session_id,DECODER};
-    const auto pkt=session_open_packet(&inst,s->codec==QcomIrisCodecH264 ? HFI_VIDEO_CODEC_H264 : HFI_VIDEO_CODEC_HEVC);
+    const uint32_t codec=s->codec==QcomIrisCodecH264 ? HFI_VIDEO_CODEC_H264 :
+                         s->codec==QcomIrisCodecVp9 ? HFI_VIDEO_CODEC_VP9 : HFI_VIDEO_CODEC_HEVC;
+#ifdef GK3_IRIS_AVC
+    if (s->encoder) {
+        inst.domain=H264_ENCODER;
+        s->caps[QcomIrisCapProfileH264].value=4;
+        s->caps[QcomIrisCapProfileHevc].value=0;
+        s->caps[QcomIrisCapMaxFrameQpHevc].value=0;
+        s->caps[QcomIrisCapBitrate].value=4000000;
+        s->caps[QcomIrisCapGopSize].value=30;
+        s->caps[QcomIrisCapFrameRcEnable].value=1;
+        s->caps[QcomIrisCapBitrateMode].value=QcomIrisBitrateModeCbr;
+        s->caps[QcomIrisCapBitrate].flags=s->caps[QcomIrisCapGopSize].flags=QcomIrisCapDynamic;
+    }
+#endif
+    const auto pkt=session_open_packet(&inst,codec);
     const int rc=submit(s,&pkt,sizeof(pkt),HFI_MSG_SYS_SESSION_INIT);
-    if (!rc) s->state=QcomIrisInit;
+    if (!rc) {
+        s->state=QcomIrisInit;
+#ifdef GK3_IRIS_AVC
+        if (s->encoder) gk_avc_add(GkAvcOpened,1);
+#endif
+        gk_iris_notify_media_burst();
+    }
     return rc;
 }
 extern "C" int qcom_iris_session_set_cap(Session *s,qcom_iris_cap id,int64_t value) {
+#ifdef GK3_IRIS_AVC
+    if (valid(s) && s->encoder) return encCap(s,id,value);
+#endif
     if (!valid(s) || id!=QcomIrisCapOutputOrder || (value!=0 && value!=1) ||
         s->g1.streaming || s->state==QcomIrisError) return -EINVAL;
     s->caps[id].value=value;
@@ -399,6 +459,7 @@ extern "C" int qcom_iris_decoder_start_output(Session *s,uint32_t width,uint32_t
     g.seeking=g.changing=false;
     s->sub_state=0;
     s->state=QcomIrisStreaming;
+    gk_iris_notify_media_burst();
     return 0;
 }
 extern "C" int qcom_iris_session_queue_input(Session *s,uint32_t index,uint64_t addr,uint32_t bytes,
@@ -429,6 +490,9 @@ extern "C" int qcom_iris_decoder_resume(Session *s) {
 extern "C" int qcom_iris_session_stop(Session *s,bool input) {
     if (!valid(s) || s->g1.closing) return -EINVAL;
     auto &g=s->g1;
+#ifdef GK3_IRIS_AVC
+    if (s->encoder) return stopEncoder(s,input);
+#endif
     if (settleFlush(s)) return uncertain(s,0x10001);
     if (!g.streaming) return s->state==QcomIrisInit ? 0 : -EINVAL;
     const bool drc=g.changing && (s->sub_state&QcomIrisSubDrcLast);
@@ -447,6 +511,10 @@ extern "C" int qcom_iris_session_stop(Session *s,bool input) {
         // Keep the Gen1 session alive across a two-port seek. A final
         // close still performs STOP + RELEASE before freeing workspaces.
         s->sub_state &= QcomIrisSubFirstIpsc|QcomIrisSubInputPause|QcomIrisSubDrc|QcomIrisSubDrcLast;
+        g.rate_window_ms=0;
+        g.queued_frames=g.queued_bytes=g.queued_peak_bytes=0;
+        g.measured_fps=g.measured_bps=g.measured_peak_bytes=0;
+        g.rate_measured=false;
         g.seeking=true;
         s->state=QcomIrisInit;
         return 0;
@@ -465,6 +533,15 @@ extern "C" int qcom_iris_session_close(Session *s) {
     int rc=settleFlush(s);
     if (!rc) rc=stopHardware(s);
     if (!rc) rc=command(s,HFI_CMD_SYS_SESSION_END,HFI_MSG_SYS_SESSION_END);
+#ifdef GK3_IRIS_AVC
+    if (s->encoder && !rc) {
+        if (g.arp) {
+            if (!gk_avc_release(s->session_id)) rc=-EIO;
+            else {g.arp=false;gk_avc_add(GkAvcSlots,UINT32_MAX);}
+        }
+        if (!rc) gk_avc_add(GkAvcClosed,1);
+    }
+#endif
     if (rc) uncertain(s,uint32_t(-rc));
     release(s); // unsafe handles transfer to the board quarantine
     s->state=QcomIrisDeinit;

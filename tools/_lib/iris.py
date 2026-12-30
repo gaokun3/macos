@@ -30,7 +30,7 @@ def scm_info(out: Path):
     """Only the capability IDs needed by the Linux PIL + TZMem transports."""
     raw = source("gaokun3/linux", "drivers/firmware/qcom/qcom_scm.h").decode()
     names = ("SVC_INFO", "INFO_IS_CALL_AVAIL", "PIL_PAS_GET_RSCTABLE",
-             "MP_SHM_BRIDGE_ENABLE", "MP_SHM_BRIDGE_DELETE", "MP_SHM_BRIDGE_CREATE")
+             "MP_SHM_BRIDGE_ENABLE", "MP_SHM_BRIDGE_DELETE", "MP_SHM_BRIDGE_CREATE", "MP_ASSIGN")
     lines = [raw.splitlines()[0]]
     for name in names:
         pattern = rf"^#define\s+QCOM_SCM_{name}\s+(0x[0-9a-fA-F]+)\s*$"

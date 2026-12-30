@@ -65,8 +65,9 @@ int main(int argc, char **argv) {
             fputs("Usage: gaokun-vt-play SHORT_CLIP [--p010]\n",stderr);
             return 2;
         }
+        VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9);
         struct GkVtStats before={0};
-        if (!idle_snapshot(&before)) return 1;
+        if (!idle_snapshot(&before,true)) return 1;
         requested=argc==3 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -92,7 +93,14 @@ int main(int argc, char **argv) {
         view.player=[AVPlayer playerWithPlayerItem:item];
         view.player.muted=YES;
         [view.player play];
-        unsigned seen=0,bad=0,stale=0;
+        // Poll the player clock on the main thread. Metal completion and two
+        // frame digests can take longer than one display interval. Retain at
+        // most four pictures and fail the trial on overflow, never skip ahead.
+        dispatch_queue_t checks=dispatch_queue_create("gaokun.vt.readback",DISPATCH_QUEUE_SERIAL);
+        dispatch_semaphore_t space=dispatch_semaphore_create(4);
+        __block unsigned bad=0,stale=0;
+        unsigned seen=0;
+        bool overflow=false;
         NSMutableSet *surfaces=[NSMutableSet new];
         const double t=CACurrentMediaTime();
         BOOL visible=NO;
@@ -109,18 +117,33 @@ int main(int argc, char **argv) {
                 if (!img) continue;
                 IOSurfaceRef surf=CVPixelBufferGetIOSurface(img);
                 if (surf) [surfaces addObject:@(IOSurfaceGetID(surf))];
-                uint8_t gpu[32]={};
-                const bool fromMetal=readback(img,gpu);
-                if (!digest_picture(img,f) || !fromMetal || memcmp(f->hash,gpu,32)) ++bad;
-                if (seen && !memcmp(f->hash,frames[seen-1].hash,32)) ++stale;
-                printf("frame=%u time=%lld/%d hash=",seen,f->pts.value,f->pts.timescale);
-                for(unsigned i=0;i<32;i++) printf("%02x",f->hash[i]);
-                puts("");
-                seen++;
-                CVPixelBufferRelease(img);
+                if (dispatch_semaphore_wait(space,DISPATCH_TIME_NOW)) {
+                    CVPixelBufferRelease(img);
+                    overflow=true;
+                    break;
+                }
+                const unsigned index=seen++;
+                dispatch_async(checks, ^{
+                    @autoreleasepool {
+                        uint8_t gpu[32]={};
+                        const bool fromMetal=readback(img,gpu);
+                        if (!digest_picture(img,f) || !fromMetal || memcmp(f->hash,gpu,32)) ++bad;
+                        if (index && !memcmp(f->hash,frames[index-1].hash,32)) ++stale;
+                        CVPixelBufferRelease(img);
+                    }
+                    dispatch_semaphore_signal(space);
+                });
             }
         }
         [[NSNotificationCenter defaultCenter] removeObserver:token];
+        dispatch_sync(checks, ^{});
+        if (overflow) fputs("Metal readback queue overflow\n",stderr);
+        for (unsigned n=0;n<seen;++n) {
+            struct Frame *f=&frames[n];
+            printf("frame=%u time=%lld/%d hash=",n,(long long)f->pts.value,f->pts.timescale);
+            for(unsigned i=0;i<32;i++) printf("%02x",f->hash[i]);
+            puts("");
+        }
         printf("ready=%u shown=%u occ=%lu window=%ld\n",view.readyForDisplay,win.visible,win.occlusionState,(long)win.windowNumber);
         printf("finished=%u visible=%u frames=%u distinct_surfaces=%lu stale=%u bad=%u elapsed=%.2f status=%ld err=%ld\n",
             finished,visible,seen,surfaces.count,stale,bad,CACurrentMediaTime()-t,
@@ -134,11 +157,11 @@ int main(int argc, char **argv) {
         // visible frames individually. Use gaokun-vt-check for exact
         // one-session accounting and the VT hardware property.
         struct GkVtStats after={0};
-        if (!idle_snapshot(&after) || after.runs<=before.runs || after.messages<=before.messages ||
+        if (!idle_snapshot(&after,false) || after.runs<=before.runs || after.messages<=before.messages ||
             after.rx<=before.rx || after.closed<=before.closed || after.errors!=before.errors ||
             after.late!=before.late || after.sessionerr!=before.sessionerr || after.hosterr!=before.hosterr ||
             after.skipped!=before.skipped || after.dropped!=before.dropped) return 1;
-        if (!finished || !visible || !seen || bad || stale || after.pic-before.pic<seen ||
+        if (overflow || !finished || !visible || !seen || bad || stale || after.pic-before.pic<seen ||
             after.in-before.in<seen || after.out-before.out<seen) return 1;
         printf("playback=1 mask=%x frames=%u surfaces=%lu cancelled=%u maps=0 bytes=0\n",
             after.mask,seen,(unsigned long)surfaces.count,after.dbufcancel-before.dbufcancel);

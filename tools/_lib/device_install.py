@@ -22,7 +22,7 @@ from device_package import (
     validate_gpu_options,
     validate_video_options,
     BACKUP,
-    CA_PACE, APP_METAL, GK_PT, PRESENT_KEEP, PROFILE, PROFILE_BASE, PROFILE_KEY, compact, effective, expand, SWAP_DISPATCH, FLEX_MODES, CPU8, CPUFREQ, WIFI_EARLY,
+    CA_PACE, APP_METAL, DISP_REP, NVME_APST, GK_PT, PRESENT_KEEP, PROFILE, PROFILE_BASE, PROFILE_KEY, compact, effective, expand, SWAP_DISPATCH, FLEX_MODES, CPU8, CPUFREQ, WIFI_EARLY,
     D31,
     DISPLAY_IRQ,
     GPU_FENCE,
@@ -39,9 +39,15 @@ from device_package import (
     TOUCH_SPI,
     TOUCH_GENI,
     TOUCH_SYNC,
+    TOUCH_IDLE,
+    IMPORT_UNLOCK,
+    TOUCH_FHOP,
+    TOUCH_IRQ,
+    PAR_PERPROC,
     EC_INFO,
     ESP_RW,
     SE6_PROBE,
+    TOUCH_12M,
     DPU_HZ,
     DPU_PROBE, MDSS_ROUTE, LIVE_DCVS, LIVE_BO, LIVE_COH, NM_SANDBOX, DPU_PAIR,
     FRAME_TRACE,
@@ -925,6 +931,12 @@ def macos_plan(nm_test=None, *, controls=None, identity_hash=None):
                 "missing paired import admission, workers or runtime refresh")
     if APP_METAL in effective(flags):
         require(b"gk-apps\0" in paths[newslot].read_bytes(), "kernel lacks app Metal admission")
+    if DISP_REP in effective(flags):
+        require(all(m in paths[newslot].read_bytes() for m in (b"gk-disp-rep\0", b"GaokunDisplayReport\0")),
+                "kernel lacks DCP/swap display IOReport support")
+    if NVME_APST in effective(flags):
+        require(all(m in paths[newslot].read_bytes() for m in (b"gk-nvme-apst\0", b"GaokunNvmeApst\0")),
+                "kernel lacks NVMe APST support")
     if PRESENT_KEEP in effective(flags):
         require(all(m in paths[newslot].read_bytes() for m in (b"gkp\0", b" keep=%u parks=%u")),
                 "kernel lacks the persistent post-submit handoff")
@@ -1054,7 +1066,7 @@ def check_adsp_trial(image, old, new, paths, removed, added):
         test = entries[0]
         require(test["type"] == "efi" and test["path"] == "Payloads/AdspTrial.efi"
                 and set(test) == {"id", "title", "type", "path", "args"}
-                and not any(x in test["args"] for x in ("gk-adsp-pre", "gaokun-bt-", "gaokun-video=")),
+                and not any(x in test["args"] for x in ("gk-adsp-pre", "gk-slpi-pre", "gk-nsp0-pre", "gaokun-bt-", "gaokun-video=")),
                 "invalid ADSP trial menu")
 
 
@@ -1226,10 +1238,16 @@ def deployment(slot, *, installed, reference=None, flags="", identity_hash=None)
                         (LIVE_COH,b"COH on="),
                         (NM_SANDBOX,b"nm_a690_m3\0"),
                         (ESP_RW,b"MAC27EFI rw=1 journal=protected"),
+                        (TOUCH_12M,b"GaokunTouchSpiHz"),
                         (EC_INFO,b"GaokunBatteryTempValid"),
                         (TOUCH_GENI,b"GaokunTouchTransport"),
                         (TOUCH_SYNC,b"GaokunTouchTimedScans"),
-                        (TOUCH_SPI,b"GK3Touch: SPI fallback to I2C")):
+                        (TOUCH_SPI,b"GK3Touch: SPI fallback to I2C"),
+                        (TOUCH_IDLE,b"GaokunTouchIdleState"),
+                        (IMPORT_UNLOCK,b"impOff=%u/%u"),
+                        (TOUCH_FHOP,b"GaokunTouchFhopEnabled"),
+                        (TOUCH_IRQ,b"GaokunTouchIrqMode"),
+                        (PAR_PERPROC,b"busy=%u pp=%u")):
         if key in effective(flags):
             image = (root / D31).read_bytes()
             require(key.encode()+b"\0" in image and marker in image, "selected image lacks " + key)

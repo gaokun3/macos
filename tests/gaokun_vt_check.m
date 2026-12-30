@@ -73,13 +73,8 @@ static int verify_clip(NSString *path,bool requireBoard)
     OSStatus status = noErr;
     unsigned submitted = 0;
     unsigned accepted = 0;
-    bool hevc=false;
+    bool hevc=false,vp9=false;
     struct GkVtStats before={0},after={0};
-    if (requireBoard && !idle_snapshot(&before)) {
-        fputs("Gaokun3 decoder unavailable or busy\n",stderr);
-        return 1;
-    }
-
     CMSampleBufferRef sample;
     while ((sample = [output copyNextSampleBuffer]) != NULL) {
         // AVAssetReader can return a zero-sample timing marker before the first frame.
@@ -90,12 +85,22 @@ static int verify_clip(NSString *path,bool requireBoard)
         if (!decoder) {
             CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
             const FourCharCode codec = format ? CMFormatDescriptionGetMediaSubType(format) : 0u;
-            if (codec != kCMVideoCodecType_H264 && codec != kCMVideoCodecType_HEVC) {
-                fputs("Use an H.264 or HEVC clip\n", stderr);
+            if (codec != kCMVideoCodecType_H264 && codec != kCMVideoCodecType_HEVC && codec != kCMVideoCodecType_VP9) {
+                fputs("Use an H.264, HEVC or VP9 clip\n", stderr);
                 CFRelease(sample);
                 return 1;
             }
             hevc=codec==kCMVideoCodecType_HEVC;
+            vp9=codec==kCMVideoCodecType_VP9;
+            if (vp9) VTRegisterSupplementalVideoDecoderIfAvailable(codec);
+            printf("codec=%c%c%c%c vt_hw_supported=%u\n",codec>>24,(codec>>16)&255,(codec>>8)&255,codec&255,
+                   (unsigned)VTIsHardwareDecodeSupported(codec));
+            // Register first. VT may issue a probe frame before our session.
+            if (requireBoard && !idle_snapshot(&before,true)) {
+                fputs("Gaokun3 decoder unavailable or busy\n",stderr);
+                CFRelease(sample);
+                return 1;
+            }
             NSDictionary *requireHardware = @{
                 (__bridge NSString *)kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: @YES,
             };
@@ -148,8 +153,10 @@ static int verify_clip(NSString *path,bool requireBoard)
                (fmt >> 8) & 255, fmt & 255, (decoded - 1) * 1e9 / (last - first));
     bool boardOK=!requireBoard;
     if (requireBoard) {
-        const bool idle=idle_snapshot(&after);
-        const bool ok=hardware && idle && gk_stats_match(&before,&after,accepted,hevc);
+        const bool idle=idle_snapshot(&after,false);
+        const unsigned required=vp9 ? (requested==kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ? 31u : 15u) : hevc ? 7u : 1u;
+        const bool ok=hardware && idle && (after.mask & required)==required &&
+                      gk_stats_match(&before,&after,accepted,hevc);
         printf("gaokun=%u mask=%x in=%u out=%u pic=%u sessions=%u maps=%u bytes=%llu\n",
             (unsigned)ok,after.mask,after.in-before.in,after.out-before.out,after.pic-before.pic,
             after.closed-before.closed,after.maps,after.bytes);

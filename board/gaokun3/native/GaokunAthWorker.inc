@@ -2,6 +2,7 @@
 // Included inside the pinned Gts8WifiStack.cpp platform adapter.
 #include "GaokunWifiBoot.h"
 #include "GaokunWifiMsi.h"
+#include "GaokunPowerPolicy.h"
 extern "C" void gaokun_wifi_power_ready(void);
 extern "C" void nw_wifi_rx_state(char *, int);
 extern "C" int gaokun_ath_file(const char *, const uint8_t **, size_t *);
@@ -125,7 +126,8 @@ void msiWait(unsigned ms) {
 }
 void poll() {
     if (!gaokun_ath_healthy()) halt();
-    nw_wifi_irq_mode(gMsi.pollIrqMode(nowMs()));
+    const unsigned fbMs = gaokun::power_p0::wifiFallbackMs(gaokun_pm_p0_mask());
+    nw_wifi_irq_mode(gMsi.pollIrqMode(nowMs(), fbMs));
     const uint32_t pending = gMsi.takePending();
     if (pending) nw_wifi_irq_pending(pending);
     nw_wifi_poll();

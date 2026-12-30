@@ -3,6 +3,7 @@
 // Boots macOS 27.3 directly from internal NVMe with read access across the disk
 // and bounded writes to mutable APFS blocks and the opt-in journal-protected ESP.
 #include "GaokunBootArgs.h"
+#include "GaokunPowerPolicy.h"
 #include "GaokunNvme.h"
 #include "GaokunNvmeSmmu.h"
 #include "GaokunUsb.h"
@@ -20,12 +21,16 @@
 #include "GaokunNvmeBlock.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOKitKeys.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IOUserClient.h>
+#include <kern/clock.h>
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <libkern/c++/OSKext.h>
 #include <mach/kmod.h>
+#include <mach/mach_time.h>
 #include <mach/vm_param.h>
 #include <ptrauth.h>
 #include <pexpert/pexpert.h>
@@ -36,7 +41,13 @@
 
 OSDefineMetaClassAndStructors(GaokunNvmeBlock, IOBlockStorageDevice)
 extern "C" kmod_info_t g_kernel_kmod_info;
-extern "C" { uint32_t gk_storage_verified; }
+extern "C" {
+uint32_t gk_storage_verified;
+__attribute__((weak)) uint32_t gaokun_pm_p0_mask(void) {
+    return gaokun::power_p0::kPmAllP0;
+}
+void gaokun_nvme_notify_pm_policy(void);
+}
 
 namespace {
 GaokunUsbStoreCore::ExternalPortTable gExtUsbPortTable;
@@ -83,6 +94,7 @@ namespace Pcie = GaokunNvme::Pcie;
 IOBufferMemoryDescriptor *pinned = nullptr;
 IOBufferMemoryDescriptor *tableMemory = nullptr;
 Pcie::Trace dmaTrace = {};
+GaokunNvmeSmart::IdentifyPages gNvmeIdentifyPages = {};
 const char *prepareSmmu(GaokunNvme::Report &r);
 struct Bus {
     IOMemoryMap *window = nullptr;
@@ -155,7 +167,8 @@ struct Bus {
             return "dma-range";
         }
         pinned = buf;
-        const char *result = GaokunNvme::identify(*this, r, pages, translate ? prepareSmmu : nullptr);
+        const char *result = GaokunNvme::identify(*this, r, pages, translate ? prepareSmmu : nullptr,
+                                                  &gNvmeIdentifyPages);
         if (translate && tableMemory && dmaTrace.configured) {
             Bus smmu = {};
             if (smmu.map(Pcie::kBase, Pcie::kMapBytes)) {
@@ -325,7 +338,9 @@ extern "C" void gaokun_log_tick(char (*rows)[96], unsigned count) {
     lastTick = now;
     LogIO io{now + 200};
     bool ok = journal.drain(io, consoleStream);
-    if (ok && io.live() && now - lastHud >= 2000) {
+    const uint64_t hudInterval = gaokun::power_p0::nvmeHudIntervalMs(
+        now, __atomic_load_n(&committed, __ATOMIC_ACQUIRE), gaokun_pm_p0_mask());
+    if (ok && io.live() && (lastHud == 0ULL || now - lastHud >= hudInterval)) {
         lastHud = now;
         unsigned length = 0;
         for (unsigned i = 0; i < count && length + 96 < sizeof(journal.out->text); ++i) {
@@ -482,6 +497,107 @@ extern "C" void gaokun_usb_checkpoint(void) {
 #endif
 #endif
 
+namespace {
+GaokunNvmeSmart::SmartCache gNvmeSmartCache{};
+uint32_t nvmeSmartQuiesce = 0u;
+
+uint64_t nvmeNowUs() {
+    uint64_t ns = 0ULL;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    const uint64_t us = ns / 1000ULL;
+    return us ? us : 1ULL;
+}
+
+struct NvmeSmartPoller {
+    GaokunNvmeSmart::PollState state{};
+
+    void init(bool enabled) {
+        state = {};
+        state.enabled = enabled;
+        state.nextPollUs = 0ULL;
+    }
+
+    static bool quiesced() {
+        return __atomic_load_n(&nvmeSmartQuiesce, __ATOMIC_ACQUIRE) != 0u;
+    }
+
+    bool active() const {
+        return state.active() && !quiesced();
+    }
+
+    bool inFlight() const {
+        return state.inFlight() && !quiesced();
+    }
+
+    bool dueNow() const {
+        const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
+        return active() && state.due(nvmeNowUs(), intervalUs);
+    }
+
+    void sleep(IOLock *l, void *ev) const {
+        if (!active()) {
+            IOLockSleep(l, ev, THREAD_UNINT);
+            return;
+        }
+        const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
+        const uint32_t ms = state.sleepMs(nvmeNowUs(), intervalUs);
+        if (!ms) {
+            IOLockSleep(l, ev, THREAD_UNINT);
+            return;
+        }
+        AbsoluteTime deadline = 0;
+        clock_interval_to_deadline(ms, kMillisecondScale, &deadline);
+        (void)IOLockSleepDeadline(l, ev, deadline, THREAD_UNINT);
+    }
+
+    void finishTerminal(GaokunNvmeSmart::ReadStatus rc, uint32_t cqe,
+                        const uint8_t *raw, uint64_t doneUs) {
+        const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
+        const bool newlyHalted = state.noteResult(rc, doneUs, intervalUs);
+        if (rc == GaokunNvmeSmart::ReadStatus::Ok && raw) {
+            GaokunNvmeSmart::SmartSample sample{};
+            GaokunNvmeSmart::parseSmartLog(raw, doneUs, sample);
+            gNvmeSmartCache.publish(sample, raw);
+            if (!state.loggedBoot) {
+                state.loggedBoot = true;
+                printf("[GAOKUN-NVME] smart comp=%d s1=%d s2=%d mask=0x%x spare=%u%% used=%u%% poh=%llu cycles=%llu cw=0x%x\n",
+                       int(sample.compositeDeciC), int(sample.sensor1DeciC), int(sample.sensor2DeciC),
+                       unsigned(sample.tempValidMask), unsigned(sample.availSpare),
+                       unsigned(sample.percentUsed), (unsigned long long)sample.powerOnHours,
+                       (unsigned long long)sample.powerCycles, unsigned(sample.criticalWarning));
+            }
+        } else if (newlyHalted) {
+            gNvmeSmartCache.invalidate();
+            const char *why = rc == GaokunNvmeSmart::ReadStatus::Timeout ? "timeout" :
+                              rc == GaokunNvmeSmart::ReadStatus::BadCqe ? "bad-cqe" :
+                              rc == GaokunNvmeSmart::ReadStatus::CommandError ? "unsupported" : "not-ready";
+            printf("[GAOKUN-NVME] smart halted (%s, cqe=0x%x); block I/O unaffected\n", why, cqe);
+        }
+    }
+
+    __attribute__((noinline)) void submit(GaokunNvme::Queue<Bus> &q) {
+        if (!active() || state.inFlight()) return;
+        const uint64_t now = nvmeNowUs();
+        const uint64_t intervalUs = gaokun::power_p0::nvmeSmartIntervalUs(gaokun_pm_p0_mask());
+        if (!state.due(now, intervalUs)) return;
+        const auto rc = q.submitSmartLog(state.pending, now);
+        if (rc != GaokunNvmeSmart::ReadStatus::Pending) {
+            finishTerminal(rc, 0u, nullptr, nvmeNowUs());
+        }
+    }
+
+    __attribute__((noinline)) void reap(GaokunNvme::Queue<Bus> &q) {
+        if (!inFlight()) return;
+        uint8_t raw[GaokunNvmeSmart::kSmartBytes]{};
+        uint32_t cqe = 0u;
+        const uint64_t now = nvmeNowUs();
+        const auto rc = q.reapSmartLog(state.pending, now, raw, &cqe);
+        if (rc == GaokunNvmeSmart::ReadStatus::Pending) return;
+        finishTerminal(rc, cqe, raw, nvmeNowUs());
+    }
+};
+} // namespace
+
 // A marker describes the requested transition. Only firmware can confirm
 // a successful reset and it never returns control to this kernel.
 extern "C" void gaokun_log_transition(const char *);
@@ -492,6 +608,10 @@ extern "C" bool gaokun_live_return(bool);
 #endif
 extern "C" void gaokun_log_transition(const char *phase) {
     char retire[96]={};
+    if (!strcmp(phase,"notify-restart") || !strcmp(phase,"notify-halt") ||
+        !strcmp(phase,"system-off") || !strcmp(phase,"system-reset")) {
+        __atomic_store_n(&nvmeSmartQuiesce, 1u, __ATOMIC_RELEASE);
+    }
 #if GK3_MAIN
     if (!strcmp(phase,"notify-restart") || !strcmp(phase,"notify-halt")) {
         (void)gaokun_live_return(true);
@@ -525,6 +645,8 @@ const char *diagnose(GaokunNvme::Report &r, uint32_t *pages) {
 bool internalPublished = false;
 bool externalPublished = false;
 bool storageDecided = false;
+IOLock *gNvmeWakeLock = nullptr;
+GaokunNvmeBlock *gNvmeWakeBlock = nullptr;
 
 // Let storage finish choosing a port before the native host claims either.
 // Release as soon as a root is committed, not after its blocking serve loop.
@@ -532,9 +654,11 @@ void storageReady() {
     __atomic_store_n(&storageDecided, true, __ATOMIC_RELEASE);
 }
 
-template <typename QueueT>
+template <typename QueueT, typename SmartPoller = GaokunNvmeBlock::NoopSmartPoller>
 const char *publishVerifiedBlockDevice(QueueT &queue, GaokunNvme::Report &r,
-                                       const char *deviceName, bool isInternalNvme) {
+                                       const char *deviceName, bool isInternalNvme,
+                                       SmartPoller *smart = nullptr,
+                                       bool smartEnabled = false) {
     if (!GkImages::setup()) return "auth-memory";
     (void)OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
@@ -543,7 +667,8 @@ const char *publishVerifiedBlockDevice(QueueT &queue, GaokunNvme::Report &r,
     if (OSMetaClass::postModLoad(handle)) return "meta-init";
     auto *device = OSTypeAlloc(GaokunNvmeBlock);
     IOService *provider = IOService::getPlatform();
-    if (!device || !provider || !device->init(nullptr) || !device->configure(r) || !device->attach(provider)) {
+    if (!device || !provider || !device->init(nullptr) ||
+        !device->configure(r, isInternalNvme, smartEnabled) || !device->attach(provider)) {
         if (device) device->release();
         return "attach";
     }
@@ -566,7 +691,26 @@ const char *publishVerifiedBlockDevice(QueueT &queue, GaokunNvme::Report &r,
            (unsigned long long)r.writeStart, (unsigned long long)r.writeBlocks);
     storageReady();
     device->registerService(kIOServiceAsynchronous);
-    const char *failure = device->serve(queue, requests, servedReadBytes, servedWriteBytes);
+    if (isInternalNvme) {
+        IOLock *lk = __atomic_load_n(&gNvmeWakeLock, __ATOMIC_ACQUIRE);
+        if (!lk) {
+            lk = IOLockAlloc();
+            if (lk) __atomic_store_n(&gNvmeWakeLock, lk, __ATOMIC_RELEASE);
+        }
+        if (lk) {
+            IOLockLock(lk);
+            gNvmeWakeBlock = device;
+            IOLockUnlock(lk);
+        }
+    }
+    const char *failure = device->serve(queue, requests, servedReadBytes, servedWriteBytes, smart);
+    if (isInternalNvme) {
+        if (IOLock *lk = __atomic_load_n(&gNvmeWakeLock, __ATOMIC_ACQUIRE)) {
+            IOLockLock(lk);
+            gNvmeWakeBlock = nullptr;
+            IOLockUnlock(lk);
+        }
+    }
     printf("[%s] serve exited: %s\n", logTag, failure ? failure : "ok");
     __atomic_store_n(&status, failure ? failure : "stopped", __ATOMIC_RELEASE);
     __atomic_store_n(&publishedEspSlot, 0U, __ATOMIC_RELEASE);
@@ -580,16 +724,196 @@ const char *publishVerifiedBlockDevice(QueueT &queue, GaokunNvme::Report &r,
 const char *publish(GaokunNvme::Report &r, uint32_t *pages) {
     GaokunNvme::Queue<Bus> queue{*activeBus, r, pages};
     if (auto error=startLog(queue)) return error;
+    unsigned smartArg = 1u;
+    (void)PE_parse_boot_argn("gaokun-nvme-smart", &smartArg, sizeof(smartArg));
+    __atomic_store_n(&nvmeSmartQuiesce, 0u, __ATOMIC_RELEASE);
+    NvmeSmartPoller smart{};
+    smart.init(smartArg != 0u);
     struct Lifetime {
         ~Lifetime() {
+            __atomic_store_n(&nvmeSmartQuiesce, 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(&gNvmeIdentifyPages.ready, 0u, __ATOMIC_RELEASE);
+            gNvmeSmartCache.invalidate();
             __atomic_store_n(&publishedEspSlot, 0U, __ATOMIC_RELEASE);
             __atomic_store_n(&logging, 0, __ATOMIC_RELEASE);
             while (__atomic_test_and_set(&recording, __ATOMIC_ACQUIRE)) IOSleep(1);
             __atomic_clear(&recording, __ATOMIC_RELEASE);
         }
     } lifetime;
-    return publishVerifiedBlockDevice(queue, r, "GaokunNVMe", true);
+    return publishVerifiedBlockDevice(queue, r, "GaokunNVMe", true, &smart, smartArg != 0u);
 }
+
+} // namespace
+
+// Read-only NVMeSMARTLib.plugin UserClient (type=0xc). Strictly serves cached
+// O(1) seqlock SMART data (35 s staleness -> kIOReturnOffline) and immutable
+// boot-captured Identify Controller/Namespace pages; zero MMIO, zero Admin SQ
+// commands, zero mutating/vendor selectors.
+class GaokunNvmeSmartUserClient : public IOUserClient {
+    OSDeclareDefaultStructors(GaokunNvmeSmartUserClient)
+    task_t fTask = TASK_NULL;
+    uint32_t fAttached = 0u;
+
+    __attribute__((noinline)) IOReturn writeUserBuffer(uint64_t userVA,
+                                                       const void *src,
+                                                       uint32_t len) {
+        return GaokunNvmeSmart::writeUserDescriptor(
+            userVA, src, len,
+            fTask, current_task(), kernel_task,
+            static_cast<uint32_t>(kIODirectionIn),
+            kIOReturnSuccess, kIOReturnNotPermitted, kIOReturnBadArgument,
+            kIOReturnNoMemory, kIOReturnVMError,
+            [](uint64_t va, uint32_t n, uint32_t dir, task_t task) {
+                return IOMemoryDescriptor::withAddressRange(
+                    static_cast<mach_vm_address_t>(va),
+                    static_cast<mach_vm_size_t>(n),
+                    static_cast<IOOptionBits>(dir), task);
+            });
+    }
+
+    __attribute__((noinline)) IOReturn copySmartRawToUser(uint64_t userVA, uint32_t len) {
+        uint8_t raw[GaokunNvmeSmart::kSmartBytes]{};
+        const uint64_t staleUs = gaokun::power_p0::nvmeSmartStaleUs(gaokun_pm_p0_mask());
+        if (!gNvmeSmartCache.readFreshRaw(nvmeNowUs(), raw, nullptr, staleUs))
+            return kIOReturnOffline;
+        return writeUserBuffer(userVA, raw, len);
+    }
+
+public:
+    bool initWithTask(task_t owningTask, void *securityID, UInt32 type,
+                      OSDictionary *properties) override {
+        if (!owningTask || owningTask == kernel_task ||
+            type != GaokunNvmeSmart::kSmartUserClientType) {
+            return false;
+        }
+        if (!IOUserClient::initWithTask(owningTask, securityID, type, properties))
+            return false;
+        fTask = owningTask;
+        __atomic_store_n(&fAttached, 0u, __ATOMIC_RELEASE);
+        return true;
+    }
+
+    bool start(IOService *provider) override {
+        auto *blk = OSDynamicCast(GaokunNvmeBlock, provider);
+        if (!blk || !blk->isSmartExposed()) return false;
+        if (!IOUserClient::start(provider)) return false;
+        setProperty(kIOUserClientDefaultLockingKey, kOSBooleanTrue);
+        __atomic_store_n(&fAttached, 1u, __ATOMIC_RELEASE);
+        return true;
+    }
+
+    IOReturn clientClose() override {
+        __atomic_store_n(&fAttached, 0u, __ATOMIC_RELEASE);
+        if (!isInactive()) terminate();
+        return kIOReturnSuccess;
+    }
+
+    bool willTerminate(IOService *provider, IOOptionBits options) override {
+        __atomic_store_n(&fAttached, 0u, __ATOMIC_RELEASE);
+        return IOUserClient::willTerminate(provider, options);
+    }
+
+    void stop(IOService *provider) override {
+        __atomic_store_n(&fAttached, 0u, __ATOMIC_RELEASE);
+        IOUserClient::stop(provider);
+    }
+
+    IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+                            IOExternalMethodDispatch *, OSObject *, void *) override {
+        using namespace GaokunNvmeSmart;
+        if (!args) return kIOReturnBadArgument;
+        if (isInactive() || !__atomic_load_n(&fAttached, __ATOMIC_ACQUIRE))
+            return kIOReturnNotAttached;
+        if (!fTask || fTask == kernel_task || current_task() != fTask)
+            return kIOReturnNotPermitted;
+        if (!__atomic_load_n(&internalPublished, __ATOMIC_ACQUIRE) ||
+            NvmeSmartPoller::quiesced()) {
+            return kIOReturnOffline;
+        }
+        const bool idReady = __atomic_load_n(&gNvmeIdentifyPages.ready, __ATOMIC_ACQUIRE) != 0u;
+        const bool hasOol = (args->structureInputDescriptor != nullptr) ||
+                            (args->structureOutputDescriptor != nullptr);
+        if (selector == kSelGetIdentifyData && !idReady) {
+            // Still validate basic struct shape before reporting offline.
+            if (hasOol || args->structureOutputSize != 0u || args->scalarInputCount != 0u ||
+                args->scalarOutputCount != 0u || !args->structureInput ||
+                args->structureInputSize != 12u) {
+                return kIOReturnBadArgument;
+            }
+            uint64_t userVA = 0ULL;
+            memcpy(&userVA, args->structureInput, 8u);
+            if (!validUserRange(userVA, kIdentifyBytes)) return kIOReturnBadArgument;
+            return kIOReturnOffline;
+        }
+        const UcPlan plan = planSmartUserClientCall(
+            selector,
+            args->scalarInput, args->scalarInputCount,
+            args->structureInput, args->structureInputSize,
+            args->scalarOutputCount, args->structureOutputSize,
+            hasOol,
+            idReady ? gNvmeIdentifyPages.nsid : 0u);
+        switch (plan.action) {
+            case UcAction::RejectUnsupported:
+                return kIOReturnUnsupported;
+            case UcAction::RejectBadArg:
+                return kIOReturnBadArgument;
+            case UcAction::CopySmartRaw:
+                return copySmartRawToUser(plan.userVA, plan.copyBytes);
+            case UcAction::CopyIdentifyCtrl:
+                if (!idReady) return kIOReturnOffline;
+                return writeUserBuffer(plan.userVA, gNvmeIdentifyPages.controller, kIdentifyBytes);
+            case UcAction::CopyIdentifyNs:
+                if (!idReady) return kIOReturnOffline;
+                return writeUserBuffer(plan.userVA, gNvmeIdentifyPages.ns, kIdentifyBytes);
+            case UcAction::ReturnCriticalWarning: {
+                if (!args->scalarOutput) return kIOReturnBadArgument;
+                SmartSample s{};
+                const uint64_t staleUs = gaokun::power_p0::nvmeSmartStaleUs(gaokun_pm_p0_mask());
+                if (!gNvmeSmartCache.readFresh(nvmeNowUs(), s, staleUs))
+                    return kIOReturnOffline;
+                args->scalarOutput[0] = (s.criticalWarning != 0u) ? 1ULL : 0ULL;
+                args->scalarOutputCount = 1u;
+                return kIOReturnSuccess;
+            }
+        }
+        return kIOReturnUnsupported;
+    }
+};
+
+OSDefineMetaClassAndStructors(GaokunNvmeSmartUserClient, IOUserClient)
+
+IOReturn GaokunNvmeBlock::openSmartUserClient(GaokunNvmeBlock *provider,
+                                              task_t owningTask, void *securityID,
+                                              UInt32 type, OSDictionary *properties,
+                                              IOUserClient **handler) {
+    if (!handler) return kIOReturnBadArgument;
+    *handler = nullptr;
+    if (!provider || !provider->isSmartExposed() ||
+        type != GaokunNvmeSmart::kSmartUserClientType) {
+        return kIOReturnUnsupported;
+    }
+    if (!owningTask || owningTask == kernel_task)
+        return kIOReturnNotPermitted;
+    auto *uc = OSTypeAlloc(GaokunNvmeSmartUserClient);
+    if (!uc) return kIOReturnNoMemory;
+    if (!uc->initWithTask(owningTask, securityID, type, properties)) {
+        uc->release();
+        return kIOReturnBadArgument;
+    }
+    if (!uc->attach(provider)) {
+        uc->release();
+        return kIOReturnError;
+    }
+    if (!uc->start(provider)) {
+        uc->detach(provider);
+        uc->release();
+        return kIOReturnError;
+    }
+    *handler = uc;
+    return kIOReturnSuccess;
+}
+
+namespace {
 
 #if GK3_SHARED_APFS
 const char *serveUsbSharedStore() {
@@ -1277,4 +1601,44 @@ extern "C" bool gaokun_data_provider(IOService *s) {
 
 extern "C" unsigned gaokun_nvme_esp_slot(void) {
     return __atomic_load_n(&publishedEspSlot, __ATOMIC_ACQUIRE);
+}
+
+extern "C" void gaokun_nvme_notify_pm_policy(void) {
+    IOLock *lk = __atomic_load_n(&gNvmeWakeLock, __ATOMIC_ACQUIRE);
+    if (!lk) return;
+    IOLockLock(lk);
+    if (gNvmeWakeBlock) gNvmeWakeBlock->wakeWorker();
+    IOLockUnlock(lk);
+}
+
+// O(1) lock-free, zero-MMIO reader for AppleSMC ('TH0x') and hw.gaokun.telemetry ('ssd=').
+// Strictly returns false on USB external root, gaokun-nvme-smart=0, cold/faulted/halted
+// state, or samples older than the active staleness window (35 s legacy / 150 s P0-A5).
+extern "C" bool gaokun_nvme_smart_telemetry(
+    int *compositeDeciC, int *sensor1DeciC, int *sensor2DeciC,
+    uint8_t *tempValidMask, uint8_t *percentUsed, uint8_t *availSpare,
+    uint8_t *criticalWarning);
+extern "C" bool gaokun_nvme_smart_telemetry(
+    int *compositeDeciC, int *sensor1DeciC, int *sensor2DeciC,
+    uint8_t *tempValidMask, uint8_t *percentUsed, uint8_t *availSpare,
+    uint8_t *criticalWarning) {
+    if (compositeDeciC) *compositeDeciC = -32768;
+    if (sensor1DeciC) *sensor1DeciC = -32768;
+    if (sensor2DeciC) *sensor2DeciC = -32768;
+    if (tempValidMask) *tempValidMask = 0u;
+    if (percentUsed) *percentUsed = 0u;
+    if (availSpare) *availSpare = 0u;
+    if (criticalWarning) *criticalWarning = 0u;
+    if (!__atomic_load_n(&internalPublished, __ATOMIC_ACQUIRE)) return false;
+    GaokunNvmeSmart::SmartSample s{};
+    const uint64_t staleUs = gaokun::power_p0::nvmeSmartStaleUs(gaokun_pm_p0_mask());
+    if (!gNvmeSmartCache.readFresh(nvmeNowUs(), s, staleUs)) return false;
+    if (compositeDeciC) *compositeDeciC = int(s.compositeDeciC);
+    if (sensor1DeciC) *sensor1DeciC = int(s.sensor1DeciC);
+    if (sensor2DeciC) *sensor2DeciC = int(s.sensor2DeciC);
+    if (tempValidMask) *tempValidMask = s.tempValidMask;
+    if (percentUsed) *percentUsed = s.percentUsed;
+    if (availSpare) *availSpare = s.availSpare;
+    if (criticalWarning) *criticalWarning = s.criticalWarning;
+    return true;
 }

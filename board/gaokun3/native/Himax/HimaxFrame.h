@@ -13,6 +13,7 @@ extern "C" {
 size_t gk_hx_state_size(void);
 void gk_hx_begin(void *state);
 bool gk_hx_starting(const void *state);
+bool gk_hx_frame_quiet(const void *state);
 // Consecutive accepted contact frames only. A zero interval selects
 // the upstream nominal frequency, including the first sample of a tap.
 unsigned gk_hx_set_interval(void *state, uint64_t nanoseconds);

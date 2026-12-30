@@ -203,9 +203,7 @@ def stage_and_patch(stage_dir: Path) -> None:
         "    [[nodiscard]] uint64_t a690_event_scratch_va() const {\n"
         "        const uint64_t g = nm::pm4::a690::g_event_scratch_va.load(std::memory_order_relaxed);\n"
         "        if (g != 0ULL) return g;\n"
-        "        if (limits_.lrz_scratch_va != 0ULL) return limits_.lrz_scratch_va;\n"
-        "        if (limits_.oq_scratch_va != 0ULL) return limits_.oq_scratch_va;\n"
-        "        if (limits_.vsc_bo_va != 0ULL) return limits_.vsc_bo_va;\n"
+        "        // Never alias live LRZ, OQ or VSC scratch for cache-flush timestamps.\n"
         "        return nm::pm4::a690::kDefaultOfflineEventScratchVa;\n"
         "    }\n"
         "    NmEmitStatus emit_a690_cs_bindless_update();\n"
@@ -432,6 +430,7 @@ def stage_and_patch(stage_dir: Path) -> None:
         nm::pm4::a690::TranslatedEvent tev{};
         if (opcode == CP_EVENT_WRITE7) {
             tev = nm::pm4::a690::translate_event_write7(payload, count, a690_event_scratch_va());
+            if (tev.unsupported) return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
             if (!tev.emit) {
                 return NM_EMIT_OK;
             }
@@ -1149,6 +1148,11 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
         "    if (!writer.sysmem_fast_chain()) { writer.set_a690_rb_render_flag_mrts(0u); }\n",
         "sysmem_3d.cpp clear FLAG_MRTS on end",
     )
+    start = sys3d.index("NmEmitStatus emit_oq_begin(")
+    end = sys3d.index("NmEmitStatus emit_oq_epilogue(", start)
+    if sys3d[start:end].count(".write_sample_count = true") != 2:
+        raise ValueError("unexpected NativeMetal sample counter implementation")
+    sys3d = sys3d[:start] + (COMPAT_DIR / "occlusion.inc").read_text(encoding="utf-8") + "\n" + sys3d[end:]
     sys3d_path.write_text(sys3d, encoding="utf-8")
 
     # 4b. Patch `src/gmem_a740.cpp`: exact A690 4 MiB GMEM geometry (64x32 align, 1024x1024 max,
@@ -1276,6 +1280,18 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
         "    return writer.emit_reg64(pack_A6XX_VSC_PIPE_DATA_DRAW_BASE({.qword = 0u}), draw_base);",
         "gmem_a740.cpp A6XX PKT4 VSC bases",
     )
+    # Mesa tu_device.h:45 VSC_PAD. Length registers and overflow references
+    # must reserve the same tail in both stream types.
+    gmem_header = stage_dir / "include/pm4_a740/gmem_a740.h"
+    gmem_header.write_text(must_replace(
+        gmem_header.read_text(encoding="utf-8"),
+        "NM_A740_VSC_PAD_BYTES           UINT32_C(0x100)",
+        "NM_A740_VSC_PAD_BYTES           UINT32_C(0x40)",
+        "FD690 VSC stream padding"), encoding="utf-8")
+    # tu_cmd_buffer.cc update_vsc_pipe only clears 0xd08 on A7xx+.
+    start = gmem.index("    // REG_A7XX_VSC_UNKNOWN_0D08")
+    end = gmem.index("    // Disable FS execution", start)
+    gmem = gmem[:start] + "\n" + gmem[end:]
     gmem = must_replace(
         gmem,
         "NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {\n",
@@ -1288,6 +1304,16 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
     # 5. Patch `src/emitter.cpp`: SYSMEM-first for A690, retain cs_instrlen_wa, default chip_id A690.
     em_path = stage_dir / "src/emitter.cpp"
     em = em_path.read_text(encoding="utf-8")
+    # A6XX end costs 5+1+7+7+10+1=31 dwords, begin fits the existing 8.
+    # Reserve room for the late-Z update on a visibility mode change too.
+    em = must_replace(em, "case NM_CMD_SET_VISIBILITY_RESULT: return 16u;",
+                      "case NM_CMD_SET_VISIBILITY_RESULT: return 44u;", "estimate OQ switch")
+    oq_start = em.index("case NM_CMD_SET_VISIBILITY_RESULT: {")
+    oq_end = em.index("const bool was_active = (pstate.oq_slot_idx >= 0);", oq_start)
+    em = em[:oq_start] + must_replace(em[oq_start:oq_end], "ensure_budget(12u,",
+                                    "ensure_budget(40u,", "reserve OQ switch") + em[oq_end:]
+    em = must_replace(em, "cur_pass_oq.extra_host_dwords() + 8u",
+                      "cur_pass_oq.extra_host_dwords() + 32u", "reserve OQ close")
 
     # A barrier between draws cannot order overlapping primitives within
     # one draw. Use GRAS primitive ordering for linear attachments too.
@@ -1395,7 +1421,12 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
                         (rp.colors[0].pixel_format == NM_FMT_BGRA8_UNORM ||
                          rp.colors[0].pixel_format == NM_FMT_RGBA8_UNORM);
                     const bool a690_gmem_fb = a690_linear_fb || a690_ubwc_fb;
-                    if ((!preferGmem1x || (feedback && !a690_gmem_fb)) &&
+                    const bool a690_msaa_gmem =
+                        limits.chip_id == nm::pm4::a690::kChipIdA690 &&
+                        (rp.sample_count == 2u || rp.sample_count == 4u) &&
+                        !feedback && !facts.general_barrier && !pass_has_uav_writes &&
+                        rp.color_count <= 4u;
+                    if (((!preferGmem1x && !a690_msaa_gmem) || (feedback && !a690_gmem_fb)) &&
                         rp.render_mode == NM_RENDER_MODE_GMEM &&
 """
         "                        can_fallback_to_sysmem(rp)) {\n"
@@ -1594,15 +1625,35 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
         "                                            a740_zero_draw_linear_multi_tile ||\n"
         "                                            a740_3d_sysmem_1x)) {\n",
         "                                const bool is_a690_chip = (limits.chip_id == nm::pm4::a690::kChipIdA690);\n"
-        "                                const bool a690_keep_gmem = is_a690_chip && preferGmem1x &&\n"
-        "                                    !rp.has_depth_stencil && !has_indirect_draw &&\n"
-        "                                    !any_color_uses_cp_blit_store &&\n"
+        "                                static const bool sA690StrictGmem = []() {\n"
+        "                                    const char *e = std::getenv(\"NATIVE_METAL_A690_STRICT_GMEM\");\n"
+        "                                    if (e && e[0] != '\\0') return e[0] != '0';\n"
+        "#if defined(__APPLE__)\n"
+        "                                    const char *p = ::getprogname();\n"
+        "                                    return p && __builtin_strcmp(p, \"WindowServer\") == 0;\n"
+        "#else\n"
+        "                                    return false;\n"
+        "#endif\n"
+        "                                }();\n"
+        "                                const bool a690_indirect_ok = !has_indirect_draw ||\n"
+        "                                    (plan.total_tiles >= 1u && plan.total_tiles <= (sA690StrictGmem ? 1u : 16u));\n"
+        "                                const bool a690_base_gmem = is_a690_chip && preferGmem1x &&\n"
+        "                                    a690_indirect_ok && !any_color_uses_cp_blit_store &&\n"
         "                                    ((rp.sample_count ? rp.sample_count : 1u) == 1u) &&\n"
-        "                                    (plan.total_tiles >= 1u && plan.total_tiles <= 16u) &&\n"
-        "                                    (((early_draw_count >= 2u && early_draw_count <= 48u &&\n"
+        "                                    (rp.color_count <= 4u);\n"
+        "                                const uint32_t a690_min_draws = has_indirect_draw ? 1u : 2u;\n"
+        "                                const bool a690_2d_gmem = a690_base_gmem && !rp.has_depth_stencil &&\n"
+        "                                    (plan.total_tiles >= 1u && plan.total_tiles <= (sA690StrictGmem ? 16u : 24u)) &&\n"
+        "                                    (((early_draw_count >= a690_min_draws && early_draw_count <= (sA690StrictGmem ? 48u : 128u) &&\n"
         "                                       early_rp_pixels >= 262144ULL)) ||\n"
         "                                     (early_rp_pixels >= 1000000ULL && any_clear && !any_load &&\n"
-        "                                      early_draw_count >= 1u && early_draw_count <= 48u));\n"
+        "                                      early_draw_count >= 1u && early_draw_count <= (sA690StrictGmem ? 48u : 128u)));\n"
+        "                                // 3D Color+Depth/MRT passes on A690 4 MiB GMEM (with PR #56 HW LRZ & Indirect Draw).\n"
+        "                                const bool a690_3d_gmem = !sA690StrictGmem && a690_base_gmem && rp.has_depth_stencil &&\n"
+        "                                    (plan.total_tiles >= 1u && plan.total_tiles <= 24u) &&\n"
+        "                                    (early_draw_count >= a690_min_draws && early_draw_count <= 256u) &&\n"
+        "                                    (early_rp_pixels >= 65536ULL) && (any_clear || !any_load);\n"
+        "                                const bool a690_keep_gmem = a690_2d_gmem || a690_3d_gmem;\n"
         "                                if (is_a690_chip) {\n"
         "                                    if (!a690_keep_gmem) {\n"
         "                                        rp.render_mode = NM_RENDER_MODE_SYSMEM;\n"
@@ -1971,13 +2022,29 @@ uint64_t nm_pm4_a690_get_event_scratch_va(void) {
         '        const char *v = getenv("NATIVE_METAL_DISABLE_B2T_UNALIGNED_A2D");\n'
         "        return v && v[0] && v[0] != '0';\n"
         '    }();\n',
-        '    static const bool sDisableB2tUnalignedA2d = []() {\n'
-        '        // A690 (A6XX) lacks A7XX_TPL1_A2D_BLT_CNTL (0xB2D2) TEX_IMG_BUFFER / start_offset_texels.\n'
-        '        const char *v = getenv("NATIVE_METAL_DISABLE_B2T_UNALIGNED_A2D");\n'
-        "        return !(v && v[0] == '0' && v[1] == '\\0');\n"
-        '    }();\n',
+        '    // No A7XX TEX_IMG_BUFFER / start_offset_texels on FD690, even with overrides.\n'
+        '    constexpr bool sDisableB2tUnalignedA2d = true;\n',
         "emitter.cpp disable A7XX unaligned B2T A2D on A690",
     )
+    em = stage_buffer_a2d(em)
+    # One or more whole CCU lines need no partial-line head/tail handling.
+    # Keep the existing conservative flush when the next fill is small.
+    em = must_replace(em, "if (!enable_a2d_fill || size_bytes < 512u) {",
+                      """const bool whole_lines = !((dst_va | size_bytes) & 255u);
+                if (!enable_a2d_fill || (size_bytes < 512u && !whole_lines)) {""",
+                      "A690 aligned 256-byte fill")
+    # Order CP_ALWAYS_ON_COUNTER after preceding GPU work, even for an
+    # unbarriered sample. The existing six-dword budget covers both waits.
+    stamp = em.index("            case NM_CMD_WRITE_TIMESTAMP: {")
+    packet = em.index("                const auto r2m0 = CP_REG_TO_MEM_0(", stamp)
+    em = em[:packet] + """                st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
+                if (st != NM_EMIT_OK) return st;
+                st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
+                if (st != NM_EMIT_OK) return st;
+""" + em[packet:]
+    em = stage_gmem_policy(em)
+    em = stage_indirect_compute(em)
+    em = stage_vsc(em)
     em_path.write_text(em, encoding="utf-8")
 
     print(
@@ -2036,6 +2103,192 @@ def build_library(stage_dir: Path, out_dir: Path, arm64e: bool = False) -> Path:
     subprocess.run(["ar", "rcs", str(lib_path)] + [str(o) for o in objs], check=True)
     print(f"[build] Built {lib_path} ({lib_path.stat().st_size} bytes)")
     return lib_path
+
+
+def stage_buffer_a2d(em: str) -> str:
+    # Both CP run classifiers use this predicate. Avoid partial RM6_BLIT2DSCALE
+    # copies with a CP head/tail if the two addresses can never align together.
+    em = must_replace(
+        em,
+        "        if ((s & 63u) != (d & 63u)) return false;\n"
+        "        return (d >= s + sz) || (s >= d + sz);",
+        """        if (s > UINT64_MAX - sz || d > UINT64_MAX - sz) return false;
+        if (((s ^ d) & 63u) && a690_linear_rows_a2d_disabled()) return false;
+        return (d >= s + sz) || (s >= d + sz);""", "CopyBuf A2D classifier")
+    anchor = "                    const uint64_t head_misalign = (64u - (cur_dst & 63u)) & 63u;"
+    em = must_replace(em, anchor, """                    if ((cur_src ^ cur_dst) & 63u) {
+                        // Interleaved R32_UINT rows handle independent src/dst X.
+                        // Bound each slice to the existing 14-bit height limit.
+                        constexpr uint32_t pitch = 16384u;
+                        while (rem) {
+                            const uint32_t rows = static_cast<uint32_t>(
+                                std::clamp<uint64_t>(rem / pitch, 1u, 0x3fffu));
+                            const uint64_t width = std::min<uint64_t>(rem, pitch);
+                            st = emit_a690_linear_rows_a2d(writer, cur_src, pitch, cur_dst, pitch,
+                                width, rows, n_bos + 2, n_relocs, attach_cmd_refs);
+                            if (st != NM_EMIT_OK) return st;
+                            cur_src += width * rows;
+                            cur_dst += width * rows;
+                            rem -= width * rows;
+                        }
+                        st = writer.ensure_budget(80, 0, 0, NM_IB_SEG_CONTAINS_BLIT);
+                        if (st != NM_EMIT_OK) return st;
+                        st = writer.emit_a740_barrier(true, true, true);
+                        if (st != NM_EMIT_OK) return st;
+                        break;
+                    }
+""" + anchor, "CopyBuf mismatched offsets")
+    # The interleaved B2T/T2B dispatch previously exited before the upstream
+    # A2D completion barrier. A subsequent CP copy or shader can consume it.
+    anchor = "                            row_bytes, cp.copy_height, n_bos + 2, n_relocs, attach_cmd_refs);"
+    return must_replace(em, anchor, anchor + """
+                        if (st != NM_EMIT_OK) return st;
+                        st = writer.ensure_budget(80, 0, 0, NM_IB_SEG_CONTAINS_BLIT);
+                        if (st != NM_EMIT_OK) return st;
+                        st = writer.emit_a740_barrier(true, true, true);""", "close linear A2D writes")
+
+
+def stage_gmem_policy(em: str) -> str:
+    # Memoryless textures also have tokens and VAs. Use actions as the
+    # observable transient hint, never drop a VA or rewrite a store/resolve.
+    em = must_replace(
+        em,
+        "                    const bool preferGmem1x = limits.prefer_gmem_1x || envPreferGmemTiled1x;",
+        "                    const bool prefer_requested = limits.prefer_gmem_1x || envPreferGmemTiled1x;",
+        "preserve explicit preference")
+    anchor = "                    const bool feedback = raster_order_feedback || facts.fb_mask || facts.fb_barriers;"
+    em = must_replace(em, anchor, anchor + """
+                    const bool a690_transient = [&] {
+                        if (limits.chip_id != nm::pm4::a690::kChipIdA690 ||
+                            rp.render_mode != NM_RENDER_MODE_GMEM || rp.sample_count > 1u ||
+                            rp.reserved > 1u || feedback || facts.general_barrier ||
+                            pass_has_uav_writes || resolve_mask || facts.indirect) return false;
+                        auto transient = [](uint32_t load, uint32_t store) {
+                            return load != NM_LOAD_ACTION_LOAD && store == NM_STORE_ACTION_DONT_CARE;
+                        };
+                        for (uint32_t i = 0; i < rp.color_count; ++i) {
+                            const auto &a = rp.colors[i];
+                            if (a.pixel_format != NM_FMT_NONE &&
+                                transient(a.load_action, a.store_action)) return true;
+                        }
+                        if (!rp.has_depth_stencil) return false;
+                        const auto &ds = rp.depth_stencil;
+                        if (transient(ds.load_action, ds.store_action)) return true;
+                        return (ds.flags & NM_ATT_FLAG_HAS_STENCIL_ACTIONS) &&
+                            transient((ds.flags >> NM_ATT_FLAG_STENCIL_LOAD_SHIFT) & NM_ATT_FLAG_STENCIL_LOAD_MASK,
+                                      (ds.flags >> NM_ATT_FLAG_STENCIL_STORE_SHIFT) & NM_ATT_FLAG_STENCIL_STORE_MASK);
+                    }();
+                    const bool preferGmem1x = prefer_requested || a690_transient;""", "transient 1x policy")
+    # Let short adjacent passes reach the existing full seam checks. No
+    # changes to alias, state reset, query, barrier or capacity validation.
+    return must_replace(em,
+        "                                const bool a690_keep_gmem = a690_2d_gmem || a690_3d_gmem;",
+        """                                const bool a690_merge_candidate = [&] {
+                                    if (!a690_base_gmem || sA690StrictGmem || pass_has_uav_writes ||
+                                        facts.general_barrier || resolve_mask || oq_vis_va ||
+                                        rp.has_depth_stencil || rp.color_count != 1u ||
+                                        rp.colors[0].store_action != NM_STORE_ACTION_STORE ||
+                                        plan.total_tiles != 1u || !early_draw_count ||
+                                        facts.end + 1u >= hdr.command_count) return false;
+                                    const auto &next = commands[facts.end + 1u];
+                                    NmRenderPassBeginPayload rp2{};
+                                    if (next.opcode != NM_CMD_BEGIN_PASS || next.inline_args[3] ||
+                                        next.payload_bytes < sizeof(rp2)) return false;
+                                    std::memcpy(&rp2, batch_bytes + hdr.payload_offset + next.payload_offset,
+                                                sizeof(rp2));
+                                    return rp2.render_mode == NM_RENDER_MODE_GMEM && !rp2.has_depth_stencil &&
+                                        rp2.color_count == 1u && rp2.colors[0].va == rp.colors[0].va &&
+                                        rp2.colors[0].load_action == NM_LOAD_ACTION_LOAD;
+                                }();
+                                const bool a690_keep_transient = a690_base_gmem && a690_transient &&
+                                    plan.total_tiles <= 24u && !sA690StrictGmem;
+                                const bool a690_keep_gmem = a690_keep_transient || a690_merge_candidate ||
+                                    a690_2d_gmem || a690_3d_gmem;""", "keep GMEM through fusion checks")
+
+
+def stage_indirect_compute(em: str) -> str:
+    # The indirect packet always consumes three words, even when the shader
+    # has no num_workgroups constant. Rust puts the argument BO in this span.
+    start = em.index("                bool need_scratch_copy = false;", em.index("case NM_CMD_DISPATCH_COMPUTE_INDIRECT: {"))
+    end = em.index("                    if ((indirect_va & 0xFULL)", start)
+    if em[start:end].count("if (rem < 12ULL)") != 1:
+        raise ValueError("unexpected indirect dispatch bounds check")
+    return em[:start] + """                bool need_scratch_copy = false;
+                uint64_t remaining = 0;
+                for (uint32_t r = 0; r < cmd.resource_count; ++r) {
+                    const auto &addr = resources[cmd.resource_start + r].gpu_addr;
+                    if (!addr.va || indirect_va < addr.va) continue;
+                    const uint64_t off = indirect_va - addr.va;
+                    if (off < addr.size_bytes) {
+                        remaining = addr.size_bytes - off;
+                        break;
+                    }
+                }
+                if (remaining < 12u || indirect_va > UINT64_MAX - 11u)
+                    return NM_EMIT_ERR_BOUNDS_OVERFLOW;
+                if (need_wg_load) {
+                    const bool has_16b_room = remaining >= 16u;
+""" + em[end:]
+
+
+def stage_vsc(em: str) -> str:
+    # Same exact opt-in as the Rust VSC allocator. No A750 simultaneous
+    # binning, scratch visibility snapshots, ABS_MASK or empty-tile skip.
+    anchor = "bool hw_vsc_disabled(uint32_t chip_id) {"
+    em = must_replace(em, anchor, anchor + r'''
+    if (chip_id == nm::pm4::a690::kChipIdA690) {
+        static const bool disabled = [] {
+            const char *v = std::getenv("NATIVE_METAL_DISABLE_HW_VSC");
+            const char *skip = std::getenv("NATIVE_METAL_DISABLE_VSC_OVERFLOW_TEST");
+            return !v || v[0] != '0' || v[1] != '\0' || (skip && *skip && *skip != '0');
+        }();
+        return disabled;
+    }''', "FD690 explicit VSC opt-in")
+    # LRZ eligibility is decided before the VS-only IB can be accepted.
+    # A BO alone cannot guarantee that a multi-tile pass actually bins.
+    em = must_replace(em, "                            (plan.total_tiles >= 2u &&\n"
+                      "                             !hw_vsc_disabled(limits.chip_id) &&",
+                      "                            (limits.chip_id != nm::pm4::a690::kChipIdA690 &&\n"
+                      "                             plan.total_tiles >= 2u && !hw_vsc_disabled(limits.chip_id) &&",
+                      "FD690 keep multi-tile LRZ independent of VSC allocation")
+    anchor = "                        const bool vsc_pipes_ok = vsc_bo_ready && gmem_budget.use_ib2 &&"
+    em = must_replace(em, anchor, """                        // First FD690 qualification envelope. The vertex cap is policy,
+                        // not an estimate of the hardware stream encoding.
+                        auto a690_vsc_safe = [&]() {
+                            if (limits.chip_id != nm::pm4::a690::kChipIdA690) return false;
+                            if ((limits.vsc_bo_va & 4095u) ||
+                                limits.vsc_bo_va > UINT64_MAX - limits.vsc_bo_bytes ||
+                                !rp.has_depth_stencil || rp.sample_count > 1u || rp.reserved > 1u ||
+                                rp.color_count > 4u || plan.total_tiles > 24u || pass_draw_count > 256u ||
+                                pass_has_indirect_draw || pass_has_uav_writes || feedback || is_fb_fetch_pass ||
+                                resolve_mask || oq_vis_va || !cur_pass_oq.slots.empty() ||
+                                fused_spans.size() != 1u || pass_body_has_sync_or_uav_write(ci, end_ci))
+                                return false;
+                            uint64_t vertices = 0;
+                            for (uint32_t j = ci + 1u; j < end_ci; ++j) {
+                                const auto &c = commands[j];
+                                if (c.opcode == NM_CMD_DRAW_PRIMITIVES) {
+                                    vertices += (c.inline_args[1] >> 32) * uint32_t(c.inline_args[2]);
+                                } else if (c.opcode == NM_CMD_DRAW_INDEXED_PRIMITIVES) {
+                                    vertices += (c.inline_args[2] >> 32) * uint32_t(c.inline_args[2]);
+                                }
+                                if (vertices > 65536u) return false;
+                            }
+                            return vertices > 0u;
+                        };
+""" + anchor + "\n                            a690_vsc_safe() &&", "FD690 direct 3D VSC policy")
+    # Gen6 SET_BIN_DATA5_OFFSET reads real VSC registers. Reissue the
+    # three address pairs per tile, as in tu_render_tile_select (1565-1575).
+    anchor = "                                    st = emit_gmem_tile_begin(writer, rp, plan, tx, ty,"
+    em = must_replace(em, anchor, """                                    if (run_hw_vsc) {
+                                        st = emit_gmem_vsc_pseudo_regs(writer, limits.vsc_bo_va, &vsc_plan);
+                                        if (st != NM_EMIT_OK) return st;
+                                    }
+""" + anchor, "restore Gen6 VSC bases per tile")
+    return must_replace(em, "static_cast<uint64_t>(gmem_active_tiles) * 28ULL)",
+                        "static_cast<uint64_t>(gmem_active_tiles) * (28ULL + 9ULL))",
+                        "VSC per-tile address budget")
+
 
 
 def run_host_tests(stage_dir: Path, out_dir: Path) -> Path:
