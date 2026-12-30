@@ -161,7 +161,22 @@ CI147 将切换拆到停机和恢复两个回调。桌面先验证一次往返�
 
 对健康控制器，[停机](https://github.com/gaokun3-dev/linux/blob/1d156293b9c73ad10f3e6d6c0ab0fbb600243266/drivers/nvme/host/pci.c#L3556-L3611) 会冻结入口、限时等待在途请求、停发并删除 I/O 队列，发出[正常关闭通知并等待 SHST](https://github.com/gaokun3-dev/linux/blob/1d156293b9c73ad10f3e6d6c0ab0fbb600243266/drivers/nvme/host/core.c#L2780-L2804)，再处理剩余完成和取消。唤醒时 `last_ps == U32_MAX` 触发重置调度。
 
-XNU [napPostFlush](native/GaokunNvme.cpp#L1621) 和 [GaokunSleepDrain](native/GaokunSleepDrain.h) 观察静默窗口。CI130 进入 PSCI 前磁盘 Q1 和日志 Q2 的计数分别为 314411/314411 和 203/203。后续请求仍可使静默条件失效。关链前需要同时挡住两条路径，给诊断、超时和失败处理留独立于磁盘的存储。恢复先验链路，再重建控制器和队列，最后放行根卷请求。
+XNU [napPostFlush](native/GaokunNvme.cpp#L1993) 和 [GaokunSleepDrain](native/GaokunSleepDrain.h) 观察静默窗口。CI130 进入 PSCI 前磁盘 Q1 和日志 Q2 的计数分别为 314411/314411 和 203/203。后续请求仍可使静默条件失效。关链前需要同时挡住两条路径，给诊断、超时和失败处理留独立于磁盘的存储。恢复先验链路，再重建控制器和队列，最后放行根卷请求。
+
+### 从空闲检查到控制器停机
+
+CI149 在本地 CI148B 基础上加入管理队列观察。两次接电 RTC 唤醒分别为 10.244 和 85.318 秒，后一次触发了电源键测试的兜底闹钟。两次均记录 `clean=1 interrupted=0 admin=0`，唤醒后 SMART、Q1 和 Q2 都继续前进。长测前通过 `F_FULLFSYNC` 写入 16 MiB 独立文件，醒后用 `F_NOCACHE` 逐字节读回，SHA-256 一致。系统盘仍为 D0，DDR 驻留增量为零。以上仅覆盖本地增量内核。
+
+第三次由电源键在 9.300 秒唤醒。按下和释放各一次，RTC 报告取消兜底，测试文件跨重启和唤醒后的哈希均一致。此次不能计为完整脚本通过。启动初次 RTC 采样无效，上电自检前的复查正常。唤醒后的最后一次闹钟检查未匹配，脚本提前退出。该检查未保存原值，无法定位原因。同次启动另行核验了中断恢复、存储计数、无线网络和默认路由，后续连续 64 次只读采样均显示闹钟空闲。
+
+| 阶段 | Linux 在这块板上的源码路径 | XNU 需要满足的条件 |
+| --- | --- | --- |
+| 入口冻结 | 等待在途请求，停发块请求 | Q1 的工作线程、Q0 的 SMART 轮询和绕开工作线程的 Q2 日志都要停止访问设备。当前最后一次原子检查只能观察静默 |
+| 删除队列 | [先删 SQ 再删 CQ](https://github.com/gaokun3-dev/linux/blob/1d156293b9c73ad10f3e6d6c0ab0fbb600243266/drivers/nvme/host/pci.c#L3349-L3381)，各自从高编号向下 | 保留 Q0 等待每条管理命令完成。若只分配到 Q1，不能假设 Q2 存在 |
+| 关闭控制器 | 设置正常关闭通知，等待 SHST 完成 | 不能在最后一个核关闭中断后等待磁盘。开始删除队列后，取消休眠也需要先恢复存储 |
+| 恢复 | [重建管理队列、控制器和 I/O 队列](https://github.com/gaokun3-dev/linux/blob/1d156293b9c73ad10f3e6d6c0ab0fbb600243266/drivers/nvme/host/pci.c#L3644-L3728) 后放行 | 保留原块设备和日志位置，核实命名空间、队列数和 APST 状态。不能再次发布根设备或重新写入日志启动记录 |
+
+`python3 -B tests/test_gaokun_queues.py` 在内存中模拟重建同一组 Q2 页面。旧队列停止 DMA、日志写入互斥和页面清零同步是调用方的前提。检查空环无法证明硬件已停机。实机休眠尚未调用重建逻辑。
 
 ## 根端口、互连和集群
 

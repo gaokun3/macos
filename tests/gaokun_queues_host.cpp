@@ -21,7 +21,64 @@ struct IO {
         else { assert(off==0x1014); ++acks; }
     }
 };
+// A new NVMe queue starts at slot zero with phase one. The journal's
+// durable record number and the boot-wide telemetry must keep advancing.
+struct Ring {
+    uint32_t *sq, *cq;
+    unsigned sent=0, acked=0;
+    bool live() const { return true; }
+    uint64_t ms() const { return 0; }
+    void sync(void *,unsigned) {}
+    void doorbell(unsigned off,unsigned next) {
+        if (off==0x1010) {
+            assert(sent==acked && next==((sent+1)&15));
+            auto cmd=sq+16*(sent&15);
+            auto cqe=cq+4*(sent&15);
+            assert((cmd[0]&65535)==1 && cmd[12]==((1u<<30)|7));
+            cqe[2]=2u<<16;
+            cqe[3]=(cmd[0]>>16) | ((1u^((sent>>4)&1))<<16);
+            ++sent;
+        } else {
+            assert(off==0x1014 && sent==acked+1 && next==(sent&15));
+            ++acked;
+        }
+    }
+};
+
+static void checkRestart() {
+    uint32_t sq[256]{}, cq[64]{};
+    Record r{};
+    Journal j{100,100,4096,1,0,sq,cq,&r,512};
+    unsigned total=UINT32_MAX-20;
+    j.submitted=total;
+    j.seq=100ull+total;
+    uint64_t seq=j.seq;
+    assert(j.rebaseEmptyQueue());
+    const unsigned rounds[]={1,15,16,17,33,32};
+    for (unsigned n:rounds) {
+        Ring ring{sq,cq};
+        for (unsigned i=0;i<n;++i) {
+            assert(j.commit(ring,Hud,0));
+            assert(r.boot==100 && r.seq==seq);
+            const auto slot=(r.seq-1)%records;
+            assert(sq[16*(i&15)+10]==512+8*(1+slot));
+            ++seq;
+            ++total;
+            assert(total==j.submitted);
+        }
+        assert(valid(r,(r.seq-1)%records) && ring.acked==n);
+        // Test harness supplies fresh queue memory, never a live controller.
+        assert(!j.rebaseEmptyQueue());
+        memset(sq,0,sizeof(sq));
+        assert(!j.rebaseEmptyQueue());
+        memset(cq,0,sizeof(cq));
+        assert(j.rebaseEmptyQueue());
+        assert(j.seq==seq && j.boot==100 && j.submitted==total);
+    }
+}
+
 int main() {
+    checkRestart();
     GaokunQueueSample::Trace t{};
     uint64_t a=0,b=0;
     assert(!t.snapshot(a,b));
@@ -55,6 +112,11 @@ int main() {
         assert(io.sends==(i==0 || i>=4));
         if (i>=4) assert(!j.boot && !j.submitted);
         if (!i) assert(j.submitted==1 && j.seq==2);
+        else {
+            memset(sq,0,sizeof(sq));
+            memset(cq,0,sizeof(cq));
+            assert(!j.rebaseEmptyQueue());
+        }
     }
-    std::puts("PASS immutable queue pair sample and journal completion faults");
+    std::puts("PASS queue samples, journal ring restarts and completion faults");
 }

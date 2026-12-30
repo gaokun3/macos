@@ -153,6 +153,18 @@ struct Journal {
     // Memory only. The on-disk Record and queue protocol stay unchanged.
     enum Failure : uint32_t { None, BadInput, Budget, Range, Identity, Status, Timeout };
     uint32_t lastFailure = None;
+    uint32_t queueBase = 0;
+
+    // Caller must exclude all log writers, stop DMA, and re-create Q2 on
+    // the same pinned, zeroed, CPU-synchronized pages. This checks memory
+    // only. Never revive a failed journal or reset its on-disk position.
+    bool rebaseEmptyQueue() {
+        if (!boot || seq < boot || lastFailure != None || !sq || !cq) return false;
+        for (unsigned i=0; i<16*16; ++i) if (sq[i]) return false;
+        for (unsigned i=0; i<16*4; ++i) if (cq[i]) return false;
+        queueBase = submitted;
+        return true;
+    }
     bool fail(Failure reason) {
         __atomic_store_n(&lastFailure,uint32_t(reason),__ATOMIC_RELEASE);
         return false;
@@ -175,7 +187,8 @@ struct Journal {
         memset(out->text + n, 0, sizeof(out->text) - n);
         out->crc = checksum(*out);
 
-        const unsigned slot = submitted & 15U;
+        const uint32_t index = submitted - queueBase;
+        const unsigned slot = index & 15U;
         const unsigned next = (slot + 1) & 15U;
         const uint32_t cid = (submitted + 1) & 65535U;
         auto cmd = sq + slot * 16;
@@ -196,7 +209,7 @@ struct Journal {
         for (unsigned i = 0; i < 500000; ++i) {
             io.sync(cq + 4 * (slot & ~3U), 64);
             const uint32_t status = entry[3];
-            if (((status >> 16) & 1U) == (1U ^ ((submitted >> 4) & 1U))) {
+            if (((status >> 16) & 1U) == (1U ^ ((index >> 4) & 1U))) {
                 if ((status & 65535U) != cid || (entry[2] >> 16) != 2) { reason=Identity; break; }
                 if ((status >> 17) & 2047U) { reason=Status; break; }
                 io.doorbell(0x1014, next);
