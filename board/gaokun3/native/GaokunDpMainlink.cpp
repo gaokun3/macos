@@ -399,16 +399,31 @@ bool DpCtrl::disableMainlink() {
     return true;
 }
 
+// msm_dp_ctrl_off_link(): reset the controller after mainlink disable
+// while its clocks are still running. Do not reset the shared QMP here.
+bool DpCtrl::resetWhileClocked() {
+    const uint32_t addr = port_.dpAhbBase + kDpAhbSwReset;
+    const uint32_t orig = bus_.read32(bus_.ctx, addr);
+    if (orig == kMmioReadInvalid || (orig & 1u)) return false;
+    bus_.write32(bus_.ctx, addr, orig | 1u);
+    bus_.delayUs(bus_.ctx, cfg_.resetUs);
+    bus_.write32(bus_.ctx, addr, orig);
+    return bus_.read32(bus_.ctx, addr) == orig;
+}
+
 bool DpCtrl::setPattern(uint8_t stateBit) {
     if (stateBit > 4u) return false;
     const uint32_t state = stateBit ? (1u << (stateBit - 1u)) : 0u;
     lastStep_ = 320;
+    // msm_dp_ctrl_link_train_1/2 clears STATE_CTRL before each pattern.
+    if (stateBit) rwWrite(kDpLinkStateCtrl, 0u);
     if (!rwWrite(kDpLinkStateCtrl, state)) return false;
     if (stateBit == 0u) { lastStep_ = 0; return true; }
     const uint32_t readyMask = 1u << (stateBit + 2u);
     if (!pollSet(port_.dpLinkBase + kDpLinkMainlinkReady, readyMask,
                  cfg_.patternPollStepUs, cfg_.patternPollTimeoutUs)) {
         lastStep_ = 321;
+        patternTimeout_ = lastRead_;
         return false;
     }
     lastStep_ = 0;
@@ -533,6 +548,7 @@ bool DpLinkHardware::prepare() {
 bool DpLinkHardware::configure(uint32_t rateKbps, uint8_t lanes, bool enhanced,
                                bool ssc) {
     if (configured_) resetLink();
+    if (!resetOk_) return false;
     if (!prepared_ && !prepare()) return false;
     if (!qmp_.configureMainlink(rateKbps, lanes, reverse_, ssc)) {
         lastStep_ = 510 + qmp_.lastStep();
@@ -583,7 +599,7 @@ bool DpLinkHardware::setPattern(uint8_t stateBit) {
 void DpLinkHardware::resetLink() {
     if (!configured_) return;
     ctrl_.setPattern(0u);
-    ctrl_.disableMainlink();
+    resetOk_ = ctrl_.disableMainlink() && ctrl_.resetWhileClocked();
     clocks_.disable();
     if (prepared_) qmp_.powerDown();
     configured_ = false;

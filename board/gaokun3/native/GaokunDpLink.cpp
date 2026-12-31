@@ -86,10 +86,14 @@ DpLinkError DpLinkTrainer::writePattern(uint8_t pattern, DpLinkResult &out) {
     const uint32_t maxTries = (pattern == kDpTrainingPatternDisable) ? 1u : 3u;
     for (uint32_t attempt = 0; attempt < maxTries; ++attempt) {
         bool ok = true;
-        if (ops_.setPattern != nullptr && !ops_.setPattern(ops_.ctx, stateBit))
+        if (ops_.setPattern != nullptr && !ops_.setPattern(ops_.ctx, stateBit)) {
+            ++out.patternSourceTimeouts;
             ok = false;
-        if (ok && aux_.nativeWrite(kDpcdTrainingPatternSet, &value, 1u) != DpAuxStatus::Ok)
+        }
+        if (ok && aux_.nativeWrite(kDpcdTrainingPatternSet, &value, 1u) != DpAuxStatus::Ok) {
+            ++out.patternAuxFailures;
             ok = false;
+        }
         if (ok) {
             out.error = DpLinkError::Ok;
             return DpLinkError::Ok;

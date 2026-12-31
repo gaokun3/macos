@@ -359,6 +359,7 @@ DpStreamError DpStream::program(const DpDisplayMode &mode, uint32_t rateKbps,
 
     // 11. Clear a stale READY_FOR_VIDEO latched bit, then SEND_VIDEO + wait.
     bus_.write32(bus_.ctx, port_.dpAhbBase + kDpAhbIntrStatus2, 1u << 1);
+    idleRequested_ = idleSent_ = false;
     if (!ctrl_.sendVideo()) {
         r.error = DpStreamError::VideoNotReady;
         lastStep_ = 602;
@@ -373,8 +374,27 @@ DpStreamError DpStream::program(const DpDisplayMode &mode, uint32_t rateKbps,
     return DpStreamError::Ok;
 }
 
-void DpStream::pushIdle() {
+bool DpStream::pushIdle() {
+    // Keep the timing source and PIXEL0 alive through IDLE_PATTERN_SENT.
+    // stop() may follow an explicit pushIdle() after the source is off.
+    if (idleRequested_) return idleSent_;
+    if (!pixelOn_) return false;
+    idleRequested_ = true;
+    const uint32_t sent = 1u << 3;
+    const uint32_t addr = port_.dpAhbBase + kDpAhbIntrStatus2;
+    bus_.write32(bus_.ctx, addr, sent << 1);
     rwWrite(port_.dpLinkBase, kDpLinkStateCtrl, 0x100u);
+    for (unsigned tick = 0; tick < 30; ++tick) {
+        bus_.delayUs(bus_.ctx, 1000u);
+        const uint32_t v = bus_.read32(bus_.ctx, addr);
+        if (v == kMmioReadInvalid) break;
+        if (v & sent) {
+            bus_.write32(bus_.ctx, addr, sent << 1);
+            idleSent_ = true;
+            break;
+        }
+    }
+    return idleSent_;
 }
 
 void DpStream::stop() {

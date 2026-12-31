@@ -611,6 +611,8 @@ static void testLinkFailures() {
         DpLinkResult out;
         CHECK_EQ((int)train(s, c, cfg, out), (int)DpLinkError::TrainingPatternFailed);
         CHECK_EQ(out.patternRetries, 2u);
+        CHECK_EQ(out.patternSourceTimeouts, 3u);
+        CHECK_EQ(out.patternAuxFailures, 0u);
         CHECK_EQ(out.attempts, 1u);
         CHECK_EQ(c.resetCalls, 1);
         CHECK_EQ(c.failPatternCalls, 96);
@@ -1598,6 +1600,8 @@ public:
     std::vector<std::pair<uint32_t, uint32_t>> writes;
     std::vector<uint32_t> delays;
     std::vector<uint32_t> stateWrites;
+    bool idleTimeout = false;
+    bool stuckReset = false;
 
     uint32_t read32(uint32_t a) {
         auto it = regs.find(a);
@@ -1621,6 +1625,9 @@ public:
             if (a == q + 0x2210u && v == 0x18u) regs[q + 0x22dcu] |= 2u;
             if (a == q + 0x2210u && v == 0x19u) regs[q + 0x22dcu] |= 2u;
         }
+        if (stuckReset && a == ahb + kDpAhbSwReset) regs[a] |= 1u;
+        if (!idleTimeout && a == l + kDpLinkStateCtrl && v == 0x100u)
+            regs[ahb + kDpAhbIntrStatus2] |= 8u;
         // CTRL pattern-ready handshake.
         if (a == l + kDpLinkStateCtrl) {
             stateWrites.push_back(v);
@@ -1712,10 +1719,12 @@ static void testMainlinkHw() {
     CHECK(link.setPattern(1u));
     CHECK(link.setPattern(4u));
     CHECK(link.setPattern(0u));
-    CHECK_EQ(hw.stateWrites.size(), 3u);
-    CHECK_EQ(hw.stateWrites[0], 1u);
-    CHECK_EQ(hw.stateWrites[1], 8u); // TPS4 state bit 4 -> BIT(3)
+    CHECK_EQ(hw.stateWrites.size(), 5u);
+    CHECK_EQ(hw.stateWrites[0], 0u);
+    CHECK_EQ(hw.stateWrites[1], 1u);
     CHECK_EQ(hw.stateWrites[2], 0u);
+    CHECK_EQ(hw.stateWrites[3], 8u); // TPS4 state bit 4 -> BIT(3)
+    CHECK_EQ(hw.stateWrites[4], 0u);
     CHECK(link.ctrl().sendVideo());
     CHECK_EQ(hw.regs[kDpPortC0.dpLinkBase + kDpLinkStateCtrl], 0x80u);
     CHECK_EQ(hw.regs[kDpPortC0.dpAhbBase + kDpAhbIntrStatus2] & 1u, 0u); // acked
@@ -1809,6 +1818,38 @@ static void testMainlinkHw() {
     CHECK_EQ(stuck.regs[clk]&1u,0u);
     CHECK_EQ(stuck.regs[q+0x2218u],2u);
     CHECK(stuck.stateWrites.empty());
+    // Pin D: AUX already owns QMP in USB3DP, never revert COM to DP-only.
+    for (bool reversed : {false, true}) {
+        MockLinkHw paired;
+        paired.regs[q] = 3u;
+        MmioBus mb = paired.bus();
+        DpLinkHardware h(mb, kDpPortC0, reversed, qcfg);
+        h.markPrepared();
+        CHECK(h.configure(kDpRateHbrKbps, 2u, true, false));
+        CHECK_EQ(paired.regs[q], 3u);
+        CHECK_EQ(paired.regs[q + 0x2218u], reversed ? 0x6du : 0x75u);
+        CHECK_EQ(paired.regs[q + 0x221cu], reversed ? 0x4cu : 0x5cu);
+        CHECK_EQ(paired.regs[q + 0x2270u], 0x01u);
+        CHECK_EQ(paired.regs[kDpPortC0.dpLinkBase + kDpLinkConfigurationCtrl], 0x4157u);
+        const size_t begin = paired.writes.size();
+        h.resetLink();
+        CHECK(h.resetOk());
+        const uint32_t reset = kDpPortC0.dpAhbBase + kDpAhbSwReset;
+        const uint32_t clk = 0x0af00000u + kDpPortC0.dispccLinkCbcr;
+        size_t on=0, off=0, gated=0;
+        for (size_t i = begin; i < paired.writes.size(); ++i) {
+            const auto w = paired.writes[i];
+            if (w.first == reset && (w.second & 1u)) on = i;
+            if (w.first == reset && !(w.second & 1u)) off = i;
+            if (w.first == clk && !(w.second & 1u)) gated = i;
+        }
+        CHECK(on >= begin && off > on && gated > off);
+        CHECK(h.configure(kDpRateHbrKbps, 2u, true, false));
+        paired.stuckReset = true;
+        h.resetLink();
+        CHECK(!h.resetOk());
+        CHECK(!h.configure(kDpRateHbrKbps, 2u, true, false));
+    }
     // C1/QMP1 deltas: separate bases, TYPEC reverse 0x03, PD_CTL 2-lane reverse 0x6d.
     MockLinkHw hw3;
     MmioBus bus3 = hw3.bus();
@@ -1852,6 +1893,10 @@ static void testStream() {
     CHECK(dpMvidNvid(kDpRateRbrKbps, 148500u, mvid, nvid));
     CHECK_EQ(mvid, 30030u); CHECK_EQ(nvid, 32760u);
     uint32_t tu = 0, vb = 0;
+    CHECK(dpModeFitsLink(dpMode1080p60(), kDpRateHbrKbps, 2u, 24u));
+    CHECK(!dpModeFitsLink(dpMode1080p60(), kDpRateRbrKbps, 2u, 24u));
+    CHECK(dpSimpleTu(kDpRateHbrKbps, 2u, 148500u, 1920u, 2200u, 24u, tu, vb));
+    CHECK_EQ(tu, 39u); CHECK_EQ(vb, 33u);
     CHECK(dpSimpleTu(kDpRateHbr2Kbps, 4u, 148500u, 1920u, 2200u, 24u, tu, vb));
     CHECK_EQ(tu + 1u, 63u); CHECK_EQ(vb, 13u);
     CHECK(dpSimpleTu(kDpRateHbr2Kbps, 4u, 65000u, 1024u, 1344u, 24u, tu, vb));
@@ -1910,11 +1955,15 @@ static void testStream() {
     CHECK(!st.startPixelClock(dpMode1024x768p60(), kDpRateRbrKbps, &ri));
     CHECK(!st.startPixelClock(dpMode1080p60(), kDpRateHbr2Kbps, &ri));
     CHECK_EQ(hw.regs[0x0af00000u + pc + 8u], 0x000du); // old RCG untouched
-    st.pushIdle();
+    CHECK(st.pushIdle());
+    const auto once = hw.stateWrites.size();
+    CHECK(st.pushIdle());
+    CHECK_EQ(hw.stateWrites.size(), once);
     CHECK_EQ(hw.regs[kDpPortC0.dpLinkBase + kDpLinkStateCtrl], 0x100u);
     CHECK_EQ(hw.regs[0x0af00000u + kDpPortC0.dispccPixel0Cbcr] & 1u, 1u); // clock still on
     st.stop();
     CHECK_EQ(hw.regs[0x0af00000u + kDpPortC0.dispccPixel0Cbcr] & 1u, 0u);
+    CHECK_EQ(hw.stateWrites.size(), once);
     CHECK(st.startPixelClock(dpMode1080p60(), kDpRateHbr2Kbps, &ri));
     // 1080p60 (needs 2-LM DPU, but the DP controller MSA path is independent).
     DpStreamResult r2;
@@ -1926,6 +1975,10 @@ static void testStream() {
     CHECK_EQ(r2.msaWidthPol, (5u << 16) | 44u);
     CHECK_EQ(r2.mvid, 17985u); CHECK_EQ(r2.nvid, 65400u);
     CHECK_EQ(r2.pixelM, 0x000bu);
+    hw.idleTimeout = true;
+    const auto polls = hw.delays.size();
+    CHECK(!st.pushIdle());
+    CHECK_EQ(hw.delays.size(), polls + 30u);
     st.stop();
     CHECK_EQ(hw.regs[kDpPortC0.dispccPixel0Cbcr] & 1u, 0u);
     CHECK_EQ(hw.regs[kDpPortC0.dpLinkBase + kDpLinkStateCtrl], 0x100u);

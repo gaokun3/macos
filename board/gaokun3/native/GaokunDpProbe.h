@@ -51,6 +51,12 @@ struct GkDpEcState {
     uint8_t irq = 0;
 };
 
+// EC 0xD3 reports DP pin assignment D as 4 or 10 in the two orientations.
+// Keep the dedicated DP path unchanged. Other mixed assignments are unknown.
+inline bool dpSupportedMux(unsigned mux, unsigned pin) {
+    return mux == 2u || (mux == 3u && (pin == 4u || pin == 10u));
+}
+
 enum class DpProbeStatus : int32_t {
     Ok = 0,
     // Non-intrusive skips (no MMIO writes performed).

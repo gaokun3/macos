@@ -157,6 +157,8 @@ struct DpLinkResult {
     uint32_t eqAttempts = 0;     // channel-equalization status polls
     uint32_t fallbacks = 0;      // rate or lane downshifts
     uint32_t configureCount = 0; // hardware configureLink callbacks
+    uint32_t patternSourceTimeouts = 0;
+    uint32_t patternAuxFailures = 0;
     uint32_t patternRetries = 0; // transient controller/DPCD TPS arm retries
     uint32_t lastRateKbps = 0;
     uint8_t lastLanes = 0;

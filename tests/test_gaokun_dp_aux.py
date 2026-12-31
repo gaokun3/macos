@@ -1144,6 +1144,24 @@ static void testProbeSuccessAndRollback() {
     DpProbeResult mout;
     CHECK_EQ((int)gaokunDpProbeRun(probeMockBus(mdev), mreq, mout), (int)DpProbeStatus::Ok);
     CHECK(mout.rollbackOk);
+    CHECK_EQ(mout.qmpModeAfter & 0xffu, 3u);
+    CHECK_EQ(mout.qmpResetOverrideAfter & 0x3fu, 0x30u);
+    CHECK_EQ(mdev.regs[kQmp0Base + kQmpComRegPhyModeCtrl], mout.qmpModeBefore);
+    CHECK_EQ(mdev.regs[kQmp0Base + kQmpComRegResetOvrdCtrl], mout.qmpResetOverrideBefore);
+    MockProbeDevice split;
+    fillKnownAux(split);
+    auto mixed = probeRequest(ecState(1, 3, 10, 1));
+    mixed.usb3Owned = true;
+    CHECK_EQ((int)gaokunDpProbeRun(probeMockBus(split), mixed, mout), (int)DpProbeStatus::SkippedUsb3Owned);
+    mixed.usb3Owned = false;
+    mixed.ec.pin = 3;
+    CHECK_EQ((int)gaokunDpProbeRun(probeMockBus(split), mixed, mout), (int)DpProbeStatus::SkippedNotDpMode);
+    CHECK(split.writes.empty());
+    mixed.ec.pin = 10;
+    CHECK_EQ((int)gaokunDpProbeRun(probeMockBus(split), mixed, mout), (int)DpProbeStatus::Ok);
+    CHECK_EQ(mout.qmpTypecAfter & 3u, 3u);
+    CHECK_EQ(mout.qmpModeAfter & 0xffu, 3u);
+    CHECK(mout.rollbackOk && mout.clocksRestored);
 }
 
 static void testProbeFailuresAndRollback() {

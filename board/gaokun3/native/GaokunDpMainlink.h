@@ -165,6 +165,8 @@ public:
                          uint8_t bpcCode = 1u);
     bool enableMainlink();
     bool disableMainlink();
+    bool resetWhileClocked();
+    uint32_t lastPatternTimeout() const { return patternTimeout_; }
     // stateBit: 0=off; 1=TPS1; 2=TPS2; 3=TPS3; 4=TPS4. Writes STATE_CTRL
     // and polls MAINLINK_READY for the corresponding bit.
     bool setPattern(uint8_t stateBit);
@@ -184,6 +186,7 @@ private:
     MmioBus bus_{};
     const DpPortMap &port_;
     DpCtrlConfig cfg_{};
+    uint32_t patternTimeout_ = 0;
     uint32_t lastStep_ = 0, lastRead_ = 0;
 };
 
@@ -226,6 +229,7 @@ public:
     // probe/training next.
     bool prepare();
     void markPrepared() { prepared_ = true; }
+    bool resetOk() const { return resetOk_; }
     DpLinkPhyOps phyOps();
 
     bool configure(uint32_t rateKbps, uint8_t lanes, bool enhanced, bool ssc);
@@ -239,6 +243,7 @@ public:
     uint32_t lastStep() const { return lastStep_; }
 
 private:
+    bool resetOk_ = true;
     static bool cbConfigure(void *ctx, uint32_t rate, uint8_t lanes,
                             bool enhanced, bool ssc);
     static bool cbSwing(void *ctx, uint8_t v, uint8_t p);

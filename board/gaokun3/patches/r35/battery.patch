@@ -498,7 +498,7 @@
  
    // Bitwise decode matching huawei-gaokun-battery.c (discharging overrides stale charging bit)
    s.discharging = (bst & 1U) != 0;
-@@ -509,11 +803,280 @@ static bool readEcStatus(EcSnapshot &s) {
+@@ -509,11 +803,294 @@ static bool readEcStatus(EcSnapshot &s) {
    return true;
  }
  
@@ -774,17 +774,38 @@
 +  }
 +}
 +
++// DP boot only. A single thread owns I2C15 and each read/ACK pair.
++static unsigned gEarlyDpMask = 0;
++
  static void ecBatteryThread(void *, wait_result_t) {
    thread_set_thread_name(current_thread(), "gaokun-ec-bat");
 -  // Let early IOKit platform settle before talking to EC
 -  IOSleep(1500);
 -
-   if (!g_ec.init()) {
+-  if (!g_ec.init()) {
++  bool initialized = g_ec.init();
++  if (!initialized && __atomic_load_n(&gEarlyDpMask, __ATOMIC_ACQUIRE)) {
++    // Leave the ordinary desktop probe its own chance if early clocks or
++    // mappings are not available. There are no external users at stage 1.
++    OSSafeReleaseNULL(g_ec.seMap);
++    OSSafeReleaseNULL(g_ec.tlmmMap);
++    OSSafeReleaseNULL(g_ec.gccMap);
++    g_ec.se = g_ec.tlmm = g_ec.gcc = nullptr;
++    while (__atomic_load_n(&gEarlyDpMask, __ATOMIC_ACQUIRE)) IOSleep(250);
++    initialized = g_ec.init();
++  }
++  if (!initialized) {
      g_ecStage = -1;
      thread_terminate(current_thread());
-@@ -521,17 +1084,6 @@ static void ecBatteryThread(void *, wait_result_t) {
+@@ -521,17 +1098,12 @@ static void ecBatteryThread(void *, wait_result_t) {
    }
    g_ecStage = 2;
++  // No battery publication, smart charging, lid actions or sensors until
++  // the existing session code releases the early phase at the desktop.
++  while (unsigned early = __atomic_load_n(&gEarlyDpMask, __ATOMIC_ACQUIRE)) {
++    refreshUsbOrientation(early);
++    IOSleep(250);
++  }
  
 -  // Match gaokun_psy_get_bat_present(): if bat_sta (TLMM GPIO 41) is low, pull high & poke EC 0xB2/0x90
 -  uint32_t batIn = EcI2c::rd32(g_ec.tlmm, kEcBatGpio * 0x1000U + 4U) & 1U;
@@ -800,7 +821,7 @@
    // Register GaokunBattery metaclass late & attach to IOPlatformExpert
    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
    if (!handle) {
-@@ -553,143 +1105,231 @@ static void ecBatteryThread(void *, wait_result_t) {
+@@ -553,143 +1125,245 @@ static void ecBatteryThread(void *, wait_result_t) {
      thread_terminate(current_thread());
      return;
    }
@@ -987,7 +1008,8 @@
 -
  extern "C" {
 -
- void gaokun_ec_battery_probe(void) {
+-void gaokun_ec_battery_probe(void) {
++static void startEcWorker(void) {
 -  unsigned en = 0;
 -  if (!PE_parse_boot_argn("gaokun-ec", &en, sizeof(en)) || en != 1) return;
 -  PE_parse_boot_argn("gaokun-lid", &g_lidActionEnabled, sizeof(g_lidActionEnabled));
@@ -1047,6 +1069,20 @@
 -         g_snap.capMah, g_snap.fullMah, g_snap.designMah, g_snap.cycles,
 -         g_snap.acOnline ? 1 : 0, g_snap.charging ? 1 : 0, g_snap.lidOpen ? 1 : 0,
 -         g_snap.rawAdp, g_snap.rawBatSt);
++void gaokun_ec_dp_prestart(void) {
++  unsigned ss = 1, host = 1;
++  const unsigned mask = gaokun::bootarg::externalSsMask();
++  PE_parse_boot_argn("gaokun-usbc-ss", &ss, sizeof(ss));
++  PE_parse_boot_argn("gaokun-usbc", &host, sizeof(host));
++  if (!(mask & 1U) || ss != 1 || host != 1 || g_ecStage) return;
++  __atomic_store_n(&gEarlyDpMask, mask, __ATOMIC_RELEASE);
++  startEcWorker();
++}
++void gaokun_ec_battery_probe(void) {
++  // Called from the same session thread, including the normal non-DP path.
++  if (__atomic_exchange_n(&gEarlyDpMask, 0U, __ATOMIC_ACQ_REL) && g_ecStage) return;
++  startEcWorker();
++}
 +uint32_t gaokun_ec_is_lid_closed(void) {
 +  if (g_lidActionEnabled == 0U) return 0U;
 +  return ((g_ecStage >= 3 || g_ecStage == -6) && __atomic_load_n(&g_lidOpen, __ATOMIC_ACQUIRE) == 0U) ? 1U : 0U;

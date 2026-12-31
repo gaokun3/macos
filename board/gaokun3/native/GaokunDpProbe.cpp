@@ -380,23 +380,26 @@ struct Exec : DpProbeResources {
             cur[i] = v;
         }
 
-        // [QMP] qmp_combo_com_init(), DP_ONLY branch:
+        // [QMP] qmp_combo_com_init(), DP_ONLY or USB3DP after exclusive lane claim:
         //   power_down_ctrl |= SW_PWRDN;
         //   reset_ovrd_ctrl |= 0x3f (gaokun3 fork; mainline uses 0x0f);
-        //   typec = 0x02/0x03; phy_mode = 0x02;
-        //   reset_ovrd_ctrl &= ~0x03; swi_ctrl &= ~0x03; sw_reset &= ~0x01.
+        //   typec = 0x02/0x03; phy_mode = 0x02 (DP only) or 0x03 (pin D);
+        //   reset_ovrd_ctrl &= ~0x03 or ~0x0f; swi_ctrl &= ~0x03; sw_reset &= ~0x01.
         const uint32_t wantPowerDown = cur[2] | kQmpComPowerDownSw;
         const uint32_t wantResetOvrdA = cur[5] | kQmpComResetAllMask;
         const uint32_t wantTypec = (cur[4] & ~3u) |
                                    ((req.ec.cc == 1u) ? kQmpTypecReverse : kQmpTypecNormal);
-        const uint32_t wantResetOvrdB = wantResetOvrdA & ~kQmpComResetDp;
+        const bool mixed = req.ec.mux == 3u;
+        const uint32_t phyMode = kQmpPhyModeDpOnly | (mixed ? 1u : 0u);
+        const uint32_t release = kQmpComResetDp | (mixed ? kQmpComResetUsb3 : 0u);
+        const uint32_t wantResetOvrdB = wantResetOvrdA & ~release;
         const uint32_t wantSwi = cur[3] & ~kQmpComSwiMask;
         const uint32_t wantSwReset = cur[1] & ~kQmpComSwResetBit;
 
         wr(kQmp0Base + kQmpComRegPowerDownCtrl, wantPowerDown);
         wr(kQmp0Base + kQmpComRegResetOvrdCtrl, wantResetOvrdA);
         wr(kQmp0Base + kQmpComRegTypecCtrl, wantTypec);
-        wr(kQmp0Base + kQmpComRegPhyModeCtrl, kQmpPhyModeDpOnly);
+        wr(kQmp0Base + kQmpComRegPhyModeCtrl, phyMode);
         wr(kQmp0Base + kQmpComRegResetOvrdCtrl, wantResetOvrdB);
         wr(kQmp0Base + kQmpComRegSwiCtrl, wantSwi);
         wr(kQmp0Base + kQmpComRegSwReset, wantSwReset);
@@ -409,7 +412,7 @@ struct Exec : DpProbeResources {
         res.qmpResetOverrideAfter = rd(kQmp0Base + kQmpComRegResetOvrdCtrl);
         if (badRead(res.qmpModeAfter) || badRead(res.qmpTypecAfter) ||
             badRead(res.qmpResetOverrideAfter) ||
-            (res.qmpModeAfter & 0xffu) != (kQmpPhyModeDpOnly & 0xffu) ||
+            (res.qmpModeAfter & 0xffu) != phyMode ||
             (res.qmpTypecAfter & 3u) != (wantTypec & 3u) ||
             (res.qmpResetOverrideAfter & kQmpComResetAllMask) !=
                 (wantResetOvrdB & kQmpComResetAllMask) ||
@@ -705,7 +708,7 @@ DpProbeStatus gaokunDpProbeGate(uint32_t bootArgValue, const GkDpEcState &ec,
     // Explicit requirement: mux==1 means C0 is currently used by USB3; skip
     // before checking HPD/mode and return a distinct status code.
     if (ec.mux == 1u) return DpProbeStatus::SkippedUsbMode;
-    if (ec.mux != 2u && ec.mux != 3u) return DpProbeStatus::SkippedNotDpMode;
+    if (!dpSupportedMux(ec.mux, ec.pin)) return DpProbeStatus::SkippedNotDpMode;
     if (ec.cc > 1u) return DpProbeStatus::SkippedEcInvalid; // SBU polarity unknown
     if (ec.hpd != 1u) return DpProbeStatus::SkippedHpdLow;
     if (usb3Owned) return DpProbeStatus::SkippedUsb3Owned;

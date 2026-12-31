@@ -81,8 +81,8 @@ static int attempts, maps, dpuAccess;
 static bool mapped;
 static unsigned zeroRegs[1024*1024];
 static bool refused;
-static unsigned mode=3, swArg=0;
-static bool PE_parse_boot_argn(const char* key,unsigned* p,size_t){*p=!strcmp(key,"gk-dp-switch")?swArg:mode;return true;}
+static unsigned mode=3, swArg=0, storageArg=0;
+static bool PE_parse_boot_argn(const char* key,unsigned* p,size_t){*p=!strcmp(key,"gaokun-usb-store")?storageArg:!strcmp(key,"gk-dp-switch")?swArg:mode;return true;}
 static int kernel_thread_start(void(*)(void*,int),void*,void**){++attempts;return refused;}
 #define KERN_SUCCESS 0
 #define thread_deallocate(x) ((void)0)
@@ -155,6 +155,23 @@ static void sleepHook(unsigned ms){
    }
    return;
  }
+ if(scenario>=16 && scenario<=18 && gDpLane==kLaneVideo) {
+   if(ms!=250 || gDpPhase!=9) return;
+   ++polls;
+   if (scenario==16) {
+     assert(gaokun_ext_usb_owner(0)==0);
+     assert(gaokun_ext_usb_try_claim(0,kGaokunExtUsbCover));
+     assert(!gaokun_ext_usb_try_claim(0,1));
+   } else if (scenario==17) {
+     assert(gaokun_ext_usb_owner(0)==kDpWholePortOwner);
+     assert(!gaokun_ext_usb_try_claim(0,kGaokunExtUsbCover));
+     assert(!gaokun_ext_usb_try_claim(0,1));
+   } else {
+     assert(gaokun_ext_usb_owner(0)==kGaokunExtUsbCover);
+   }
+   Window host;assert(prepareExternalUsbC(0,host,nullptr,0)==-6 && host.calls==0);
+   assert(dpRequest(0)==0); return;
+ }
  if(scenario==8 && gDpLane==kLaneVideo){
    if(gDpPhase==9 && ms==1 && ++polls==1) assert(dpRequest(0)==0);
    return;
@@ -185,6 +202,93 @@ int main(int argc,char**){
  char buf[4096]={};
  auto report=[&](){sysctlDpProbe(nullptr,nullptr,0,buf);return buf;};
  assert(strstr(report(),"idle"));
+ if(scenario>=10 && scenario<=14){
+   mode=4;
+   auto pinD=[](){gaokun_dp_ec_update(0,0,3,4,1,0);};
+   gDpLane=kLaneUsb; pinD(); assert(!attempts && !gDpCommand);
+   gDpLane=kLaneIdle;
+   gaokun_dp_ec_update(0,0,3,5,1,0);assert(!attempts);
+   // The Dell advertises the previous boot's D state with IRQ high,
+   // switches to USB, then negotiates pin D on the same CC.
+   gaokun_dp_ec_update(0,0,3,4,1,1);
+   assert(!attempts && !maps);
+   gaokun_dp_ec_update(0,0,1,0,0,0);
+   pinD(); pinD(); assert(!attempts && !maps);
+   pinD(); pinD();
+   assert(attempts==1 && dpMode(gDpLatest)==1 && !gDpAuxPassed);
+   if(scenario==11) assert(dpRequest(0)==0);
+   if(scenario==12) {
+      gaokun_dp_ec_update(0,2,0,0,0,0); pinD();
+   }
+   if(scenario==13) dev.aux.dpcd[1]=0x06;
+   if(scenario==14) dev.aux.dpcd[0]=0;
+   dpProbeThread(nullptr,0);
+   if(scenario==10){
+      assert(gDpThreadStarted && attempts==2 && dpMode(gDpLatest)==4);
+      assert(gDpAuxPassed==gDpLatest && gDpLane==kLaneIdle);
+      assert(strstr(report(),"clean=1"));
+      assert(dpRequest(0)==0);
+      dpProbeThread(nullptr,0);
+   } else {
+      assert(!gDpThreadStarted && attempts==1);
+      assert(dpMode(gDpLatest)!=4 && !polls);
+   }
+   const int before=attempts;
+   gaokun_dp_ec_update(0,2,0,0,0,0);pinD();pinD();pinD();
+   assert(!gDpThreadStarted && !dpMode(gDpLatest) && attempts==before);
+   puts("pin D boot guard PASS");return 0;
+ }
+ if(scenario>=16 && scenario<=18) {
+   mode=4;storageArg=scenario==17 ? 1 : 0;
+   for(int i=0;i<3;i++)gaokun_dp_ec_update(0,0,3,4,1,0);
+   Window usb; assert(gDpThreadStarted && prepareExternalUsbC(0,usb,nullptr,0)==-6 && !usb.calls);
+   dpProbeThread(nullptr,0);
+   assert(gDpThreadStarted && gDpAuxPassed==gDpLatest && dpMode(gDpLatest)==4);
+   if(scenario==18)assert(gaokun_ext_usb_try_claim(0,kGaokunExtUsbCover));
+   assert(prepareExternalUsbC(0,usb,nullptr,0)==-6 && !usb.calls);
+   // Reuse the live TPG mock. Both paths use the same lane and owner gates.
+   gDpCommand=(gDpLatest&~kDpRouteMask)|2;
+   dpProbeThread(nullptr,0);
+   assert(polls==1 && gDpLane==kLaneIdle && !gDpThreadStarted);
+   assert(gaokun_ext_usb_owner(0)==(scenario==17?0:kGaokunExtUsbCover));
+   puts("DP boot USB2 handoff and storage exclusion PASS");return 0;
+ }
+ if(scenario==15) {
+   mode=4;gaokun_dp_ec_update(0,0,3,4,1,0);
+   assert(dpRequest(0)==0);
+   for(int i=0;i<8;i++) gaokun_dp_ec_update(0,0,3,4,1,0);
+   assert(!gDpThreadStarted && !attempts && !dpMode(gDpLatest));
+   puts("cancel while negotiating PASS"); return 0;
+ }
+ if(scenario==9){
+   mode=3;
+   gaokun_dp_ec_update(0,0,3,4,1,0);
+   assert(!attempts && !maps && dpRequest(4)==EINVAL);
+   gDpLane=kLaneUsb;
+   assert(dpRequest(1)==EBUSY && !attempts && !maps);
+   gDpLane=kLaneIdle;
+   gaokun_dp_ec_update(0,0,3,3,1,0);
+   assert(dpRequest(1)==ENXIO && !attempts);
+   gaokun_dp_ec_update(0,0,3,4,1,0);
+   assert(dpRequest(1)==0 && attempts==1);
+   dpProbeThread(nullptr,0);
+   assert(gDpAuxPassed==gDpLatest && gDpAuxPassed && gDpLane==kLaneIdle);
+   assert(dpRequest(3)==EINVAL && dpRequest(4)==0 && attempts==2);
+   assert(dpRequest(0)==0);
+   dpProbeThread(nullptr,0);
+   assert(!gDpThreadStarted && !polls);
+   gaokun_dp_ec_update(0,2,0,0,0,0);
+   gaokun_dp_ec_update(0,0,3,4,1,0);
+   assert(dpRequest(4)==EINVAL && attempts==2);
+   assert(dpRequest(1)==0 && attempts==3);
+   dpProbeThread(nullptr,0);
+   dev.aux.dpcd[1]=0x06;
+   assert(dpRequest(2)==0);
+   dpProbeThread(nullptr,0);
+   assert(strstr(report(),"m2_abort=insufficient_link") && strstr(buf,"clean=1"));
+   assert(gDpLane==kLaneIdle && !gDpThreadStarted && !polls);
+   puts("pin D manual gate + rollback PASS"); return 0;
+ }
  if(scenario==6){
    assert(dpRequest(1)==ENXIO);
    event();event();assert(!attempts && !maps && !gDpSwitchEnabled);
@@ -376,7 +480,7 @@ with tempfile.TemporaryDirectory() as t:
     subprocess.run([shutil.which('g++') or r'D:\mingw64\bin\g++.exe','-std=c++17','-O2','-Wall','-Wextra','-Wno-unused-function','-fstack-usage','-I',str(native),'adapter.cpp','-o','adapter.exe'],cwd=t,check=True)
     subprocess.run([str(path/'adapter.exe')],cwd=t,check=True)
     subprocess.run([str(path/"adapter.exe"),"zero-clocks"],cwd=t,check=True)
-    for scenario in range(1,9):
+    for scenario in range(1,19):
         subprocess.run([str(path/"adapter.exe")]+["mock"]*(scenario+1),cwd=t,check=True,timeout=10)
     for f in path.glob('*.su'):
         for line in f.read_text().splitlines():
