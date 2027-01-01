@@ -25,6 +25,10 @@ enum class ExternalPortOwner : uint32_t {
     UsbStore = 1,
     Cover = 2,
     Quarantined = 3,
+    // DP0/DP1 video path owns the combo PHY and SBU lanes. The existing
+    // Cover/Store CAS users treat unknown owners as "busy" and therefore
+    // cannot start a USB3 host on this port while DP holds it.
+    Dp = 4,
 };
 
 struct ExternalPortTable {

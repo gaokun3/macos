@@ -839,6 +839,7 @@ extern "C" bool gaokun_ec_smart_charge_state(bool *enabled, uint8_t *startPct, u
 extern "C" void gaokun_ec_bus_stats(uint32_t *txCount, uint32_t *txErrs, uint32_t *paceWaits, uint32_t *paceTopups);
 extern "C" void gaokun_ec_static_init(void) __asm__("__GLOBAL__sub_I_GaokunEcBattery.cpp");
 void gaokun_ec_static_init(void) {}
+extern "C" void gaokun_dp_ec_update(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned) {}
 
 static std::atomic<uint64_t> gNowNs{10000000ULL};
 uint64_t mach_absolute_time(void) { return gNowNs.load(std::memory_order_relaxed); }

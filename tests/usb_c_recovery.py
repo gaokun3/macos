@@ -29,7 +29,7 @@ usb_table=phy.split('constexpr QmpWrite kPcsUsb[]={')[1].split('};')[0]
 usb_offsets=[int(x,16) for x in re.findall(r'\{(0x[0-9a-f]+),',usb_table)]
 assert usb_offsets==[0x018,0x03c,0x000] and 'pcsUsb=0x1700' in phy
 body='\n'.join(s[1:] for s in patch.splitlines() if s.startswith('+'))
-refresh=body[body.index('static void refreshUsbOrientation'):].split('\n}',1)[0]+'\n}'
+refresh=(body[body.index('struct GkDpMonitor'):body.index('static void refreshUsbOrientation')]+body[body.index('static void refreshUsbOrientation'):].split('\n}',1)[0]+'\n}').replace('if (gaokun_dp_ec_update) ', '')
 call=next(s for s in body.splitlines() if 'refreshUsbOrientation(mask)' in s)
 test=r"""
 #define GK3_BOOTARG_HOST 1
@@ -47,16 +47,27 @@ extern "C" bool PE_parse_boot_argn(const char *key,void *out,int len) {
 #include <cassert>
 #include <cstdio>
 volatile uint32_t g_usbOrientation[2]={UINT32_MAX,UINT32_MAX};
+static unsigned g_dpCalls=0, g_dpPort=99, g_dpCc=99, g_dpMux=99, g_dpPin=99, g_dpHpd=99;
+extern "C" void gaokun_dp_ec_update(unsigned port, unsigned cc, unsigned mux, unsigned pin, unsigned hpd, unsigned) {
+    ++g_dpCalls; g_dpPort=port; g_dpCc=cc; g_dpMux=mux; g_dpPin=pin; g_dpHpd=hpd;
+}
 struct Mock {
-    unsigned pending=0, dcc=4, reads=0, ack=0, fail=0;
+    unsigned pending=0, dcc=4, ddi=0, reads=0, ack=0, fail=0;
+    bool queuedAfterC1=false;
+    unsigned queuedPending=0, queuedDcc=0, queuedDdi=0;
     int ecRequest(uint8_t* q,unsigned, uint8_t* v,unsigned) {
         if(q[1]==0xd3) {
             reads++;
-            v[2]=2;v[3]=pending;v[4]=dcc;v[6]=5;
+            v[2]=2;v[3]=pending;v[4]=dcc;v[5]=ddi;v[6]=5;
             return fail;
         }
         assert(q[1]==0xd2 && q[3] && (pending&q[3]));
-        ack=q[3];pending&=~ack;return 0;
+        ack=q[3];pending&=~ack;
+        if (queuedAfterC1 && ack==2) {
+            queuedAfterC1=false;
+            pending=queuedPending; dcc=queuedDcc; ddi=queuedDdi;
+        }
+        return 0;
     }
 } g_ec;
 """ + hub_helpers + refresh + '\nvoid tick(unsigned mask,unsigned ss=1,unsigned external=1){'+call+'}\n'+r"""
@@ -77,14 +88,14 @@ int main() {
     tick(0);tick(4);tick(1,0);tick(1,1,0);
     assert(!g_ec.reads && !g_ec.ack);
     tick(1);
-    assert(g_ec.pending==2 && !g_ec.ack && g_usbOrientation[0]==1 && g_usbOrientation[1]==UINT32_MAX);
-    g_ec.pending|=1;g_ec.dcc=5;tick(1);
-    assert(g_ec.ack==1 && g_ec.pending==2 && g_usbOrientation[0]==3);
-    g_ec.ack=0;tick(1);assert(!g_ec.ack);
-    tick(3);assert(g_ec.ack==2 && !g_ec.pending && g_usbOrientation[1]==3);
+    assert(g_ec.ack==2 && g_ec.pending==0 && g_usbOrientation[0]==1 && g_usbOrientation[1]==UINT32_MAX);
+    g_ec.pending=3;g_ec.dcc=5;g_ec.ack=0;tick(1);
+    assert(g_ec.ack==1 && g_ec.pending==2 && g_usbOrientation[0]==3 && g_usbOrientation[1]==UINT32_MAX);
+    g_ec.ack=0;tick(1);assert(g_ec.ack==2 && !g_ec.pending && g_usbOrientation[1]==UINT32_MAX);
+    g_ec.pending=2;g_ec.ack=0;tick(3);assert(g_ec.ack==2 && !g_ec.pending && g_usbOrientation[1]==3);
     for(unsigned m=0;m<8;++m)for(unsigned p=0;p<4;++p){
         g_ec.pending=p;g_ec.ack=0;tick(m);
-        unsigned want=m<4?(m&p):0;
+        unsigned want=(m>=1 && m<=3)?p:0;
         assert(g_ec.ack==((want&1)?1:want));
         assert(g_ec.pending==(p&~g_ec.ack));
     }
@@ -94,6 +105,16 @@ int main() {
     }
     g_ec.pending=1;g_ec.fail=1;g_ec.ack=0;tick(1);
     assert(!g_ec.ack && g_usbOrientation[0]==UINT32_MAX);
+    // Simulate real EC D3 queue: C0 snapshot is stale (0x02/0x00) behind unowned C1 (pending=2)
+    // and only advances to C0's fresh event (pending=1, 0x0c/0x14) after C1 is ACKed.
+    g_ec.fail=0; g_ec.pending=2; g_ec.dcc=0x02; g_ec.ddi=0x00; g_ec.ack=0; g_dpCalls=0;
+    g_ec.queuedAfterC1=true; g_ec.queuedPending=1; g_ec.queuedDcc=0x0c; g_ec.queuedDdi=0x14;
+    tick(1);
+    assert(g_ec.ack==2 && g_ec.pending==1 && g_usbOrientation[1]==UINT32_MAX);
+    g_ec.ack=0; g_dpCalls=0;
+    tick(1);
+    assert(g_ec.ack==1 && g_ec.pending==0 && g_dpCalls==1 && g_dpPort==0 &&
+           g_dpCc==0 && g_dpMux==3 && g_dpPin==4 && g_dpHpd==1 && g_usbOrientation[1]==UINT32_MAX);
     for(unsigned ps=0;ps<=65535;++ps) {
         const unsigned speed=(ps>>10)&15;
         const bool active=(speed==4||speed==5) && (ps&3)==3 && !(ps&(8|16)) && (ps&512) && !(ps&480);
