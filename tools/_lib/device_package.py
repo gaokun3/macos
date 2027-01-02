@@ -115,7 +115,8 @@ LIVE_WAKE = "gkl"
 PRESENT_KEEP = "gkp"
 # gk-apps=1: ordinary processes may open the A690 for Metal (client slots 1..3).
 APP_METAL = "gk-apps"
-SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer", "ca-free-wakeup", *PARALLEL_SWITCHES, PMAP_SLICE)
+FJCVTZS = "fjcvtzs-fast-trap"
+SWITCHES = (*KERNEL_SWITCHES, "ca-triple-buffer", "ca-free-wakeup", *PARALLEL_SWITCHES, PMAP_SLICE, FJCVTZS)
 # WindowServer pacing read by the signed M5 plugin from kern.bootargs.
 CA_PACE = ("ca-triple-buffer", "ca-free-wakeup")
 # gk3=1 daily profile. Same table as the kernel's GaokunBootArgs.h; an
@@ -819,6 +820,13 @@ def adt_set_serial(original, serial, *, mlb=None):
     expected = {**before, root_path: {**before[root_path], **updates}}
     require(props(result) == expected, "serial ADT changed unrelated properties")
     return result
+
+
+def validate_cpu_options(selected, image):
+    # Archived kernels predate this switch. They remain valid rollback
+    # targets when no explicit override is requested.
+    if FJCVTZS in selected:
+        require(b"fjcvtzs-fast-trap\0" in image, "selected image lacks the FJCVTZS override")
 
 
 def validate_usb_options(selected, kernel):

@@ -47,6 +47,22 @@ class TestGpuMenu(unittest.TestCase):
                 self.assertNotIn("gk-ubwc-scan", values)
                 self.assertNotIn("gpu-ttbr", values)
 
+    def test_fjcvtzs_default_and_rollback(self):
+        key = "fjcvtzs-fast-trap"
+        daily = (ROOT / "board/gaokun3/daily.flags").read_text()
+        self.assertNotIn(key, self.arguments(daily))
+        self.assertNotIn(key, package.KERNEL_SWITCHES)
+        package.validate_cpu_options(package.effective(daily), b"older image")
+        for value in ("0", "1"):
+            self.assertEqual(self.arguments(f"{daily} {key}={value}")[key], value)
+            opts = package.effective(f"{daily} {key}={value}")
+            with self.assertRaises(ValueError):
+                package.validate_cpu_options(opts, b"older image")
+            package.validate_cpu_options(opts, b"fjcvtzs-fast-trap\0")
+        for bad in ("2", "-1", "yes", "0 " + key + "=1"):
+            with self.assertRaises(ValueError):
+                package.options(key + "=" + bad)
+
     def test_pen_switch_is_explicit(self):
         self.assertNotIn("gk-pen", self.arguments(UBWC))
         for value in ("0", "1"):

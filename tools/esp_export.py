@@ -268,6 +268,7 @@ def main() -> None:
     preload_app = None
     preload_name = None
     kernel_bytes = (root / device_package.D31).read_bytes()
+    device_package.validate_cpu_options(opts, kernel_bytes)
     if boot_args and not trial:
         from boot_profile import compact_entry
         body = compact_entry(body, kernel_bytes)

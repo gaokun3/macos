@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Offline tests for fast-timebase-traps.patch (5/4 scaling exactness, wiring, and clean patch apply)."""
 
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -43,12 +46,26 @@ class TestFastTimebaseTraps(unittest.TestCase):
     def test_patch_applies_cleanly_to_xnu_work_if_present(self):
         if not (XNU_WORK / ".git").exists():
             self.skipTest("xnu-work checkout not staged")
-        # Check whether already applied or cleanly applicable.
-        rev = subprocess.run(["git", "-C", XNU_WORK, "apply", "--reverse", "--check", str(PATCH)], capture_output=True)
-        if rev.returncode == 0:
-            return
-        fwd = subprocess.run(["git", "-C", XNU_WORK, "apply", "--check", str(PATCH)], capture_output=True, text=True)
-        self.assertEqual(fwd.returncode, 0, fwd.stderr)
+        # The conversion patch builds on the timebase vector. Unwind any
+        # already staged prefix in a scratch copy and replay both patches.
+        stack = [PATCH, PATCH.with_name("fast-fjcvtzs.patch")]
+        with tempfile.TemporaryDirectory() as scratch:
+            files = {name for p in stack for name in
+                     re.findall(r"^--- a/(.+)$", p.read_text(), re.M)}
+            for name in files:
+                target = Path(scratch) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(XNU_WORK / name, target)
+            def apply(*args):
+                return subprocess.run(["git", "apply", "--no-index", *args],
+                                      cwd=scratch, capture_output=True, text=True)
+            for patch in reversed(stack):
+                if apply("--reverse", "--check", patch).returncode == 0:
+                    result = apply("--reverse", patch)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            for patch in stack:
+                result = apply(patch)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
