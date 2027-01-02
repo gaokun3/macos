@@ -6,6 +6,7 @@
 #import <IOKit/IOKitLib.h>
 #import <IOSurface/IOSurface.h>
 #include <algorithm>
+#include <iterator>
 #include <cstdio>
 #include <cstring>
 #include <unistd.h>
@@ -150,9 +151,92 @@ static int capabilities(id<CapabilityProbe> dev) {
     if(std::memcmp(a,b,sizeof a))return 114;
     puts("PASS 8x4 float tensor CPU round trip");return 0;
 }
+// A chain of render encoders, or the same number of draws reading their
+// own attachment. Keep every value binary16-exact. Change the seed on
+// every submission to catch stale data even when the two targets alternate.
+static int passes(id<MTLDevice> dev,id<MTLCommandQueue> queue,bool feedback) {
+    constexpr unsigned w=512,h=320,frames=20;
+    NSString *src=@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "vertex float4 full(uint i [[vertex_id]]){"
+        "float2 p=float2(float((i<<1)&2),float(i&2));return float4(p*2.0-1.0,0,1);}\n"
+        "fragment float4 seed(float4 p [[position]],constant uint &n [[buffer(0)]]){"
+        "return float4(float(uint(p.x)&15)/32,float(uint(p.y)&7)/16,float(n)/32,1);}\n"
+        "fragment float4 sample_previous(float4 p [[position]],texture2d<float,access::read> t [[texture(0)]]){"
+        "return t.read(uint2(p.xy))+float4(1.0/64,0,0,0);}\n"
+        "fragment float4 read_current(float4 c [[color(0)]]){return c+float4(1.0/64,0,0,0);}";
+    NSError *err=nil;
+    auto lib=[dev newLibraryWithSource:src options:nil error:&err];
+    if(!lib){NSLog(@"passes library %@",err);return 120;}
+    auto desc=[MTLRenderPipelineDescriptor new];
+    desc.vertexFunction=[lib newFunctionWithName:@"full"];
+    desc.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;
+    id<MTLRenderPipelineState> pipes[2]={};
+    for(unsigned k=0;k<2;k++){
+        desc.fragmentFunction=[lib newFunctionWithName:k?(feedback?@"read_current":@"sample_previous"):@"seed"];
+        pipes[k]=[dev newRenderPipelineStateWithDescriptor:desc error:&err];
+        if(!pipes[k]){NSLog(@"passes pipeline %@",err);return 121;}
+    }
+    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:w height:h mipmapped:NO];
+    td.storageMode=MTLStorageModePrivate;
+    td.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+    id<MTLTexture> tex[2]={[dev newTextureWithDescriptor:td],[dev newTextureWithDescriptor:td]};
+    auto output=[dev newBufferWithLength:w*h*8 options:MTLResourceStorageModeShared];
+    if(!tex[0] || !tex[1] || !output)return 122;
+    auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
+    auto color=pass.colorAttachments[0];
+    color.loadAction=MTLLoadActionDontCare;
+    color.storeAction=MTLStoreActionStore;
+    for(unsigned steps:{1u,8u,23u}) {
+        uint64_t elapsed[frames]={},encoded[frames]={};
+        for(unsigned n=0;n<frames+4;n++)@autoreleasepool {
+            auto start=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            auto cb=[queue commandBuffer];
+            id<MTLRenderCommandEncoder> draw=nil;
+            for(unsigned k=0;k<=steps;k++){
+                if(!feedback || !k){
+                    color.texture=tex[k&1];
+                    draw=[cb renderCommandEncoderWithDescriptor:pass];
+                    if(!draw)return 123;
+                }
+                [draw setRenderPipelineState:pipes[k!=0]];
+                if(!k)[draw setFragmentBytes:&n length:sizeof(n) atIndex:0];
+                else if(!feedback)[draw setFragmentTexture:tex[(k-1)&1] atIndex:0];
+                [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                if(!feedback || k==steps)[draw endEncoding];
+            }
+            auto ready=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if(!finished(cb))return 124;
+            auto end=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if(n>=4){elapsed[n-4]=end-start;encoded[n-4]=ready-start;}
+            auto check=[queue commandBuffer];
+            auto b=[check blitCommandEncoder];
+            [b copyFromTexture:tex[feedback?0:(steps&1)] sourceSlice:0 sourceLevel:0
+                 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(w,h,1)
+                 toBuffer:output destinationOffset:0 destinationBytesPerRow:w*8 destinationBytesPerImage:w*h*8];
+            [b endEncoding];
+            if(!finished(check))return 125;
+            auto *v=static_cast<const __fp16*>(output.contents);
+            for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++,v+=4){
+                if(v[0]!=float(2*(x&15)+steps)/64 || v[1]!=float(y&7)/16 || v[2]!=float(n)/32 || v[3]!=1) {
+                    printf("bad steps=%u frame=%u xy=%u/%u values=%g,%g,%g,%g\n",steps,n,x,y,
+                        double(v[0]),double(v[1]),double(v[2]),double(v[3]));return 126;
+                }
+            }
+        }
+        std::sort(elapsed,elapsed+frames);
+        std::sort(encoded,encoded+frames);
+        printf("%s steps=%u medianUs=%llu p90Us=%llu encodeUs=%llu checked=%u\n",
+            feedback?"feedback":"passes",steps,(elapsed[9]+elapsed[10])/2000,elapsed[17]/1000,
+            (encoded[9]+encoded[10])/2000,w*h*(frames+4));
+    }
+    puts("PASS 11796480 pixels");return 0;
+}
+
 static int evaluate(id<MTLDevice> dev, const char *test) {
     id<MTLCommandQueue> q=[dev newCommandQueue];
     if (!q)return 5;
+    if(!strcmp(test,"passes") || !strcmp(test,"feedback"))
+        return passes(dev,q,!strcmp(test,"feedback"));
     if(!strcmp(test,"caps"))return capabilities((id<CapabilityProbe>)dev);
     if(!strcmp(test,"layers"))return layers(dev,q);
     constexpr unsigned count=4096;
@@ -464,8 +548,12 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
 }
 int main(int argc,char **argv) {
     setbuf(stdout,nullptr);
-    if (argc!=2 || (strcmp(argv[1],"caps") && strcmp(argv[1],"layers") && strcmp(argv[1],"readonly") && strcmp(argv[1],"ipc") && strcmp(argv[1],"ipc-child") && strcmp(argv[1],"pipeline") && strcmp(argv[1],"pages") && strcmp(argv[1],"desktop") && strcmp(argv[1],"blit") && strcmp(argv[1],"route") && strcmp(argv[1],"events") && strcmp(argv[1],"surface") && strcmp(argv[1],"compile") && strcmp(argv[1],"compute") &&
-        strcmp(argv[1],"graphics") && strcmp(argv[1],"triangle")))return 1;
+    constexpr const char *modes[]={
+        "passes","feedback","caps","layers","readonly","ipc","ipc-child","pipeline","pages",
+        "desktop","blit","route","events","surface","compile","compute","graphics","triangle"
+    };
+    if(argc!=2 || std::none_of(std::begin(modes),std::end(modes),
+                               [&](const char *mode){return !strcmp(argv[1],mode);}))return 1;
     alarm(35);
     @autoreleasepool {
         @try {

@@ -25,7 +25,7 @@ python3 -B tools/build_turnipmetal.py
 set -e
 codesign --verify --strict --deep TurnipMetal.bundle
 codesign --verify --strict metal-app
-for test in compile graphics blit compute triangle surface events desktop pages readonly pipeline ipc caps layers
+for test in compile graphics blit compute triangle surface events desktop pages readonly pipeline ipc caps layers passes feedback
 do
     ./metal-app "$test"
 done
@@ -147,7 +147,11 @@ bb042d93 实机确认 `GaokunGpuSuspends=1`、`GaokunGpuResumes=1`、`GaokunGpuP
 
 ## 连续颜色绘制
 
-`color-pass.patch` 只改动 A690 在直接渲染模式下的连续颜色绘制。当渲染通道只有一个子通道、一个单采样颜色附件，且驱动没有请求刷新时，后续直接绘制可以省去额外的调试刷新。首个绘制、深度或模板、间接绘制、附件读取、反馈循环、多视图和解析仍走原路径。保留 SYSMEM、NOLRZ、FLUSHALL 与 SYNCDRAW，未放松 Mesa 的资源依赖。
+`color-pass.patch` 仅优化 A690 直接渲染时重复的调试刷新。SYSMEM、NOLRZ、FLUSHALL 和 SYNCDRAW 保持启用。以下条件限定在本分支锁定的 TurnipMetal 与 Mesa 版本。升级时需要重新检查命令生成顺序。
+
+- 同一颜色通道内，无显式刷新要求的后续直接绘制沿用已验证的快速路径。对动态渲染的延续型子命令缓冲，若父命令已提供同步，首个满足相同条件的绘制也能省去重复操作。
+- 在主命令缓冲首次执行单个子命令缓冲时，若只有一个单采样颜色附件，无加载、清除、解析、分块计算或待处理的刷新，入口同步由 `tu6_sysmem_render_begin` 负责。保留 `tu_clean_all_pending`。
+- 对读取当前颜色的着色器，保留第一次完整同步。仅当同一命令流已经发出两种 CCU 清理、UCHE 失效和三种等待时，省去紧跟着的重复序列。其他架构和不满足条件的配置走原路径。
 
 `./metal-app layers` 在 1280 × 800 RGBA16F 表面上按两种顺序交替绘制两层半透明颜色。总像素覆盖量保持相同，分别拆成 2、32、128 次绘制。每档预热 4 帧，计时 24 帧，每档另核对其中 4 帧的全部像素。计时包括 CPU 编码、提交和 GPU 完成等待，像素核对在计时区间外。
 
@@ -156,3 +160,14 @@ bb042d93 实机确认 `GaokunGpuSuspends=1`、`GaokunGpuResumes=1`、`GaokunGpuP
 `./metal-app caps` 检查桥接层未实现的五项稀疏资源查询均不再对外声明，硬件光线追踪不可用。另检查 Metal 4 队列和分配器可以创建，以及共享张量可完成 CPU 读写。该测试未覆盖 Mesh 模拟、模型推理或 Metal 4 的完整 API。
 
 复位预检现在会分别报告设备认领、故障标记、平台健康、启动阶段、管理固件会话、供电状态和各 bank 的检查结果。保留失败即停的顺序，未在本轮重新执行主动复位。
+
+## 跨通道与当前附件回读
+
+`./metal-app passes` 在两张私有纹理间交替写入和读取。`./metal-app feedback` 在同一通道内读取原先的颜色再写回。两者均使用 512 × 320 RGBA16F，逐帧更换初值，分别测试 1、8、23 次累加。每档预热 4 帧、计时 20 帧，每次提交都检查全部像素。计时从命令编码开始到完成等待结束，独立的读回和核验不计时。
+
+同一次开机使用同一个测试程序和电池供电，按新旧、旧新、旧新、新旧、新旧、旧新的顺序测 6 对。各轮中位数再取中位数，单位为微秒。共校验 283,115,520 个像素。
+
+| 23 次累加 | 65cd1fd0 使用的插件 | 9416b33f 使用的插件 | 耗时下降 | 新版更快的配对 |
+|---|---:|---:|---:|---:|
+| 跨通道纹理依赖 | 1795.5 | 1663.5 | 7.4% | 6 / 6 |
+| 当前颜色附件回读 | 995.0 | 930.0 | 6.5% | 5 / 6 |

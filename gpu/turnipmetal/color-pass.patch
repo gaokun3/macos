@@ -1,18 +1,49 @@
 --- a/src/freedreno/vulkan/tu_cmd_buffer.cc
 +++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
-@@ -9233,9 +9233,25 @@
+@@ -6872,7 +6872,25 @@
+    /* Emit any pending flushes. */
+    if (cmd->state.pass) {
+       tu_clean_all_pending(&cmd->state.renderpass_cache);
+-      TU_CALLX(cmd->device, tu_emit_cache_flush_renderpass)(cmd);
++      /* tu6_sysmem_render_begin emits a full flush before the first
++       * draw IB. Only fold an empty entry flush into it for a direct
++       * one-color pass which neither loads, clears nor resolves. */
++      const auto *pass = cmd->state.pass;
++      const auto *sub = cmd->state.subpass;
++      const bool covered_entry =
++         cmd->device->physical_device->dev_id.chip_id == 0x06090000 &&
++         TU_DEBUG(SYSMEM) && TU_DEBUG(FLUSHALL) && TU_DEBUG(SYNCDRAW) &&
++         cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
++         pass == &cmd->dynamic_pass && !cmd->state.resuming && !cmd->state.suspending &&
++         !cmd->state.renderpass_cache.flush_bits && !cmd->state.rp.drawcall_count &&
++         !cmd->state.pass_blocks.count && commandBufferCount == 1 &&
++         pass->subpass_count == 1 && pass->attachment_count == 1 &&
++         pass->attachments && !pass->attachments[0].clear_mask && !pass->attachments[0].load &&
++         sub && sub->color_count == 1 && sub->samples == VK_SAMPLE_COUNT_1_BIT &&
++         sub->depth_stencil_attachment.attachment == VK_ATTACHMENT_UNUSED &&
++         !sub->resolve_count && !sub->multiview_mask && !sub->feedback_invalidate;
++      if (!covered_entry)
++         TU_CALLX(cmd->device, tu_emit_cache_flush_renderpass)(cmd);
+    } else {
+       tu_clean_all_pending(&cmd->state.cache);
+       TU_CALLX(cmd->device, tu_emit_cache_flush)(cmd);
+@@ -9233,11 +9251,39 @@
     if (reads_attachments && !rp->last_draw_ordered)
        cmd->state.renderpass_cache.flush_bits |=
           TU_CMD_FLAG_CACHE_INVALIDATE_GMEM | TU_CMD_FLAG_SUBPASS_SLICE_FENCE;
-+   /* Gaokun3 A690 only. FLUSHALL and SYNCDRAW remain necessary for
-+    * transitions. Within a single color pass, use Turnip's normal empty
-+    * flush path between direct draws. Never discard driver-requested
-+    * operations, depth/stencil work or attachment feedback barriers. */
++   /* A690 Metal records each part as a continuation secondary. Its
++    * primary issues the full flush at execute, or at the system-memory
++    * pass entry for the covered_entry case. Later secondaries also
++    * follow a full flush at EndCommandBuffer. Keep all explicit bits. */
 +   const auto *sub = cmd->state.subpass;
++   const bool covered_first =
++      rp->drawcall_count == 1 && cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
++      (cmd->usage_flags & VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT) &&
++      cmd->state.pass == &cmd->dynamic_pass;
 +   const bool repeat_color =
 +      CHIP == A6XX && cmd->device->physical_device->dev_id.chip_id == 0x06090000 &&
 +      TU_DEBUG(SYSMEM) && TU_DEBUG(FLUSHALL) && TU_DEBUG(SYNCDRAW) &&
-+      !cmd->state.renderpass_cache.flush_bits && draw_count && rp->drawcall_count > 1 &&
++      !cmd->state.renderpass_cache.flush_bits && draw_count && (rp->drawcall_count > 1 || covered_first) &&
 +      !reads_attachments && !rp->last_draw_ordered && !rp->xfb_used && !rp->has_tess &&
 +      cmd->state.pass && cmd->state.pass->subpass_count == 1 && sub &&
 +      sub->color_count == 1 && sub->samples == VK_SAMPLE_COUNT_1_BIT &&
@@ -25,5 +56,16 @@
 +   if (!repeat_color)
 +      tu_emit_cache_flush_renderpass<CHIP>(cmd);
 
-    if (reads_attachments)
+-   if (reads_attachments)
++   /* On A690 the immediately preceding full flush already emitted
++    * both CCU cleans, UCHE invalidate and all three waits. An attachment
++    * read never takes the empty color path. Preserve the ordinary fallback
++    * for other chips, command streams and debug configurations. */
++   const bool covered_read =
++      CHIP == A6XX && cmd->device->physical_device->dev_id.chip_id == 0x06090000 &&
++      TU_DEBUG(SYSMEM) && TU_DEBUG(FLUSHALL) && TU_DEBUG(SYNCDRAW) &&
++      cs == &cmd->draw_cs && !repeat_color;
++   if (reads_attachments && !covered_read)
        tu_flush_attachments_for_sysmem_read<CHIP>(cmd, cs);
+
+   if (BITSET_TEST(cmd->vk.dynamic_graphics_state.dirty,

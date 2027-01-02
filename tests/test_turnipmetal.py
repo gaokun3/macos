@@ -73,31 +73,44 @@ int main(void) {
         self.assertIn("+    cs->reg_to_mem(to, CP_ALWAYS_ON_COUNTER(A6XX));", diff)
         self.assertNotIn("+        tu_cs_emit_pkt7(cs, CP_BARRIER", diff)
 
-    def test_only_direct_repeated_color_draws_skip_debug_flush(self):
+    def test_a690_color_flush_guards(self):
         # Exercise the actual gate inserted in tu6_draw_common, including the
         # prior draw's feedback flag and each individual Mesa barrier bit.
         diff = (TM / "color-pass.patch").read_text()
         code = "\n".join(line[1:] for line in diff.splitlines()
                          if line.startswith("+") and not line.startswith("+++"))
         self.assertIn("if (!repeat_color)\n      tu_emit_cache_flush_renderpass<CHIP>(cmd);", code)
-        gate = code[code.index("   const auto *sub"):code.index("   if (!repeat_color)")]
+        entry = code[code.index("      const auto *pass"):code.index("      if (!covered_entry)")]
+        gate = code[code.rindex("   const auto *sub"):code.index("   if (!repeat_color)")]
+        read = code[code.index("   const bool covered_read"):code.index("   if (reads_attachments && !covered_read)")]
+        self.assertIn("if (!covered_entry)\n         TU_CALLX(cmd->device, tu_emit_cache_flush_renderpass)(cmd);", code)
+        self.assertIn("if (reads_attachments && !covered_read)", code)
         src = r"""
 #include <cassert>
 #include <cstdint>
 constexpr unsigned A6XX=6, VK_SAMPLE_COUNT_1_BIT=1, VK_ATTACHMENT_UNUSED=~0u;
+constexpr unsigned VK_COMMAND_BUFFER_LEVEL_PRIMARY=0,VK_COMMAND_BUFFER_LEVEL_SECONDARY=1;
+constexpr unsigned VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT=2;
 struct Sub {
     unsigned color_count=1,samples=1;
     struct {unsigned attachment=~0u;} depth_stencil_attachment;
     bool feedback_loop_color=false,feedback_loop_ds=false,feedback_invalidate=false;
     unsigned resolve_count=0,multiview_mask=0;
 } base;
-struct Pass {unsigned subpass_count=1;} pass;
+struct Attachment {unsigned clear_mask=0;bool load=false;};
+struct Pass {unsigned subpass_count=1,attachment_count=1;Attachment *attachments=nullptr;};
 struct Device {struct {unsigned chip_id=0x06090000;} dev_id;} physical;
 struct Command {
     struct Dev {Device *physical_device=&physical;} d;
     Dev *device=&d;
+    Pass dynamic_pass{};
+    unsigned usage_flags=0,draw_cs=0;
+    struct {unsigned level=0;} vk;
     struct {
         struct {unsigned flush_bits=0;} renderpass_cache;
+        struct {unsigned drawcall_count=0;} rp;
+        struct {unsigned count=0;} pass_blocks;
+        bool resuming=false,suspending=false;
         Pass *pass=nullptr;
         Sub *subpass=nullptr;
     } state;
@@ -107,7 +120,7 @@ struct State {
     bool last_draw_ordered=false,xfb_used=false,has_tess=false;
 };
 #define TU_DEBUG(flag) (flag)
-static bool eligible(unsigned mask,unsigned flush) {
+static bool eligible(unsigned mask,unsigned flush,unsigned child=0) {
     const unsigned CHIP=(mask&1)?7:6;
     physical.dev_id.chip_id=(mask&2)?0x06060000:0x06090000;
     bool SYSMEM=!(mask&4), FLUSHALL=!(mask&8), SYNCDRAW=!(mask&16);
@@ -135,10 +148,62 @@ static bool eligible(unsigned mask,unsigned flush) {
     subObj.feedback_invalidate=mask&(1u<<19);
     subObj.resolve_count=(mask>>20)&1;
     subObj.multiview_mask=(mask>>21)&1;
+    if(child){
+        if(child!=2)cmd->vk.level=VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+        if(child!=3)cmd->usage_flags=VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+        if(child!=4)cmd->state.pass=&cmd->dynamic_pass;
+    }
 """ + gate + r"""
     return repeat_color;
 }
+static bool fold_entry(unsigned m,unsigned flush) {
+    Command c{};auto *cmd=&c;
+    bool SYSMEM=!(m&1),FLUSHALL=!(m&2),SYNCDRAW=!(m&4);
+    cmd->vk.level=(m>>3)&1;
+    physical.dev_id.chip_id=(m&16)?0x06060000:0x06090000;
+    auto &d=cmd->dynamic_pass;Pass other{};
+    cmd->state.pass=(m&32)?&other:&d;
+    cmd->state.resuming=m&64;
+    cmd->state.suspending=m&128;
+    cmd->state.renderpass_cache.flush_bits=flush;
+    cmd->state.rp.drawcall_count=(m>>8)&1;
+    cmd->state.pass_blocks.count=(m>>9)&1;
+    unsigned commandBufferCount=(m&1024)?2:1;
+    d.subpass_count=(m&2048)?2:1;
+    d.attachment_count=(m&4096)?2:1;
+    Attachment a{};
+    d.attachments=(m&8192)?nullptr:&a;
+    a.clear_mask=(m>>14)&1;
+    a.load=m&32768;
+    Sub x{};
+    cmd->state.subpass=(m&65536)?nullptr:&x;
+    x.color_count=(m&(1u<<17))?2:1;
+    x.samples=(m&(1u<<18))?4:1;
+    if(m&(1u<<19))x.depth_stencil_attachment.attachment=1;
+    x.resolve_count=(m>>20)&1;
+    x.multiview_mask=(m>>21)&1;
+    x.feedback_invalidate=m&(1u<<22);
+""" + entry + r"""
+    return covered_entry;
+}
+static bool fold_read(unsigned m){
+    Command c{};auto *cmd=&c;
+    unsigned CHIP=(m&1)?7:6;
+    physical.dev_id.chip_id=(m&2)?0x06060000:0x06090000;
+    bool SYSMEM=!(m&4), FLUSHALL=!(m&8), SYNCDRAW=!(m&16);
+    bool repeat_color=m&32;
+    unsigned *cs=(m&64)?nullptr:&cmd->draw_cs;
+""" + read + r"""
+    return covered_read;
+}
 int main(){
+    assert(fold_entry(0,0));
+    for(unsigned i=0;i<23;++i)assert(!fold_entry(1u<<i,0));
+    for(unsigned i=0;i<32;++i)assert(!fold_entry(0,1u<<i));
+    for(unsigned i=0;i<128;++i)assert(fold_read(i)==(i==0));
+    assert(eligible(64,0,1));
+    for(unsigned i=2;i<=4;i++)assert(!eligible(64,0,i));
+    for(unsigned i=0;i<32;++i)assert(!eligible(64,1u<<i,1));
     assert(eligible(0,0));
     for(unsigned m=1;m<(1u<<22);m++) assert(!eligible(m,0));
     for(unsigned bit=0;bit<32;bit++) assert(!eligible(0,1u<<bit));
