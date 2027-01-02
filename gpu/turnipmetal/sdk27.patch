@@ -1,0 +1,71 @@
+diff --git a/driver/Capabilities.mm b/driver/Capabilities.mm
+index d638ce6..06874be 100644
+--- a/driver/Capabilities.mm
++++ b/driver/Capabilities.mm
+@@ -208,5 +208,5 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
+ - (NSString *)vendorName { return @"QUALCOMM CORPORATION"; }
+ - (NSString *)familyName { return @"Adreno"; }
+-- (NSString *)productName { return @"830"; }
++- (NSString *)productName { return @"690"; }
+ - (MTLDeviceLocation)location { return MTLDeviceLocationBuiltIn; }
+ - (NSUInteger)locationNumber { return 0; }
+diff --git a/driver/MetalSPI.h b/driver/MetalSPI.h
+index 0be9c43..efb02fc 100644
+--- a/driver/MetalSPI.h
++++ b/driver/MetalSPI.h
+@@ -186,9 +186,8 @@ typedef struct {
+ @end
+
+-@interface MTLTensorAuxiliaryPlaneDescriptorMap : NSObject
++@interface MTLTensorAuxiliaryPlaneDescriptorMap (TurnipSPI)
+ @property (nonatomic, readonly) BOOL isEmpty;
+ @end
+ @interface MTLTensorDescriptor (SPI)
+-@property (nonatomic, readonly, nullable) MTLTensorAuxiliaryPlaneDescriptorMap *auxiliaryPlanes;
+ - (BOOL)validateWithDevice:(id<MTLDevice>)device error:(NSError **)error;
+ - (BOOL)validateWithBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset error:(NSError **)error;
+diff --git a/driver/Pipeline.mm b/driver/Pipeline.mm
+index 444931d..33c80a4 100644
+--- a/driver/Pipeline.mm
++++ b/driver/Pipeline.mm
+@@ -821,5 +821,5 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
+ - (MTLComputePipelineReflection *)reflection { return _reflection; }
+ - (MTLSize)requiredThreadsPerThreadgroup { return _requiredThreads; }
+-- (NSInteger)forwardProgressUsage { return 0; }
++- (MTLForwardProgressUsage)forwardProgressUsage { return MTLForwardProgressUsageAutomatic; }
+
+ - (AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording {
+diff --git a/driver/Tensor.mm b/driver/Tensor.mm
+index cbc2772..15bc17c 100644
+--- a/driver/Tensor.mm
++++ b/driver/Tensor.mm
+@@ -203,5 +203,5 @@ id refuse(NSError **error, NSString *reason, MTLTensorError code = MTLTensorErro
+     [self replaceSlice:{origin, size} withBytes:bytes strides:strides];
+ }
+-- (void)replaceSliceOrigin:(MTLTensorExtents *)origin sliceDimensions:(MTLTensorExtents *)size plane:(NSInteger)plane
++- (void)replaceSliceOrigin:(MTLTensorExtents *)origin sliceDimensions:(MTLTensorExtents *)size plane:(MTLTensorPlaneType)plane
+                  withBytes:(const void *)bytes strides:(MTLTensorExtents *)strides {
+     if (plane) return logRefusal(@"a plane that the tensor does not have");
+@@ -216,5 +216,5 @@ id refuse(NSError **error, NSString *reason, MTLTensorError code = MTLTensorErro
+ }
+ - (void)getBytes:(void *)bytes strides:(MTLTensorExtents *)strides fromSliceOrigin:(MTLTensorExtents *)origin
+-    sliceDimensions:(MTLTensorExtents *)size plane:(NSInteger)plane {
++    sliceDimensions:(MTLTensorExtents *)size plane:(MTLTensorPlaneType)plane {
+     if (plane) return logRefusal(@"a plane that the tensor does not have");
+     [self getBytes:bytes strides:strides fromSlice:{origin, size}];
+diff --git a/driver/TransferCommon.inc b/driver/TransferCommon.inc
+index 7c59633..1a7d46c 100644
+--- a/driver/TransferCommon.inc
++++ b/driver/TransferCommon.inc
+@@ -131,9 +131,9 @@
+              sourceOrigin:(MTLTensorExtents *)sourceOrigin
+          sourceDimensions:(MTLTensorExtents *)sourceDimensions
+-              sourcePlane:(NSInteger)sourcePlane
++              sourcePlane:(MTLTensorPlaneType)sourcePlane
+                  toTensor:(id<MTLTensor>)destination
+         destinationOrigin:(MTLTensorExtents *)origin
+     destinationDimensions:(MTLTensorExtents *)dimensions
+-         destinationPlane:(NSInteger)plane {
++         destinationPlane:(MTLTensorPlaneType)plane {
+     if (sourcePlane || plane) return [self refuse:_cmd];           // only the first, the data, exists
+     [self copyFromTensor:source sourceSlice:{sourceOrigin, sourceDimensions} toTensor:destination destinationSlice:{origin, dimensions}];

@@ -1,0 +1,26 @@
+diff --git a/shader_abi.h b/shader_abi.h
+index 48c2706..e9f8b52 100644
+--- a/shader_abi.h
++++ b/shader_abi.h
+@@ -12,7 +12,7 @@
+ namespace shader {
+
+ // The GPU that shaders are compiled for. The backend opens no other.
+-constexpr uint32_t chipID = 0x44050001;                // SM8750's Adreno 830
++constexpr uint32_t chipID = 0x06090000;                // SC8280XP A690
+ constexpr uint64_t ucheTrapBase = 0x1fffffffff000;
+
+ // What Metal's compiler service hands the plug-in: serialized bitcode (bit 8) of this version, in which it has already written the
+diff --git a/tools/metal_backend.py b/tools/metal_backend.py
+index 3c9ec5b..e6d7043 100644
+--- a/tools/metal_backend.py
++++ b/tools/metal_backend.py
+@@ -31,7 +31,7 @@ OPTIONS = ('gallium-drivers= vulkan-drivers=freedreno platforms= glx=disabled eg
+ LIBRARY = 'src/freedreno/vulkan/libvulkan_freedreno.a'
+ # The generated tables that name every function a driver might have.
+ TABLES = ('tu_entrypoints.cc', 'vk_common_entrypoints.c', 'vk_cmd_enqueue_entrypoints.c', 'wsi_common_entrypoints.c')
+-GENERATION = '<A8XX>'
++GENERATION = '<A6XX>'
+
+
+ def run(*args, **kwargs):

@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+#pragma once
+#include "NativeAdrenoABI.h"
+#include "gpu_abi.h"
+#include <cstdint>
+
+namespace gktm {
+constexpr uint32_t chip = 0x06090000;
+constexpr uint64_t trap = 0x1fffffffff000;
+constexpr uint64_t page = 65536;
+constexpr uint64_t limit = 96ULL << 20;
+
+// Use exactly this client's aperture, not the board's physical RAM or a
+// global allocator. This one-shot probe deliberately does not recycle VAs.
+struct Profile {
+    GpuInfo info{};
+    uint64_t next = 0, end = 0;
+    bool coherent = false;
+
+    bool init(const NativeAdrenoAbiParams &p, const NativeAdrenoAbiDeviceInfo &d) {
+        *this = {};
+        if (p.abi_version != NativeAdrenoAbiVersion || d.chip_id != chip ||
+            d.uche_trap_base != trap || d.gmem_bytes != (4u << 20) ||
+            d.gmem_base != 0 || d.ubwc_swizzle != 6 || d.highest_bank_bit != 16 || d.ubwc_version != 4 ||
+            d.macrotile_mode != 1 || !(d.flags & NativeAdrenoDeviceClientIova) ||
+            !d.va_start || d.va_start % page || !d.va_size || p.input_bits < 32 ||
+            p.input_bits > 63 || d.va_start >= (1ULL << p.input_bits) ||
+            d.va_size > (1ULL << p.input_bits) - d.va_start || p.max_bo_bytes < page)
+            return false;
+        coherent = p.flags & NativeAdrenoParamsOwnedCoherent;
+        next = d.va_start;
+        end = next + (d.va_size < limit ? d.va_size : limit);
+        info.chip_id = chip;
+        info.gmem_base = d.gmem_base;
+        info.gmem_bytes = d.gmem_bytes;
+        info.uche_trap_base = trap;
+        info.highest_bank_bit = d.highest_bank_bit;
+        info.ubwc_swizzle = d.ubwc_swizzle;
+        info.macrotile_mode = d.macrotile_mode;
+        info.ubwc_version = d.ubwc_version;
+        info.max_bo_bytes = p.max_bo_bytes;
+        info.budget_bytes = end - next;
+        info.flags = coherent ? GpuInfoCached : 0;
+        return true;
+    }
+    uint64_t reserve(uint64_t bytes) {
+        if (!bytes || bytes > limit || bytes > info.max_bo_bytes) return 0;
+        bytes = (bytes + page - 1) & ~(page - 1);
+        if (next > end || bytes > end - next) return 0;
+        if ((next >> 32) != ((next + bytes - 1) >> 32)) {
+            const auto aligned = ((next >> 32) + 1) << 32;
+            if (aligned > end || bytes > end - aligned) return 0;
+            next = aligned;
+        }
+        const auto address = next;
+        next += bytes;
+        return address;
+    }
+};
+}
