@@ -142,6 +142,16 @@ struct Device {
     int detail;
 };
 constexpr size_t heapBytes = 0x1010000, commandBytes = 0x20000, tableBytes = 0x10000;
+// A660 SQE large configuration, gaokun3/linux fc0dc32e a6xx_catalog.c.
+// Only a non-secure CP is available on this board. Each record has room
+// for 4 MiB GMEM plus the firmware save area. Two separate SMMU pages.
+namespace priority {
+constexpr size_t ring = commandBytes, fence = ring + 0x8000;
+constexpr size_t smmu = fence + 0x1000, records = ring + 0x10000;
+constexpr size_t stride = 5096 * 1024;
+constexpr size_t bytes = records + 2 * stride;
+static_assert(!(bytes & 0x3fff) && smmu + 8192 <= records);
+}
 constexpr uint64_t ringVa = 0x104000000ULL, fenceVa = ringVa + 0x8000;
 constexpr uint64_t pwrupVa = fenceVa + 0x1000;
 constexpr uint64_t scratchVa = ringVa + 0xc000, sqeVa = ringVa + 0x14000;

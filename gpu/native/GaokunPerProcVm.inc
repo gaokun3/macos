@@ -19,7 +19,7 @@ struct ProcessVm {
     bool attached = false;
 };
 
-static ArmSmmu4KRange savedCpFixed[4]{};
+static ArmSmmu4KRange savedCpFixed[5]{};
 static size_t savedCpCount = 0;
 static uint64_t asidBitmap[1024]{};
 static uint32_t liveVms = 0;
@@ -36,9 +36,9 @@ static void saveCpFixed(const ArmSmmu4KRange *fixed, size_t count,
     asidBitmap[0] |= 0xffffull;
     reserveAsid(asid0);
     reserveAsid(asid1);
-    if (fixed && count == 4) {
-        for (size_t i = 0; i < 4; ++i) savedCpFixed[i] = fixed[i];
-        savedCpCount = 4;
+    if (fixed && (count == 4 || count == 5)) {
+        for (size_t i = 0; i < count; ++i) savedCpFixed[i] = fixed[i];
+        savedCpCount = count;
     }
 }
 
@@ -106,7 +106,7 @@ extern "C" IOReturn gaokun_create_process_vm(void **outHandle, NativeAdrenoVm **
     *outVm = nullptr;
     auto *s = desktop;
     if (!s || !s->device || !s->smmu.configHandle()->ttbr0_switched ||
-        perproc::savedCpCount != 4)
+        !perproc::savedCpCount)
         return kIOReturnNotReady;
 
     const unsigned asid = perproc::allocAsid();
@@ -118,6 +118,7 @@ extern "C" IOReturn gaokun_create_process_vm(void **outHandle, NativeAdrenoVm **
         return kIOReturnNoMemory;
     }
 
+    const auto limit = desktopLimit(*s->device);
     IOReturn rc = NativeAdrenoPrepareSmmuMemory(&p->tables, 34, 36, 0, limit,
         0, size_t(limit / 4096), &p->arena, &p->state, &p->visibility);
     if (!rc) {
@@ -204,7 +205,7 @@ static void initPerProc(Desktop &s, Device &d, const NativeAdrenoRingClock &cloc
     unsigned req = 0;
     if (!PE_parse_boot_argn("gpu-ttbr", &req, sizeof(req)) || (req != 1u && req != 2u))
         return;
-    if (!s.smmu.stateHandle()->context_offset || savedCpCount != 4) {
+    if (!s.smmu.stateHandle()->context_offset || !savedCpCount) {
         gaokun_gpu_log("GKPT disabled: missing context_offset or CP ranges");
         return;
     }

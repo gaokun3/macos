@@ -199,6 +199,27 @@ Failure halt(Device &d, Failure f, int code = 0) {
     return f;
 }
 } // namespace
+#if GK3_MAIN
+// RPMh sleep retains the host's CX clocks, interconnect votes, stream
+// ownership and firmware buffers. Never replay the cold lease acquisition.
+bool restartGmu(Device &d);
+bool restartGmu(Device &d) {
+    if (health(d) || d.step != Step::Gmu || observe(d)) return false;
+    d.gmu = {};
+    d.gmu.io = {&d, {bytes[0], bytes[1], bytes[2]}, readGmu, writeGmu, barrier};
+    d.gmu.services = {&d, nowUs, waitUs};
+    const A690GmuStartupLimits limits = {1000, 100, 100000, 400000};
+    if (A690GmuColdStart(&d.gmu,&d.conf,&d.hfi,&limits,&d.start) ||
+        !d.gmu.startup.completed || d.start.protocol.published_commands != 4 ||
+        observe(d)) return false;
+    d.step = Step::Gx;
+    Clocks clocks{d};
+    if (A690GmuPowerGx(&d.gmu,1,&d.gx) || !d.gx.gx_on ||
+        clocks.adreno_gpucc_gx_clk_enable() || health(d) || observe(d)) return false;
+    d.step = Step::GxReady;
+    return true;
+}
+#endif
 // The caller must own the global configuration lock and supply a stable,
 // quiesced device. An uncertain transaction is never restarted.
 Failure start(Device &d, const Owner &owner) {

@@ -2,7 +2,7 @@
 // The four pinned CP ranges have no user BO handles and can never be freed
 // by BoFree. Include them in all later overlap checks and table audits.
 IOReturn NativeAdrenoVm::installCp(const ArmSmmu4KRange *fixed,size_t n) {
-    if (!fixed || n!=4 || !attached_ || poisoned_ || spanCount() || objects_ ||
+    if (!fixed || (n!=4 && n!=5) || !attached_ || poisoned_ || spanCount() || objects_ ||
         capacity_<n || !regions_[0].arena || regions_[1].arena)
         return kIOReturnBadArgument;
     auto low=region(0);
@@ -27,11 +27,12 @@ IOReturn NativeAdrenoVm::installScanPair(bool ubwcFull) {
     constexpr uint64_t ubwcGpu0=0x90000000ULL, ubwcGpu1=0x91000000ULL;
     constexpr uint64_t ubwcPa0=0xc6200000ULL, ubwcPa1=0xc7200000ULL;
     const uint64_t endVa=ubwcFull?(ubwcGpu1+ubwcBytes):(rgb::gpu(1)+rgb::bytes);
-    if(!attached_ || poisoned_ || spanCount()!=4 || objects_ || capacity_<6 ||
+    const size_t n=spanCount();
+    if(!attached_ || poisoned_ || (n!=4 && n!=5) || objects_ || capacity_<n+2 ||
        !regions_[0].arena || regions_[1].arena || ranges_[0].iova<=endVa)
         return kIOReturnBadArgument;
     auto low=region(0);
-    ArmSmmu4KRange *pair=ranges_+4;
+    ArmSmmu4KRange *pair=ranges_+n;
     if(ubwcFull) {
         const uint64_t gpus[2]={ubwcGpu0,ubwcGpu1};
         const uint64_t pas[2]={ubwcPa0,ubwcPa1};
@@ -56,14 +57,15 @@ IOReturn NativeAdrenoVm::installScanPair(bool ubwcFull) {
 #endif
 
 IOReturn NativeAdrenoVm::removeCp() {
-    if (!attached_ || poisoned_ || spanCount()!=4 || objects_ || !regions_[0].arena)
+    const size_t n=spanCount();
+    if (!attached_ || poisoned_ || (n!=4 && n!=5) || objects_ || !regions_[0].arena)
         return kIOReturnBadArgument;
     auto low=region(0);
     ArmSmmu4KLiveResult result{};
     auto status=ArmSmmu4KLiveUpdateContextBatch(&io_, streams_->bank, context_, &low,
-        nullptr,0,&visibility_[0],ranges_,4,0,budget_,&result);
+        nullptr,0,&visibility_[0],ranges_,n,0,budget_,&result);
     if(status)return fail(status);
-    erase(0,4,0);
+    erase(0,n,0);
     return kIOReturnSuccess;
 }
 IOReturn NativeAdrenoVm::invalidateAsid() {
