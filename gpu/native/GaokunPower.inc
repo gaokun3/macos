@@ -110,9 +110,21 @@ static bool down(Desktop &s,bool hung) {
     if(!put(gmu,0x5193,~0u) || !put(gmu,0x9306,~0u) ||
        !put(gmu,0x5000,1) || !poll(gmu,0x5000,1,1))return fail(7);
     if(hung) {
-        uint32_t posted=0;
-        if(s.ring->busHalt(true,10000) || !put(gx,0x43,1) || !word(gx,0x43,posted))return fail(8);
-        IODelay(101);
+        // Like Linux a6xx_gpu_sw_reset(), read this command register only
+        // to drain the posted write. Its data is not an ACK. Preserve MMIO
+        // and barrier errors, and require fresh HFI replies and CP readback.
+        const auto resetLine=[&](uint32_t value) {
+            uint32_t posted=0;
+            if(!put(gx,0x43,value) || !gx.read32 ||
+               gx.read32(gx.cookie,0x43*4,&posted) || gx.barrier(gx.cookie))return false;
+            IODelay(value?101:1);
+            return true;
+        };
+        if(s.ring->busHalt(true,10000) || !resetLine(1))return fail(8);
+        if(!resetLine(0))return fail(12);
+        // Keep the command processor quiesced until up() installs its
+        // ring and page table again.
+        if(!put(gx,0x808,3) || !poll(gmu,0x5000,1,1))return fail(121);
     }
     // RPMh stop. Watch the RSCC window, not a similarly numbered GX word.
     if(!put(gmu,0x9307,1))return fail(9);
@@ -137,11 +149,6 @@ static bool up(Desktop &s,NativeAdrenoVm *lost) {
     if(!restartGmu(d))return fail(114);
     auto ops=runtimeCp(p);
     auto &gx=p.io[7];
-    if(lost) {
-        uint32_t posted=0;
-        if(!put(gx,0x43,0) || !word(gx,0x43,posted))return fail(12);
-        IODelay(1);
-    }
     d.step=Step::CpPrepare;
     auto &q=*s.ring;
     const uint32_t previous=q.lastSubmitted();

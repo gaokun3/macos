@@ -51,6 +51,60 @@ class TestGpuWave4Options(unittest.TestCase):
                             root / "tests/gaokun_gmu_resume.c", "-o", test], check=True)
             subprocess.run([test, root / "firmware/a660_gmu.bin"], check=True)
 
+    def test_gx_reset_pulse(self):
+        root = Path(__file__).resolve().parents[1]
+        src = (root / "gpu/native/GaokunPower.inc").read_text()
+        # Exercise the actual reset sequence with a posted-write model.
+        block = src.split("if(hung) {", 2)[2].split("// RPMh stop", 1)[0]
+        self.assertNotIn("put(gx,0x43,0)", src.split("static bool up(", 1)[1])
+        harness = r"""
+#include <cassert>
+#include <cstdint>
+struct Ring { bool busHalt(bool hard,unsigned) {assert(hard);return false;} } r;
+struct State {Ring *ring;} s{&r};
+unsigned gmu=2, Step=0, fault=0, reason=0, held=0, cp=0;
+struct Io {
+    void *cookie=nullptr;
+    int (*read32)(void *,unsigned,uint32_t *)=[](void *, unsigned off,uint32_t *v) {
+        assert(off==0x43*4);
+        *v=fault==8 ? 0xffffffffU : (held^1U);
+        return int(++Step==fault);
+    };
+    int (*barrier)(void *)=[](void *) { return int(fault==7); };
+} gx;
+bool fail(unsigned v){reason=v;return false;}
+bool put(const Io &device,unsigned reg,unsigned v) {
+    assert(&device==&gx);
+    if(++Step==fault)return false;
+    if(reg==0x43){assert(v==(Step==1));held=v;}
+    else {assert(!held && reg==0x808 && v==3);cp=v;}
+    return true;
+}
+void IODelay(int v){assert(v==(held?101:1));}
+bool poll(unsigned d,unsigned reg,unsigned mask,unsigned v) {
+    assert(cp==3 && !held && d==gmu && reg==0x5000 && mask==1 && v==1);
+    return ++Step!=fault;
+}
+bool pulse(){ {
+""" + block + r"""
+    return true;
+}
+int main() {
+    for(unsigned f=0;f<=8;f++) {
+        Step=reason=held=cp=0;fault=f;
+        bool ok=pulse();
+        assert(ok==(f==0 || f==8));
+        if(ok)assert(!held && cp==3 && Step==6);
+        else assert(reason!=0);
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "reset"
+            subprocess.run(["clang++", "-std=c++17", "-fsanitize=address,undefined",
+                            "-x", "c++", "-", "-o", binary], input=harness, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_preempt_requires_explicit_ifpc_off(self):
         with mock.patch.object(dp.release_os, "ACTIVE", True):
             # Omitted gk-ifpc -> rejected (default IFPC is 1)
