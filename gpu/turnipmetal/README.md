@@ -25,7 +25,7 @@ python3 -B tools/build_turnipmetal.py
 set -e
 codesign --verify --strict --deep TurnipMetal.bundle
 codesign --verify --strict metal-app
-for test in compile graphics blit compute triangle surface events desktop pages readonly pipeline ipc
+for test in compile graphics blit compute triangle surface events desktop pages readonly pipeline ipc caps layers
 do
     ./metal-app "$test"
 done
@@ -144,3 +144,15 @@ bb042d93 实机确认 `GaokunGpuSuspends=1`、`GaokunGpuResumes=1`、`GaokunGpuP
 **不要启用日用复位。** 测试会使整个图形桌面停刷，需要重启。bb042d93 的复位只收到 HFI 性能与带宽应答，29a3cc2b 在复位命令读回阶段停止。参照 [Linux 的复位脉冲顺序](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a6xx_gpu.c#L1985-L1999) 调整后，f18b3e6d 在恢复前检查中退出。日志为 `phase=4, reason=4, step=8, detail=0, stage=114`。这里的 step 8 是设备所处的 GMU 阶段，不代表启动协议已结束。测试进程收到错误仅说明它发现了异常。复位计数为 0，未完成其他客户端继续工作的验证。
 
 下一步要单独区分设备健康、已有 GMU 会话、GX 供电状态与两组 SMMU 的检查结果。保留停止提交、隔离 DMA 和同步等待的保护。上游的四个物理环及全局调度仍未移植，已验证的是 A690 双环和每连接的调度器。
+
+## 连续颜色绘制
+
+`color-pass.patch` 只改动 A690 在直接渲染模式下的连续颜色绘制。当渲染通道只有一个子通道、一个单采样颜色附件，且驱动没有请求刷新时，后续直接绘制可以省去额外的调试刷新。首个绘制、深度或模板、间接绘制、附件读取、反馈循环、多视图和解析仍走原路径。保留 SYSMEM、NOLRZ、FLUSHALL 与 SYNCDRAW，未放松 Mesa 的资源依赖。
+
+`./metal-app layers` 在 1280 × 800 RGBA16F 表面上按两种顺序交替绘制两层半透明颜色。总像素覆盖量保持相同，分别拆成 2、32、128 次绘制。每档预热 4 帧，计时 24 帧，每档另核对其中 4 帧的全部像素。计时包括 CPU 编码、提交和 GPU 完成等待，像素核对在计时区间外。
+
+相同测试程序接电交替跑八轮，每版四轮。128 次绘制的每轮中位数再取中位数从 1361.5 降至 896.5 微秒，32 次绘制从 1049 降至 916 微秒。2 次绘制的样本区间大量重叠。合计 98,304,000 个像素对比通过。结果只代表此离屏负载，不能外推到整机帧率。
+
+`./metal-app caps` 检查桥接层未实现的五项稀疏资源查询均不再对外声明，硬件光线追踪不可用。另检查 Metal 4 队列和分配器可以创建，以及共享张量可完成 CPU 读写。该测试未覆盖 Mesh 模拟、模型推理或 Metal 4 的完整 API。
+
+复位预检现在会分别报告设备认领、故障标记、平台健康、启动阶段、管理固件会话、供电状态和各 bank 的检查结果。保留失败即停的顺序，未在本轮重新执行主动复位。

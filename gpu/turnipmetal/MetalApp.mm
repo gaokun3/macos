@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 #import <IOKit/IOKitLib.h>
 #import <IOSurface/IOSurface.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <unistd.h>
@@ -19,6 +20,15 @@
 @protocol ShellInit
 - (id)initWithAcceleratorPort:(io_service_t)service;
 @end
+@protocol CapabilityProbe <MTLDevice>
+- (BOOL)supportsMTL4PlacementSparse;
+- (BOOL)supportsPlacementSparse;
+- (BOOL)supportsSparseHeaps;
+- (BOOL)supportsSparseTextures;
+- (BOOL)supportsSparseDepthAttachments;
+- (BOOL)supportsTensors;
+- (BOOL)supportsMeshShaders;
+@end
 @protocol TestInitializer <MTLDevice>
 - (void)initLimits;
 - (id<MTLSharedEvent>)newSharedEventWithMachPort:(mach_port_t)port;
@@ -30,9 +40,121 @@ static bool finished(id<MTLCommandBuffer> cb) {
     NSLog(@"completion failed %@",cb.error);
     return false;
 }
+// Compare equal pixel coverage with different draw counts. Two half-opaque
+// layers produce exactly representable binary16 results. Swapping the order
+// every frame detects stale colors, reordering and missing tiles.
+static int layers(id<MTLDevice> dev,id<MTLCommandQueue> queue) {
+    constexpr unsigned w=1280,h=800,frames=24;
+    NSString *src=@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "vertex float4 full(uint i [[vertex_id]]){"
+        "float2 p=float2(float((i<<1)&2),float(i&2));return float4(p*2.0-1.0,0,1);}\n"
+        "fragment float4 red(){return float4(0.5,0,0,0.5);}\n"
+        "fragment float4 green(){return float4(0,0.5,0,0.5);}";
+    NSError *error=nil;
+    auto lib=[dev newLibraryWithSource:src options:nil error:&error];
+    if(!lib){NSLog(@"layers library %@",error);return 101;}
+    auto desc=[MTLRenderPipelineDescriptor new];
+    desc.vertexFunction=[lib newFunctionWithName:@"full"];
+    auto color=desc.colorAttachments[0];
+    color.pixelFormat=MTLPixelFormatRGBA16Float;
+    color.blendingEnabled=YES;
+    color.sourceRGBBlendFactor=color.sourceAlphaBlendFactor=MTLBlendFactorOne;
+    color.destinationRGBBlendFactor=color.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+    id<MTLRenderPipelineState> pipes[2]={};
+    for(unsigned i=0;i<2;i++){
+        desc.fragmentFunction=[lib newFunctionWithName:i?@"green":@"red"];
+        pipes[i]=[dev newRenderPipelineStateWithDescriptor:desc error:&error];
+        if(!pipes[i]){NSLog(@"layers pipeline %@",error);return 102;}
+    }
+    NSDictionary *attrs=@{(id)kIOSurfaceWidth:@(w),(id)kIOSurfaceHeight:@(h),
+        (id)kIOSurfaceBytesPerElement:@8,(id)kIOSurfaceBytesPerRow:@(w*8),
+        (id)kIOSurfacePixelFormat:@(0x52476841u),(id)kIOSurfaceAllocSize:@(w*h*8)};
+    auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:color.pixelFormat width:w height:h mipmapped:NO];
+    td.storageMode=MTLStorageModeShared;
+    td.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+    IOSurfaceRef surface=IOSurfaceCreate((__bridge CFDictionaryRef)attrs);
+    if(!surface)return 103;
+    auto tex=[dev newTextureWithDescriptor:td iosurface:surface plane:0];
+    CFRelease(surface);
+    if(!tex || !tex.iosurface)return 104;
+    auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture=tex;
+    pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0);
+    for(unsigned side:{1u,4u,8u}) {
+        uint64_t elapsed[frames]={},encode[frames]={};
+        for(unsigned n=0;n<frames+4;n++)@autoreleasepool {
+            auto t=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            auto cb=[queue commandBuffer];
+            auto enc=[cb renderCommandEncoderWithDescriptor:pass];
+            if(!enc)return 105;
+            for(unsigned layer=0;layer<2;layer++) {
+                [enc setRenderPipelineState:pipes[(n+layer)%2]];
+                for(unsigned i=0;i<side*side;i++) {
+                    const unsigned x=i%side,y=i/side;
+                    [enc setScissorRect:MTLScissorRect{x*(w/side),y*(h/side),w/side,h/side}];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                }
+            }
+            [enc endEncoding];
+            auto ready=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if(!finished(cb))return 106;
+            auto end=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if(n>=4){elapsed[n-4]=end-t;encode[n-4]=ready-t;}
+            if(n==0 || n==1 || n>=frames+2) {
+                auto s=tex.iosurface;
+                if(IOSurfaceLock(s,kIOSurfaceLockReadOnly,nullptr))return 107;
+                auto *pixels=static_cast<const uint64_t *>(IOSurfaceGetBaseAddress(s));
+                uint64_t expect=(n&1)?0x3a00000034003800ull:0x3a00000038003400ull;
+                unsigned bad=0;
+                for(unsigned i=0;i<w*h;i++)bad+=pixels[i]!=expect;
+                auto first=pixels[0];
+                IOSurfaceUnlock(s,kIOSurfaceLockReadOnly,nullptr);
+                if(bad){printf("layers n=%u bad=%u first=%llx expected=%llx\n",n,bad,first,expect);return 108;}
+            }
+        }
+        std::sort(elapsed,elapsed+frames);
+        std::sort(encode,encode+frames);
+        printf("layers draws=%u frames=%u medianUs=%llu p90Us=%llu encodeUs=%llu checked=%u\n",
+               2*side*side,frames,(elapsed[11]+elapsed[12])/2000,elapsed[21]/1000,
+               (encode[11]+encode[12])/2000,4*w*h);
+    }
+    puts("PASS ordered alpha, 12288000 pixels");
+    return 0;
+}
+static int capabilities(id<CapabilityProbe> dev) {
+    bool sparse=[dev supportsMTL4PlacementSparse] || [dev supportsPlacementSparse] ||
+        [dev supportsSparseHeaps] || [dev supportsSparseTextures] ||
+        [dev supportsSparseDepthAttachments];
+    printf("sparse=%d ray=%d mesh=%d tensors=%d\n",int(sparse),int(dev.supportsRaytracing),
+           int([dev supportsMeshShaders]),int([dev supportsTensors]));
+    if(sparse || dev.supportsRaytracing)return 111;
+    puts("PASS sparse features and hardware ray tracing not advertised");
+    if(![dev newMTL4CommandQueue] || ![dev newCommandAllocator])return 112;
+    puts("PASS Metal 4 queue and allocator creation");
+    NSError *error=nil;
+    auto desc=[MTLTensorDescriptor new];
+    NSInteger dims[]={8,4},stride[]={1,8},zero[]={0,0};
+    auto origin=[[MTLTensorExtents alloc] initWithRank:2 values:zero];
+    auto layout=[[MTLTensorExtents alloc] initWithRank:2 values:stride];
+    desc.dimensions=[[MTLTensorExtents alloc] initWithRank:2 values:dims];
+    desc.dataType=MTLTensorDataTypeFloat32;
+    desc.storageMode=MTLStorageModeShared;
+    auto tensor=[dev newTensorWithDescriptor:desc error:&error];
+    if(!tensor){NSLog(@"new tensor %@",error);return 113;}
+    float a[32],b[32]={};
+    for(unsigned i=0;i<32;i++)a[i]=float(i)*0.25f-2.0f;
+    [tensor replaceSliceOrigin:origin sliceDimensions:desc.dimensions withBytes:a strides:layout];
+    [tensor getBytes:b strides:layout fromSliceOrigin:origin sliceDimensions:desc.dimensions];
+    if(std::memcmp(a,b,sizeof a))return 114;
+    puts("PASS 8x4 float tensor CPU round trip");return 0;
+}
 static int evaluate(id<MTLDevice> dev, const char *test) {
     id<MTLCommandQueue> q=[dev newCommandQueue];
     if (!q)return 5;
+    if(!strcmp(test,"caps"))return capabilities((id<CapabilityProbe>)dev);
+    if(!strcmp(test,"layers"))return layers(dev,q);
     constexpr unsigned count=4096;
     auto data=[dev newBufferWithLength:count*4 options:MTLResourceStorageModeShared];
     if(!data || !data.contents)return 6;
@@ -342,7 +464,7 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
 }
 int main(int argc,char **argv) {
     setbuf(stdout,nullptr);
-    if (argc!=2 || (strcmp(argv[1],"readonly") && strcmp(argv[1],"ipc") && strcmp(argv[1],"ipc-child") && strcmp(argv[1],"pipeline") && strcmp(argv[1],"pages") && strcmp(argv[1],"desktop") && strcmp(argv[1],"blit") && strcmp(argv[1],"route") && strcmp(argv[1],"events") && strcmp(argv[1],"surface") && strcmp(argv[1],"compile") && strcmp(argv[1],"compute") &&
+    if (argc!=2 || (strcmp(argv[1],"caps") && strcmp(argv[1],"layers") && strcmp(argv[1],"readonly") && strcmp(argv[1],"ipc") && strcmp(argv[1],"ipc-child") && strcmp(argv[1],"pipeline") && strcmp(argv[1],"pages") && strcmp(argv[1],"desktop") && strcmp(argv[1],"blit") && strcmp(argv[1],"route") && strcmp(argv[1],"events") && strcmp(argv[1],"surface") && strcmp(argv[1],"compile") && strcmp(argv[1],"compute") &&
         strcmp(argv[1],"graphics") && strcmp(argv[1],"triangle")))return 1;
     alarm(35);
     @autoreleasepool {

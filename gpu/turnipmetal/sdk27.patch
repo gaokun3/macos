@@ -1,14 +1,40 @@
 diff --git a/driver/Capabilities.mm b/driver/Capabilities.mm
-index d638ce6..06874be 100644
 --- a/driver/Capabilities.mm
 +++ b/driver/Capabilities.mm
-@@ -208,5 +208,5 @@ MTLDeviceLimits limitsFor(const adreno::Device *gpu) {
+@@ -124,17 +124,18 @@
+ - (BOOL)supportsMTL4PSOSpecialization { return YES; }
+ - (BOOL)supportsMTL4Counters { return YES; }
+ - (BOOL)supportsMTL4LateBoundRenderTargets { return YES; }
+-- (BOOL)supportsMTL4PlacementSparse { return YES; }
++- (BOOL)supportsMTL4PlacementSparse { return NO; }
+ - (BOOL)supportsMTLTextureViewPools { return YES; }
+ - (BOOL)supportsTensors { return YES; }
+ - (BOOL)supportsMultiPlaneTensors { return NO; }
+ - (BOOL)supportsMachineLearningCommandEncoders { return YES; }
+
+-// The base class knows the sizes of tiles, and has Apple's GPUs from Apple6 on make sparse resources.
+-- (BOOL)supportsPlacementSparse { return YES; }
+-- (BOOL)supportsSparseHeaps { return YES; }
+-- (BOOL)supportsSparseTextures { return YES; }
+-- (BOOL)supportsSparseDepthAttachments { return YES; }
++// The A690 NativeAdreno bridge implements neither sparse BOs nor
++// GpuMethodBind. Do not let an app select an unsupported residency path.
++- (BOOL)supportsPlacementSparse { return NO; }
++- (BOOL)supportsSparseHeaps { return NO; }
++- (BOOL)supportsSparseTextures { return NO; }
++- (BOOL)supportsSparseDepthAttachments { return NO; }
+
+ // Memory is one for the CPU and the GPU.
+ - (BOOL)hasUnifiedMemory { return YES; }
+@@ -207,7 +208,7 @@
+ // in CORPORATION, and so gets the set that asks least of a driver.
  - (NSString *)vendorName { return @"QUALCOMM CORPORATION"; }
  - (NSString *)familyName { return @"Adreno"; }
 -- (NSString *)productName { return @"830"; }
 +- (NSString *)productName { return @"690"; }
  - (MTLDeviceLocation)location { return MTLDeviceLocationBuiltIn; }
  - (NSUInteger)locationNumber { return 0; }
+ - (uint64_t)maxTransferRate { return 0; }
 diff --git a/driver/MetalSPI.h b/driver/MetalSPI.h
 index 0be9c43..efb02fc 100644
 --- a/driver/MetalSPI.h

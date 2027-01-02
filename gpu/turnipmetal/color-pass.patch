@@ -1,0 +1,29 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -9233,9 +9233,25 @@
+    if (reads_attachments && !rp->last_draw_ordered)
+       cmd->state.renderpass_cache.flush_bits |=
+          TU_CMD_FLAG_CACHE_INVALIDATE_GMEM | TU_CMD_FLAG_SUBPASS_SLICE_FENCE;
++   /* Gaokun3 A690 only. FLUSHALL and SYNCDRAW remain necessary for
++    * transitions. Within a single color pass, use Turnip's normal empty
++    * flush path between direct draws. Never discard driver-requested
++    * operations, depth/stencil work or attachment feedback barriers. */
++   const auto *sub = cmd->state.subpass;
++   const bool repeat_color =
++      CHIP == A6XX && cmd->device->physical_device->dev_id.chip_id == 0x06090000 &&
++      TU_DEBUG(SYSMEM) && TU_DEBUG(FLUSHALL) && TU_DEBUG(SYNCDRAW) &&
++      !cmd->state.renderpass_cache.flush_bits && draw_count && rp->drawcall_count > 1 &&
++      !reads_attachments && !rp->last_draw_ordered && !rp->xfb_used && !rp->has_tess &&
++      cmd->state.pass && cmd->state.pass->subpass_count == 1 && sub &&
++      sub->color_count == 1 && sub->samples == VK_SAMPLE_COUNT_1_BIT &&
++      sub->depth_stencil_attachment.attachment == VK_ATTACHMENT_UNUSED &&
++      !sub->feedback_loop_color && !sub->feedback_loop_ds && !sub->feedback_invalidate &&
++      !sub->resolve_count && !sub->multiview_mask;
+    rp->last_draw_ordered = reads_attachments;
+
+-   tu_emit_cache_flush_renderpass<CHIP>(cmd);
++   if (!repeat_color)
++      tu_emit_cache_flush_renderpass<CHIP>(cmd);
+
+    if (reads_attachments)
+       tu_flush_attachments_for_sysmem_read<CHIP>(cmd, cs);
