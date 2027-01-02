@@ -29,6 +29,27 @@ GpuPage status{};
 Timelines timelines{status};
 #ifndef GKTM_HOST
 io_connect_t connection=0;
+// The synchronous bridge serializes submissions, so timing the IPC and the
+// fence separately does not double-count concurrent work. Values measure
+// wall time inside this bridge, not GPU cycles or end-to-end latency.
+struct BatchTimes {
+    uint64_t since=0, send=0, wait=0, peak=0, n=0, over=0, imported=0;
+    void add(uint64_t begin,uint64_t sent,uint64_t end,unsigned imports) {
+        if(end<sent || sent<begin)return;
+        if(!since)since=begin;
+        send+=sent-begin;
+        const auto elapsed=end-sent;
+        wait+=elapsed;
+        if(elapsed>peak)peak=elapsed;
+        over+=elapsed>8333333;
+        imported+=imports;
+        if(++n==256){
+            os_log(OS_LOG_DEFAULT,"GKTM batch n=256 wallUs=%{public}llu submitUs=%{public}llu waitUs=%{public}llu maxWaitUs=%{public}llu over=%{public}llu surfaces=%{public}llu",
+                (end-since)/1000,send/1000,wait/1000,peak/1000,over,imported);
+            *this={};
+        }
+    }
+};
 kern_return_t rpc(uint32_t op,const void* in,size_t n,void* out,size_t m) {
     size_t result=m;
     auto rc=IOConnectCallStructMethod(connection,op,in,n,out,out?&result:nullptr);
@@ -304,6 +325,7 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
 #elif defined(GKTM_SUBMIT)
         NativeAdrenoAbiSubmitReply reply{};
         std::atomic_thread_fence(std::memory_order_seq_cst);
+        const auto begin=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         auto rc=header.surfaces ?
             rpc(NativeAdrenoMethodSubmitManifestFlex,manifest,size_t(at-manifest),&reply,sizeof reply) :
             rpc(NativeAdrenoMethodSubmit,&commands,sizeof commands,&reply,sizeof reply);
@@ -312,6 +334,7 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
             return rc ? rc : kIOReturnError;
         }
         NativeAdrenoAbiWaitFence wait{reply.fence,500000000};
+        const auto sent=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         auto waitResult=rpc(NativeAdrenoMethodWaitFence,&wait,sizeof wait,nullptr,0);
         if (waitResult) {
             // No explicit BO teardown on an ambiguous completion. Kernel owns client cleanup.
@@ -344,6 +367,8 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
 #endif
         }
         std::atomic_thread_fence(std::memory_order_seq_cst);
+        static BatchTimes timings;
+        timings.add(begin,sent,clock_gettime_nsec_np(CLOCK_UPTIME_RAW),header.surfaces);
         auto completed=finish();
 #ifndef GKTM_DESKTOP
         std::printf("GPU completed fence=%llu, Turnip queue value=%llu\n",reply.fence,completed);
