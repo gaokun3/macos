@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Load the test bundle into this process only. Never fall back to MTLCreateSystemDefaultDevice.
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#import <Metal/Metal.h>
+#import <IOKit/IOKitLib.h>
+#import <IOSurface/IOSurface.h>
+#include <cstdio>
+#include <cstring>
+#include <unistd.h>
+@protocol ShellInit
+- (id)initWithAcceleratorPort:(io_service_t)service;
+@end
+@protocol TestInitializer <MTLDevice>
+- (void)initLimits;
+- (id)initWithAccelerator:(io_service_t)port;
+@end
+static bool finished(id<MTLCommandBuffer> cb) {
+    [cb commit];[cb waitUntilCompleted];
+    if (cb.status==MTLCommandBufferStatusCompleted && !cb.error)return true;
+    NSLog(@"completion failed %@",cb.error);
+    return false;
+}
+static int evaluate(id<MTLDevice> dev, const char *test) {
+    id<MTLCommandQueue> q=[dev newCommandQueue];
+    if (!q)return 5;
+    constexpr unsigned count=4096;
+    auto data=[dev newBufferWithLength:count*4 options:MTLResourceStorageModeShared];
+    if(!data || !data.contents)return 6;
+    auto *bytes=static_cast<uint32_t*>(data.contents);
+    for(unsigned i=0;i<count;i++)bytes[i]=i*17u+31u;
+    if(!strcmp(test,"events")) {
+        id<MTLSharedEvent> event=[dev newSharedEvent];
+        if(!event)return 51;
+        id<MTLSharedEvent> second=[dev newSharedEventWithHandle:[event newSharedEventHandle]];
+        if(!second)return 52;
+        [event setSignaledValue:2];
+        auto cb=[q commandBuffer];
+        [cb encodeWaitForEvent:second value:2];
+        auto b=[cb blitCommandEncoder];
+        [b fillBuffer:data range:NSMakeRange(0,count*4) value:0x27];
+        [b endEncoding];
+        [cb encodeSignalEvent:second value:3];
+        if(!finished(cb))return 53;
+        if(![event waitUntilSignaledValue:3 timeoutMS:500] || event.signaledValue!=3)return 54;
+        for(unsigned i=0;i<count;i++)if(bytes[i]!=0x27272727u)return 55;
+        puts("PASS shared event handle wait -> GPU write -> signal");return 0;
+    }
+    if(!strcmp(test,"surface")) {
+        NSDictionary *properties=@{(id)kIOSurfaceWidth:@64,(id)kIOSurfaceHeight:@64,
+            (id)kIOSurfaceBytesPerElement:@4,(id)kIOSurfaceBytesPerRow:@256,
+            (id)kIOSurfacePixelFormat:@(0x42475241u),(id)kIOSurfaceAllocSize:@16384};
+        IOSurfaceRef surface=IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+        if(!surface || IOSurfaceLock(surface,0,nullptr)!=KERN_SUCCESS)return 30;
+        auto *pixels=static_cast<uint32_t*>(IOSurfaceGetBaseAddress(surface));
+        for(unsigned i=0;i<count;i++)pixels[i]=0xff000000u|i;
+        if(IOSurfaceUnlock(surface,0,nullptr)!=KERN_SUCCESS)return 31;
+        auto desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:NO];
+        desc.storageMode=MTLStorageModeShared;
+        desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+        auto tex=[dev newTextureWithDescriptor:desc iosurface:surface plane:0];
+        if(!tex)return 32;
+        auto cb=[q commandBuffer];
+        auto blit=[cb blitCommandEncoder];
+        [blit copyFromTexture:tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(64,64,1)
+                toBuffer:data destinationOffset:0 destinationBytesPerRow:256 destinationBytesPerImage:16384];
+        [blit endEncoding];
+        if(!finished(cb))return 33;
+        for(unsigned i=0;i<count;i++)if(bytes[i]!=(0xff000000u|i))return 34;
+        puts("PASS IOSurface CPU to GPU");
+        for(unsigned i=0;i<count;i++)bytes[i]=0xff123000u|i;
+        cb=[q commandBuffer];
+        blit=[cb blitCommandEncoder];
+        [blit copyFromBuffer:data sourceOffset:0 sourceBytesPerRow:256 sourceBytesPerImage:16384
+                  sourceSize:MTLSizeMake(64,64,1) toTexture:tex destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+        [blit endEncoding];
+        if(!finished(cb))return 35;
+        if(IOSurfaceLock(surface,kIOSurfaceLockReadOnly,nullptr)!=KERN_SUCCESS)return 36;
+        pixels=static_cast<uint32_t*>(IOSurfaceGetBaseAddress(surface));
+        unsigned bad=0;
+        for(unsigned i=0;i<count;i++)if(pixels[i]!=(0xff123000u|i))++bad;
+        IOSurfaceUnlock(surface,kIOSurfaceLockReadOnly,nullptr);
+        CFRelease(surface);
+        if(bad){printf("IOSurface wrong pixels: %u\n",bad);return 37;}
+        puts("PASS IOSurface GPU to CPU");
+        return 0;
+    }
+    if(!strcmp(test,"blit")){
+        auto cb=[q commandBuffer];
+        auto b=[cb blitCommandEncoder];
+        [b fillBuffer:data range:NSMakeRange(64,count*4-128) value:0x72];
+        [b endEncoding];
+        if(!finished(cb))return 7;
+        for(unsigned i=0;i<count;i++)if(bytes[i]!=(i<16||i>=count-16?i*17u+31u:0x72727272u))return 8;
+        puts("PASS MTLBlitCommandEncoder guarded 16 KiB");
+        return 0;
+    }
+    NSString *source=@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void transform(device uint *v [[buffer(0)]],uint x [[thread_position_in_grid]])"
+        "{ v[x]=(v[x]^0x5a5au)+x*3u; }\n"
+        "vertex float4 vertex_main(uint n [[vertex_id]]){"
+        "float2 p=float2(float((n<<1)&2),float(n&2));return float4(p*2.0-1.0,0.0,1.0);}\n"
+        "fragment float4 fragment_main(float4 p [[position]]) {"
+        "return p.x<32.0?float4(1,0,0,1):float4(0,1,0,1);}";
+    NSError *err=nil;
+    auto lib=[dev newLibraryWithSource:source options:nil error:&err];
+    if(!lib){NSLog(@"library failed %@",err);return 9;}
+    puts("PASS Metal source library");
+    if(!strcmp(test,"compute") || !strcmp(test,"compile")){
+        auto fn=[lib newFunctionWithName:@"transform"];
+        if(!fn)return 10;
+        auto pipe=[dev newComputePipelineStateWithFunction:fn error:&err];
+        if(!pipe){NSLog(@"compute pipeline failed %@",err);return 11;}
+        puts("PASS compute pipeline");
+        if(!strcmp(test,"compile"))return 0;
+        auto cb=[q commandBuffer];
+        auto e=[cb computeCommandEncoder];
+        [e setComputePipelineState:pipe];[e setBuffer:data offset:0 atIndex:0];
+        [e dispatchThreadgroups:MTLSizeMake(count/64,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
+        [e endEncoding];
+        if(!finished(cb))return 12;
+        for(unsigned i=0;i<count;i++)if(bytes[i]!=(((i*17u+31u)^0x5a5au)+i*3u)){
+            printf("Mismatch %u got %08x\n",i,bytes[i]);return 13;
+        }
+        puts("PASS MTLComputeCommandEncoder 4096/4096");return 0;
+    }
+    auto desc=[MTLRenderPipelineDescriptor new];
+    desc.vertexFunction=[lib newFunctionWithName:@"vertex_main"];
+    desc.fragmentFunction=[lib newFunctionWithName:@"fragment_main"];
+    const bool desktop=!strcmp(test,"desktop");
+    desc.colorAttachments[0].pixelFormat=desktop?MTLPixelFormatRGBA16Float:MTLPixelFormatRGBA8Unorm;
+    if(!desc.vertexFunction || !desc.fragmentFunction)return 14;
+    auto pipe=[dev newRenderPipelineStateWithDescriptor:desc error:&err];
+    if(!pipe){NSLog(@"render pipeline failed %@",err);return 15;}
+    puts("PASS vertex and fragment pipeline");
+    if(!strcmp(test,"graphics"))return 0;
+    if(desktop){
+        constexpr int w=2560,h=1600;
+        NSDictionary *attributes=@{(id)kIOSurfaceWidth:@(w),(id)kIOSurfaceHeight:@(h),
+            (id)kIOSurfaceBytesPerElement:@8,(id)kIOSurfaceBytesPerRow:@(w*8),
+            (id)kIOSurfacePixelFormat:@(0x52476841u),(id)kIOSurfaceAllocSize:@(w*h*8)};
+        auto desc16=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
+                width:w height:h mipmapped:NO];
+        desc16.storageMode=MTLStorageModeShared;
+        desc16.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
+        for(unsigned frame=0;frame<6;frame++) @autoreleasepool {
+            IOSurfaceRef s=IOSurfaceCreate((__bridge CFDictionaryRef)attributes);
+            if(!s)return 40;
+            auto tex=[dev newTextureWithDescriptor:desc16 iosurface:s plane:0];
+            if(!tex)return 41;
+            auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture=tex;
+            pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+            pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,1,1);
+            pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+            auto cb=[q commandBuffer];
+            auto enc=[cb renderCommandEncoderWithDescriptor:pass];
+            if(!enc)return 42;
+            [enc setRenderPipelineState:pipe];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [enc endEncoding];
+            if(!finished(cb))return 43;
+            if(IOSurfaceLock(s,kIOSurfaceLockReadOnly,nullptr)!=KERN_SUCCESS)return 44;
+            auto *pixels=static_cast<const uint64_t*>(IOSurfaceGetBaseAddress(s));
+            unsigned bad=0;
+            for(unsigned i=0;i<w*h;++i){
+                const uint64_t want=(i%w<32?0x3c00000000003c00ULL:0x3c0000003c000000ULL);
+                if(pixels[i]!=want)++bad;
+            }
+            IOSurfaceUnlock(s,kIOSurfaceLockReadOnly,nullptr);
+            CFRelease(s);
+            if(bad){printf("frame %u mismatch %u\n",frame,bad);return 45;}
+        }
+        puts("PASS 6 full 2560x1600 RGhA IOSurface frames");return 0;
+    }
+    auto img=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:64 height:64 mipmapped:NO];
+    img.storageMode=MTLStorageModePrivate;
+    img.usage=MTLTextureUsageRenderTarget;
+    auto tex=[dev newTextureWithDescriptor:img];
+    if(!tex)return 16;
+    auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture=tex;
+    pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,1,1);
+    pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+    auto cb=[q commandBuffer];
+    auto enc=[cb renderCommandEncoderWithDescriptor:pass];
+    [enc setRenderPipelineState:pipe];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    auto b=[cb blitCommandEncoder];
+    [b copyFromTexture:tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(64,64,1)
+       toBuffer:data destinationOffset:0 destinationBytesPerRow:256 destinationBytesPerImage:16384];
+    [b endEncoding];
+    if(!finished(cb))return 17;
+    unsigned bad=0;
+    for(unsigned i=0;i<count;i++)if(bytes[i]!=(i%64<32?0xff0000ffu:0xff00ff00u)){
+        if(!bad)printf("Pixel mismatch at %u got %08x\n",i,bytes[i]);
+        ++bad;
+    }
+    if(bad){printf("Incorrect pixels %u\n",bad);return 18;}
+    puts("PASS Metal triangle 4096/4096 pixels");return 0;
+}
+int main(int argc,char **argv) {
+    setbuf(stdout,nullptr);
+    if (argc!=2 || (strcmp(argv[1],"desktop") && strcmp(argv[1],"blit") && strcmp(argv[1],"route") && strcmp(argv[1],"events") && strcmp(argv[1],"surface") && strcmp(argv[1],"compile") && strcmp(argv[1],"compute") &&
+        strcmp(argv[1],"graphics") && strcmp(argv[1],"triangle")))return 1;
+    alarm(35);
+    @autoreleasepool {
+        @try {
+            NSBundle *b=[NSBundle bundleWithPath:[NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:@"TurnipMetal.bundle"]];
+            NSError *error=nil;
+            if(![b loadAndReturnError:&error]){NSLog(@"load failed %@",error);return 2;}
+            Class cls=[b classNamed:@"AdrenoDevice"];
+            if(!cls || [NSBundle bundleForClass:cls]!=b)return 3;
+            auto accel=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("AGXAccelerator"));
+            if(!accel)return 4;
+            if(!strcmp(argv[1],"route")){
+                id<MTLDevice> other=(id<MTLDevice>)[(id<ShellInit>)[b.principalClass alloc] initWithAcceleratorPort:accel];
+                IOObjectRelease(accel);
+                if(!other || [other isKindOfClass:cls])return 60;
+                printf("Non-compositor class=%s name=%s\n",class_getName([other class]),other.name.UTF8String);
+                if(![NSStringFromClass([other class]) containsString:@"NMV2"])return 61;
+                int rc=evaluate(other,"blit");
+                printf("M9 route result=%d\n",rc);
+                return rc;
+            }
+            id<MTLDevice> dev=[(id<TestInitializer>)[cls alloc] initWithAccelerator:accel];
+            IOObjectRelease(accel);
+            if(!dev || [dev class]!=cls)return 4;
+            [(id<TestInitializer>)dev initLimits];
+            printf("Metal bundle=%s class=%s name=%s\n",b.bundleIdentifier.UTF8String,class_getName(cls),dev.name.UTF8String);
+            int rc=evaluate(dev,argv[1]);
+            printf("Metal result %s=%d\n",argv[1],rc);
+            return rc;
+        } @catch(NSException *exc) {NSLog(@"exception %@",exc);return 19;}
+    }
+}

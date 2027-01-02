@@ -1,0 +1,40 @@
+--- a/gpu/native/GaokunDesktop.cpp
++++ b/gpu/native/GaokunDesktop.cpp
+@@ -733,6 +733,6 @@
+     if(!acc || !acc->init() || !acc->attach(parent))return -216;
+     if(!acc->setProperty("IOClass","AGXAccelerator") ||
+-       !acc->setProperty("MetalPluginName","NativeAdrenoMetal") ||
+-       !acc->setProperty("MetalPluginClassName","NativeAdrenoMetalDevice") ||
++       !acc->setProperty("MetalPluginName","TurnipMetal") ||
++       !acc->setProperty("MetalPluginClassName","TurnipMetalDevice") ||
+        !acc->setProperty("model","Qualcomm Adreno 690") ||
+        !acc->start(parent) || !acc->metaCast(base) || !acc->getRegistryEntryID())return -217;
+@@ -756,5 +756,5 @@
+ #endif
+     gk_metal_stage=6;
+-    gaokun_gpu_log("AGXAccelerator registered id=%llx plugin=NativeAdrenoMetal",
++    gaokun_gpu_log("AGXAccelerator registered id=%llx plugin=TurnipMetal",
+         (unsigned long long)acc->getRegistryEntryID());
+     return 0;
+--- a/board/gaokun3/native/GaokunPolicy.cpp
++++ b/board/gaokun3/native/GaokunPolicy.cpp
+@@ -77,2 +77,7 @@
+     return *data!=nullptr;
+ }
++
++extern "C" int gaokun_gpu_file_count(void);
++extern "C" int gaokun_gpu_file_count(void) {
++    return GkImages::addonFileCount;
++}
+--- a/board/gaokun3/patches/xnu/desktop-metal.patch
++++ b/board/gaokun3/patches/xnu/desktop-metal.patch
+@@ -5,7 +5,7 @@
+  	    native_gpu_addon_files, native_gpu_addon_written, native_gpu_addon_same, native_gpu_addon_failed, native_gpu_addon_error,
+  	    native_gpu_addon_stage, native_gpu_addon_status, native_gpu_bundle_protected, native_gpu_bundle_protect_error);
+-+	/* PID 1, after authenticated payload (5 NativeMetal or 6 Turnip + 1 APFS helper) reached Data. */
+++	extern int gaokun_gpu_file_count(void);
+ +	if (native_gpu_addon_stage == 5 && !native_gpu_addon_status && !native_gpu_addon_error &&
+-+	    !native_gpu_bundle_protect_error && !native_gpu_addon_failed && (native_gpu_addon_files == 6 || native_gpu_addon_files == 7) &&
+++	    !native_gpu_bundle_protect_error && !native_gpu_addon_failed && native_gpu_addon_files == gaokun_gpu_file_count() &&
+ +	    native_gpu_addon_written + native_gpu_addon_same == native_gpu_addon_files) {
+ +		extern void gaokun_gpu_launch(void);

@@ -14,7 +14,13 @@ int main() {
     assert(p.reserve(1)==d.va_start && p.reserve(page)==d.va_start+page);
     d.va_start=0xffff0000; d.va_size=page*4;
     assert(p.init(params,d) && p.reserve(page*2)==0x100000000ULL);
-    assert(!p.reserve(page*2) && p.reserve(page) && !p.reserve(1));
+    assert(!p.reserve(page*2) && p.reserve(page)==0xffff0000 && p.reserve(page)==0x100020000ULL && !p.reserve(1));
+    p.release(0x100000000ULL,page*2);
+    p.release(0xffff0000,page);
+    p.release(0x100020000ULL,page);
+    assert(p.freeRanges.size()==1 && p.reserve(3*page)==0x100000000ULL);
+    const uint32_t oldTimestamp[]={0x70590001,1}, safe[]={0x70100001,0x70590001};
+    assert(!validStream(oldTimestamp,2) && validStream(safe,2) && !validStream(safe,1));
     d.va_size=UINT64_MAX;
     assert(!p.init(params,d) && !p.reserve(1));
     d.va_size=page*4;

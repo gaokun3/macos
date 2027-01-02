@@ -1,0 +1,71 @@
+diff --git a/driver/Plugin.mm b/driver/Plugin.mm
+index 40888e3..5d351b9 100644
+--- a/driver/Plugin.mm
++++ b/driver/Plugin.mm
+@@ -1,8 +1,7 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+-// The class the system finds by the accelerator's MetalPluginClassName. IOGPU.framework loads this bundle, makes one for each
+-// accelerator and gives Metal the device its initializer returns.
++// A690 experiment: only WindowServer uses Turnip. Other processes keep the
++// separately signed, original M9 bundle beside this one in GPUBundles.
+ #import "Device.h"
+-
+ #include <os/log.h>
+ #include <stdlib.h>
+
+@@ -11,32 +10,34 @@ __attribute__((visibility("default")))
+ - (id)initWithAcceleratorPort:(io_service_t)port;
+ @end
+
+-namespace {
+-
+-// Core Animation asks its settings and not the device whether to compress the surfaces it makes. The display reads the compositor's
+-// compressed; an application's stay in plain rows, which the CPU reads as well.
+-void keepApplicationSurfacesPlain() {
+-    if (!strcmp(getprogname(), "WindowServer")) return;
+-    CFPreferencesSetAppValue(CFSTR("CAEnableFramebufferCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+-    CFPreferencesSetAppValue(CFSTR("CAEnableIOSurfaceCompression"), kCFBooleanFalse, kCFPreferencesCurrentApplication);
+-}
+-
+-}  // namespace
+-
+ @implementation TurnipMetalDevice
+-
+ - (id)initWithAcceleratorPort:(io_service_t)port {
+-    static AdrenoDevice *device;
++    static id device;
+     static NSMutableArray *shells = [NSMutableArray array];
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{
+-        keepApplicationSurfacesPlain();
+-        device = [[AdrenoDevice alloc] initWithAccelerator:port];
+-        if (!device) os_log_error(OS_LOG_DEFAULT, "Adreno Metal: no device in %{public}s", getprogname());
++        if (!strcmp(getprogname(),"WindowServer")) {
++            // GopFramebuffer consumes plain RGhA or BGRA source planes.
++            // This process-local domain does not write preferences to disk.
++            [NSUserDefaults.standardUserDefaults registerDefaults:@{
++                @"CAEnableFramebufferCompression":@NO,@"CAEnableIOSurfaceCompression":@NO}];
++            AdrenoDevice *gpu=[[AdrenoDevice alloc] initWithAccelerator:port];
++            if(gpu) [gpu initLimits];
++            device=gpu;
++            os_log(OS_LOG_DEFAULT, "GKTM compositor device ready=%d",device!=nil);
++        } else {
++            NSBundle *here=[NSBundle bundleForClass:TurnipMetalDevice.class];
++            NSURL *url=[[here.bundleURL URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"NativeAdrenoMetal.bundle"];
++            NSBundle *original=[NSBundle bundleWithURL:url];
++            if ([original.bundleIdentifier isEqualToString:@"org.gaokun3.NativeAdrenoMetalA690"] && [original load]) {
++                Class cls=[original classNamed:@"NativeAdrenoMetalDevice"];
++                if(cls && [NSBundle bundleForClass:cls]==original)
++                    device=[[cls alloc] initWithAcceleratorPort:port];
++            }
++        }
++        if(!device)os_log_error(OS_LOG_DEFAULT,"GKTM device startup failed in %{public}s",getprogname());
+     });
+-    // The superclass has no user client to open, and its dealloc would close one, so this object is never let go.
+-    @synchronized(shells) { [shells addObject:self]; }
+-    return (id)device;
++    @synchronized(shells) {[shells addObject:self];}
++    return device;
+ }
+-
+ @end

@@ -3,6 +3,7 @@
 """Build the independent A690 TurnipMetal probes on Apple Silicon. Never deploy."""
 from pathlib import Path
 import hashlib
+from _lib import turnip_compiler
 import importlib.util
 import os
 import platform
@@ -47,7 +48,8 @@ def export(repo, rev, path):
 def prepare():
     native = tomllib.loads((ROOT / "pins/sources.lock.toml").read_text())["upstream"]["UniXNU/Adreno740"]
     # Immutable input tree; keep local edits out of the vendored sources.
-    stamp = hashlib.sha256((CODE / "a690.patch").read_bytes() + (CODE / "sdk27.patch").read_bytes()).hexdigest()[:12]
+    patches = [CODE / name for name in ("a690.patch", "sdk27.patch", "packets.patch", "router.patch")]
+    stamp = hashlib.sha256(b"".join(f.read_bytes() for f in patches)).hexdigest()[:12]
     base = OUT / f"source-{REV[:10]}-{native['commit'][:10]}-{stamp}"
     if base.exists():
         return base
@@ -68,7 +70,8 @@ def prepare():
             if patch and not patch.startswith("#"):
                 run("git", "-C", mesa, "apply", "--whitespace=nowarn", tm / "mesa" / patch)
         run("git", "init", "-q", tm)
-        run("git", "-C", tm, "apply", CODE / "a690.patch", CODE / "sdk27.patch")
+        for patch in patches:
+            run("git", "-C", tm, "apply", patch)
         darwin = mesa / "src/freedreno/vulkan/darwin"
         shutil.copytree(tm / "backend", darwin / "backend")
         shutil.copy2(tm / "gpu_abi.h", darwin / "backend")
@@ -114,11 +117,13 @@ def build_backend(base):
         cross.write_text(settings)
     _, backend = build("arm64e", ["freedreno-kmds=darwin", f"turnip-builtin-shaders={header}"],
                        "arm-lib/libadreno.a", True, cross)
-    return driver, backend
+    compiler, _ = build("phase2/arm-mesa", ["freedreno-kmds=wsl"],
+                        "phase2/compiler/libturnip.a", False, cross)
+    return driver, backend, compiler
 
 
-def link_frontend(base, backend):
-    # Link-only check. Do not package, register or install this partial driver.
+def link_frontend(base, backend, compiler):
+    # Build isolated bundles only. Never register or deploy them automatically.
     path = base / "tm/tools/metal_driver.py"
     spec = importlib.util.spec_from_file_location("tm_driver", path)
     md = importlib.util.module_from_spec(spec)
@@ -133,11 +138,35 @@ def link_frontend(base, backend):
     # Keep SDK 27 deprecation diagnostics visible. Types and all other warnings stay fatal.
     md.FLAGS.append("-Wno-error=deprecated-declarations")
     objs = md.compile_units(base / "mesa/include", OUT / "front/obj")
-    adapter = OUT / "front/Bridge.o"
-    run("xcrun", "clang++", "-target", md.FLAGS[1], "-std=c++20", "-O2", "-iquote", base,
-        "-iquote", base / "tm", "-iquote", base / "tm/backend", "-c", CODE / "Bridge.cpp", "-o", adapter)
-    md.link([*objs,adapter], [backend], OUT / "front/frameworks", OUT / "front/link-check", "-S")
-    print(f"Linked {len(objs)} arm64e frontend units against the no-submit adapter (not installable)")
+    spec = importlib.util.spec_from_file_location("tm_compiler", base / "tm/tools/metal_compiler.py")
+    mc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mc)
+    app = OUT / "phase2"
+    lib = turnip_compiler.build(base, app, CODE, compiler, mc)
+    local, shared = app/"local.o", app/"events.o"
+    for obj,name in ((local,"LocalCompiler.mm"),(shared,"SharedEvents.mm")):
+        run("xcrun","clang++",*md.FLAGS,"-iquote",base/"tm/driver","-isystem",base/"mesa/include",
+            "-c",CODE/name,"-o",obj)
+    run("xcrun","clang++","-std=c++20","-target",md.FLAGS[1],"-Wall","-Werror","-O2","-fobjc-arc",
+        "-framework","Metal","-framework","Foundation","-framework","IOKit","-framework","IOSurface",
+        CODE/"MetalApp.mm","-o",app/"metal-app")
+    run("codesign","-fs","-",app/"metal-app")
+    for mode,defines in [("test",["-DGKTM_HOST"]),("run",["-DGKTM_SUBMIT"]),
+                         ("desktop",["-DGKTM_SUBMIT","-DGKTM_DESKTOP"])]:
+        folder=app/mode
+        folder.mkdir(exist_ok=True)
+        adapter=folder/"Bridge.o"
+        run("xcrun","clang++","-target",md.FLAGS[1],"-std=c++20","-O2","-iquote",base,
+            "-iquote",base/"tm","-iquote",base/"tm/backend","-DGKTM_EVENTS",*defines,
+            "-c",CODE/"Bridge.cpp","-o",adapter)
+        turnip_compiler.bundle(base,folder,md,objs,backend,local,shared,adapter,lib)
+        shutil.copy2(app/"metal-app",folder/"metal-app")
+    for case in ("blit","compile","compute","graphics","triangle","surface","events","desktop"):
+        out=subprocess.check_output(["./metal-app",case],cwd=app/"test",text=True,timeout=45)
+        expected="Metal result "+case+"=0" if case in ("compile","graphics") else "PASS record-only"
+        if expected not in out:
+            raise RuntimeError("missing verification in "+case)
+        print("PASS host Metal "+case)
 
 
 def compile_tests(base, driver):
@@ -146,13 +175,15 @@ def compile_tests(base, driver):
              "-iquote", base / "tm/backend", "-isystem", base / "mesa/include"]
     run(*flags, *SAN, CODE / "Tests.cpp", "-o", OUT / "bounds")
     run(OUT / "bounds")
+    run(*flags, *SAN, CODE / "TestTimeline.cpp", "-o", OUT / "timeline")
+    run(OUT / "timeline")
     for name, opts in [("query", []), ("offline", []), ("transfer", ["-DGKTM_SUBMIT"]),
                        ("image", ["-DGKTM_SUBMIT", "-DGKTM_IMAGE"])]:
         if name == "query":
             src = [CODE / "Query.cpp"]
         else:
             src = [CODE / "Bridge.cpp", CODE / "Smoke.cpp", driver]
-        cmd = [*flags, *src, "-Wl,-dead_strip", "-framework", "IOKit", "-framework", "CoreFoundation", "-lz"]
+        cmd = [*flags, *src, "-Wl,-dead_strip", "-framework", "IOKit", "-framework", "CoreFoundation", "-framework", "IOSurface", "-lz"]
         if opts:
             host = OUT / ("host-" + name)
             run(*cmd, *SAN, "-DGKTM_HOST", *opts[1:], "-o", host)
@@ -178,9 +209,9 @@ def main():
         str(base), subprocess.check_output(["xcrun", "clang", "--version"], text=True).splitlines()[0],
         subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-version"], text=True).strip(),
     ])
-    driver, backend = build_backend(base)
+    driver, backend, compiler = build_backend(base)
     compile_tests(base, driver)
-    link_frontend(base, backend)
+    link_frontend(base, backend, compiler)
 
 
 if __name__ == "__main__":

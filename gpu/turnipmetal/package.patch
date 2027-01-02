@@ -1,0 +1,144 @@
+--- a/tools/_lib/desktop_addon.py
++++ b/tools/_lib/desktop_addon.py
+@@ -103,10 +103,10 @@
+         stage.rename(dest)
+
+
+-def _addon_entries(data):
++def _addon_entries(data, counts=(6,7)):
+     require(len(data) >= 24, "GPU header")
+     magic, count, reserved, total = struct.unpack_from("<8sIIQ", data)
+-    require((magic, reserved, total) == (b"NGPUADD2", 0, len(data)) and count in (6, 7), "GPU header")
++    require((magic, reserved, total) == (b"NGPUADD2", 0, len(data)) and count in counts, "GPU header")
+     entries = []
+     at = 24
+     for _ in range(count):
+@@ -124,7 +124,7 @@
+     return entries
+
+
+-def validate(addon, trust, base, *, require_shim=True):
++def _check_m9(addon, trust, base, *, require_shim=True):
+     require(base.name == "Release.trustcache", "expected 26C91 Release.trustcache")
+     data = addon.read_bytes()
+     entries = _addon_entries(data)
+@@ -193,7 +193,7 @@
+     )
+
+
+-def stage(out):
++def _stage_m9(out):
+     plugin_dir = Path(os.environ.get("GK3_NM_BUNDLE_DIR", NM_A690_PLUGIN)).resolve()
+     receipt = _nm_a690_receipt(plugin_dir)
+     require(receipt is not None, "missing NativeMetal A690 bundle receipt (run `make plugin` first)")
+@@ -207,7 +207,7 @@
+     )
+     image = contents / "MacOS/NativeAdrenoMetal"
+     sp.run(["codesign", "--verify", "--strict", image], check=True)
+-    facts = sp.check_output(["codesign", "-dvvv", image], stderr=sp.STDOUT, text=True)
++    facts = sp.check_output(["codesign", "-dvvvvv", image], stderr=sp.STDOUT, text=True)
+     require("thin (arm64e)" in facts and "CDHash=" + cdhash in facts.splitlines(), "unrecognized GPU image")
+     out.mkdir(exist_ok=True, parents=True)
+     base = out / "Release.trustcache"
+@@ -236,7 +236,7 @@
+             check=True,
+         )
+         _keep_nm_release(addon, plugin_dir)
+-        validate(addon, cache, base, require_shim=True)
++        _check_m9(addon, cache, base, require_shim=True)
+         header = work / "DesktopPayload.h"
+         header.write_text(
+             f"constexpr uint64_t addonLength={addon.stat().st_size};\n"
+@@ -246,3 +246,81 @@
+         )
+         for file in (addon, cache, header):
+             file.replace(out / file.name)
++
++
++# Dedicated two-bundle WindowServer experiment. Keep the normal M9 checks
++# and accept only these two additional signed executables.
++TM = BUILD / "tm-stage" / "TurnipMetal.bundle"
++M9 = BUILD / "tm-stage" / "original"
++
++
++def _signed_bundle():
++    sp.run(["codesign", "--verify", "--deep", "--strict", TM], check=True)
++    root = TM / "Contents"
++    info = plistlib.loads((root / "Info.plist").read_bytes())
++    require(info["CFBundleIdentifier"] == "org.erhai.TurnipMetal"
++            and info["NSPrincipalClass"] == "TurnipMetalDevice", "TurnipMetal bundle identity")
++    executables = ("MacOS/TurnipMetal", "Resources/libAdrenoCompiler.dylib")
++    paths = {*executables, "Resources/compiler.identity", "Info.plist", "_CodeSignature/CodeResources"}
++    require(sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()) == sorted(paths),
++            "TurnipMetal file set")
++    hashes = []
++    for key in executables:
++        image = root / key
++        sp.run(["codesign", "--verify", "--strict", image], check=True)
++        facts = sp.check_output(["codesign", "-dvvvvv", image], stderr=sp.STDOUT, text=True)
++        require("thin (arm64e)" in facts and "Page size=4096" in facts, "bad TM binary type")
++        hashes.append(next(line[7:] for line in facts.splitlines() if line.startswith("CDHash=")))
++    files = {}
++    for key in paths:
++        path = root / key
++        require(not path.is_symlink(), "unexpected TM symlink")
++        files[f"GPUBundles/{TM.name}/Contents/{key}"] = (0o755 if key in executables else 0o644, path.read_bytes())
++    return files, hashes
++
++
++def _contents(data, counts):
++    result = {}
++    for key,mode,size,compressed in _addon_entries(data,counts):
++        item = zlib.decompress(compressed)
++        require(len(item)==size and key not in result, "bad or duplicate GPU entry")
++        result[key]=(mode,item)
++    return result
++
++
++def validate(addon, trust, base, *, require_shim=True):
++    old = M9 / "Desktop.gpuaddon"
++    previous = M9 / "Desktop.trustcache"
++    _check_m9(old, previous, base, require_shim=True)
++    files, hashes = _signed_bundle()
++    expected = _contents(old.read_bytes(),(6,7))
++    require(not expected.keys() & files.keys(), "overlapping graphics bundles")
++    expected.update(files)
++    require(_contents(addon.read_bytes(),(len(expected),))==expected,"dual graphics addon mismatch")
++    chunks=modules(trust.read_bytes())
++    require(chunks[:-1]==modules(previous.read_bytes()),"changed pre-existing trust entries")
++    mod=chunks[-1]
++    require(struct.unpack_from("<I16sI",mod)[::2]==(2,2) and
++            mod[24:]==b"".join(bytes.fromhex(h)+bytes([2,0,0,0]) for h in sorted(hashes)),
++            "unexpected TM code entries")
++    print("Verified exact M9 + TurnipMetal bundle and compiler, prior trust modules unchanged")
++    return len(expected)
++
++
++def stage(out):
++    M9.mkdir(exist_ok=True,parents=True)
++    _stage_m9(M9)
++    out.mkdir(exist_ok=True,parents=True)
++    base = out/"Release.trustcache"
++    shutil.copy2(M9/base.name,base)
++    addon, cache = out/"Desktop.gpuaddon",out/"Desktop.trustcache"
++    _, hashes = _signed_bundle()
++    sp.run([sys.executable,TOOLS/"addon-add-dir.py",M9/addon.name,addon,
++            f"GPUBundles/{TM.name}",TM],check=True)
++    sp.run([sys.executable,TOOLS/"trust-append-module.py",M9/cache.name,cache,*hashes],check=True)
++    count = validate(addon,cache,base)
++    (out/"DesktopPayload.h").write_text(
++        f"constexpr int addonFileCount={count};\n"
++        f"constexpr uint64_t addonLength={addon.stat().st_size};\n"
++        + "constexpr uint8_t addonDigest[]={"
++        + ",".join(map(str,hashlib.sha256(addon.read_bytes()).digest()))+"};\n")
+--- a/tools/_lib/device_package.py
++++ b/tools/_lib/device_package.py
+@@ -1412,7 +1412,7 @@
+         require(symbol in nm, "missing hardware desktop interface " + symbol)
+     require(
+         "_gaokun_cpu_metal_probe" not in nm
+-        and b"NativeAdrenoMetalDevice" in contents
++        and b"TurnipMetalDevice" in contents and b"TurnipMetal\x00" in contents
+         and b"cpu-metal-jit" not in contents
+         # The base UniXNU XNU has the NativeSandboxGrantProcess property
+         # reader. The physical driver neither sets it nor issues a grant.

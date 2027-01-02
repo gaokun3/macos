@@ -33,3 +33,21 @@ template<class Map> bool translate(const void *data, size_t size, uint64_t queue
     return true;
 }
 }
+
+namespace gktm {
+// Check top-level packet boundaries. CP_BARRIER (0x59) exists on A8xx only.
+// A marker value inside a packet payload is not an opcode.
+inline bool validStream(const uint32_t *words, size_t count) {
+    if(!words||!count)return false;
+    for(size_t i=0;i<count;) {
+        auto header=words[i++];
+        auto type=header>>28;
+        if(type!=4 && type!=7)return false;
+        if(type==7 && ((header>>16)&0x7fu)==0x59)return false;
+        size_t payload=header&(type==7?0x3fffu:0x7fu);
+        if(payload>count-i)return false;
+        i+=payload;
+    }
+    return true;
+}
+}

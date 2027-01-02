@@ -3,18 +3,19 @@
 #include "NativeAdrenoABI.h"
 #include "gpu_abi.h"
 #include <cstdint>
+#include <map>
 
 namespace gktm {
 constexpr uint32_t chip = 0x06090000;
 constexpr uint64_t trap = 0x1fffffffff000;
 constexpr uint64_t page = 65536;
-constexpr uint64_t limit = 96ULL << 20;
+constexpr uint64_t limit = 3072ULL << 20;
 
 // Use exactly this client's aperture, not the board's physical RAM or a
-// global allocator. This one-shot probe deliberately does not recycle VAs.
+// global allocator. Recycle only after successful kernel unmap and free.
 struct Profile {
     GpuInfo info{};
-    uint64_t next = 0, end = 0;
+    std::map<uint64_t,uint64_t> freeRanges;
     bool coherent = false;
 
     bool init(const NativeAdrenoAbiParams &p, const NativeAdrenoAbiDeviceInfo &d) {
@@ -28,8 +29,10 @@ struct Profile {
             d.va_size > (1ULL << p.input_bits) - d.va_start || p.max_bo_bytes < page)
             return false;
         coherent = p.flags & NativeAdrenoParamsOwnedCoherent;
-        next = d.va_start;
-        end = next + (d.va_size < limit ? d.va_size : limit);
+        const auto next = d.va_start;
+        const auto end = next + (d.va_size < limit ? d.va_size : limit);
+        if (!(p.flags & NativeAdrenoParamsHostImport) || !(p.flags & NativeAdrenoParamsSubmitManifestFlex)) return false;
+        freeRanges.emplace(next,end);
         info.chip_id = chip;
         info.gmem_base = d.gmem_base;
         info.gmem_bytes = d.gmem_bytes;
@@ -46,15 +49,31 @@ struct Profile {
     uint64_t reserve(uint64_t bytes) {
         if (!bytes || bytes > limit || bytes > info.max_bo_bytes) return 0;
         bytes = (bytes + page - 1) & ~(page - 1);
-        if (next > end || bytes > end - next) return 0;
-        if ((next >> 32) != ((next + bytes - 1) >> 32)) {
-            const auto aligned = ((next >> 32) + 1) << 32;
-            if (aligned > end || bytes > end - aligned) return 0;
-            next = aligned;
+        for (auto it=freeRanges.begin();it!=freeRanges.end();++it) {
+            const auto [start,end]=*it;
+            uint64_t next=start;
+            if (bytes>end-next)continue;
+            if ((next>>32)!=((next+bytes-1)>>32))next=((next>>32)+1)<<32;
+            if(next>end || bytes>end-next)continue;
+            freeRanges.erase(it);
+            if(start<next)freeRanges.emplace(start,next);
+            if(next+bytes<end)freeRanges.emplace(next+bytes,end);
+            return next;
         }
-        const auto address = next;
-        next += bytes;
-        return address;
+        return 0;
+    }
+    void release(uint64_t addr,uint64_t bytes) {
+        auto end=addr+((bytes+page-1)&~(page-1));
+        auto tail=freeRanges.lower_bound(addr);
+        if(tail!=freeRanges.end() && tail->first==end) {
+            end=tail->second;
+            tail=freeRanges.erase(tail);
+        }
+        if(tail!=freeRanges.begin()) {
+            auto prev=std::prev(tail);
+            if(prev->second==addr) {prev->second=end;return;}
+        }
+        freeRanges.emplace(addr,end);
     }
 };
 }

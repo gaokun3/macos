@@ -1,0 +1,276 @@
+diff --git a/backend/commands.cc b/backend/commands.cc
+index a001061..578f93a 100644
+--- a/backend/commands.cc
++++ b/backend/commands.cc
+@@ -16,12 +16,15 @@ static void writeAddress(uint32_t *words, uint64_t address) {
+ // The addresses that a command which draws has of itself, and its empty tables.
+ static void clearBuffers(const Commands &commands, uint32_t *command, uint64_t address) {
+     if (!commands.work) return;                        // it inherits its buffers
+     command[0] = DrawCommand::tablesPacket;
+-    writeAddress(command + 1, address + commands.fragmentTable);
+-    writeAddress(command + 3, address + DrawCommand::vertexTable);
++    command[1] = DrawCommand::tablesWord0;
++    command[2] = 0;
++    command[3] = 0;
++    writeAddress(command + 4, address + commands.fragmentTable);
++    writeAddress(command + 6, address + DrawCommand::vertexTable);
+     for (uint32_t n = 0; n < commands.vertexBuffers; n++) {
+-        command[5 + 4 * n] = DrawCommand::vertexPacket(n);
++        command[8 + 4 * n] = DrawCommand::vertexPacket(n);
+         setVertexBuffer(commands, command, n, 0, DrawCommand::pipelineStride);
+     }
+     if (!commands.fragmentBuffers) return;
+     uint32_t *table = command + commands.fragmentTable / 4;
+@@ -36,10 +39,13 @@ void clear(const Commands &commands, void *contents, uint64_t address) {
+         uint32_t *command = wordsAt(contents, offset);
+         std::fill_n(command, commands.stride / 4, shader::nothing);
+         if (commands.grid) {
+             command[0] = DispatchCommand::constantsPacket(commands.kernelTable);
+-            writeAddress(command + 1, address + offset + commands.grid);
+-            if (commands.kernelTable) writeAddress(command + 3, address + offset + commands.kernelTable);
++            command[1] = DispatchCommand::constantsWord0(commands.kernelTable);
++            command[2] = 0;
++            command[3] = 0;
++            writeAddress(command + 4, address + offset + commands.grid);
++            if (commands.kernelTable) writeAddress(command + 6, address + offset + commands.kernelTable);
+         } else {
+             clearBuffers(commands, command, address + offset);
+         }
+         reset(commands, command);
+@@ -106,10 +112,10 @@ void setDraw(const Commands &commands, void *command, const CommandDraw &draw) {
+     writeDraw(words, DrawCommand::primitives >> 4 * draw.type & 15, DrawCommand::strips >> draw.type & 1, draw);
+     memcpy(wordsAt(command, commands.draw), words, sizeof words);
+ }
+ void setPatches(const Commands &commands, void *command, const CommandDraw &draw, const shader::PatchConstants &constants) {
+-    PatchCommand patches = {.constants = {PatchCommand::constantsPacket}};
+-    memcpy(patches.constants + 1, &constants, sizeof constants);
++    PatchCommand patches = {.constants = {PatchCommand::constantsPacket, PatchCommand::constantsWord0, 0, 0}};
++    memcpy(patches.constants + 4, &constants, sizeof constants);
+     std::ranges::fill(patches.rest, shader::nothing);
+     for (uint32_t n = 0; n < 2; n++) {
+         const uint32_t condition[] = {shader::packet(CP_COND_REG_EXEC, 2), PatchCommand::condition(n), DrawCommand::words};
+         std::ranges::copy(condition, patches.draws[n].condition);
+diff --git a/backend/record.cc b/backend/record.cc
+index cc88eea..2c4a5a0 100644
+--- a/backend/record.cc
++++ b/backend/record.cc
+@@ -146,12 +146,10 @@ void writeTimestamp(VkCommandBuffer commands, uint64_t to, bool afterWork) {
+     tu_cmd_buffer *cmd = tu_cmd_buffer_from_handle(commands);
+     tu_cs *cs = cmd->state.pass ? &cmd->draw_cs : &cmd->cs;
+     if (afterWork) {
+         tu_cs_emit_wfi(cs);
+-        tu_cs_emit_pkt7(cs, CP_BARRIER, 1);
+-        tu_cs_emit(cs, 1);
+     }
+-    cs->reg_to_mem(to, CP_ALWAYS_ON_COUNTER(A8XX));
++    cs->reg_to_mem(to, CP_ALWAYS_ON_COUNTER(A6XX));
+ }
+ void waitForTimestamps(VkCommandBuffer commands) { tu_cs_emit_pkt7(&tu_cmd_buffer_from_handle(commands)->cs, CP_WAIT_MEM_WRITES, 0); }
+
+ // ---- commands in memory, see shader::Commands
+@@ -160,13 +158,13 @@ using shader::Commands, shader::DrawCommand, shader::DispatchCommand, shader::Pa
+
+ static_assert(shader::CP_NOP == ::CP_NOP && shader::CP_DRAW_INDX_OFFSET == ::CP_DRAW_INDX_OFFSET);
+ static_assert(shader::CP_INDIRECT_BUFFER == ::CP_INDIRECT_BUFFER && shader::CP_INDIRECT_BUFFER_CHAIN == ::CP_INDIRECT_BUFFER_CHAIN);
+ static_assert(shader::CP_WAIT_FOR_ME == ::CP_WAIT_FOR_ME && shader::CP_WAIT_FOR_IDLE == ::CP_WAIT_FOR_IDLE && shader::CP_EXEC_CS == ::CP_EXEC_CS);
+-static_assert(shader::CP_CCHE_INVALIDATE == ::CP_CCHE_INVALIDATE);
+-static_assert(shader::PC_CNTL == REG_A8XX_PC_CNTL && shader::VPC_PC_CNTL == REG_A8XX_VPC_PC_CNTL && shader::PC_RESTART_INDEX == REG_A8XX_PC_RESTART_INDEX);
++static_assert(shader::PC_CNTL == REG_A6XX_PC_CNTL && shader::PC_RESTART_INDEX == REG_A6XX_PC_RESTART_INDEX);
+ static_assert(shader::VFD_INDEX_OFFSET == REG_A6XX_VFD_INDEX_OFFSET && shader::VFD_INDEX_OFFSET + 1 == REG_A6XX_VFD_INSTANCE_START_OFFSET);
+ static_assert(shader::VFD_VERTEX_BUFFER == REG_A6XX_VFD_VERTEX_BUFFER_BASE(0) && shader::VFD_VERTEX_BUFFER + 4 == REG_A6XX_VFD_VERTEX_BUFFER_BASE(1));
+-static_assert(shader::SP_SHARED_CONSTANT_GFX == REG_A8XX_SP_SHARED_CONSTANT_GFX(0));
++static_assert(shader::SP_CS_CNTL_1 == REG_A6XX_SP_CS_CNTL_1 && shader::SP_CS_NDRANGE == REG_A6XX_SP_CS_NDRANGE_0);
++static_assert(shader::CP_LOAD_STATE6 == ::CP_LOAD_STATE6 && shader::CP_LOAD_STATE6_FRAG == ::CP_LOAD_STATE6_FRAG);
+ static_assert(DrawCommand::plain == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_SOURCE_SELECT(DI_SRC_SEL_AUTO_INDEX)));
+ static_assert(DrawCommand::indices8 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_8_BIT)));
+ static_assert(DrawCommand::indices16 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_16_BIT)));
+ static_assert(DrawCommand::indices32 == (CP_DRAW_INDX_OFFSET_0_VIS_CULL(USE_VISIBILITY) | CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT)));
+@@ -295,14 +293,17 @@ void drawAt(VkCommandBuffer commands, uint64_t jump) {
+ // buffer of the second level ends, which sets what they do not.
+ static void dispatchFrom(tu_cmd_buffer *cmd, const KernelPipeline *pipeline, uint64_t packets, uint32_t bytes) {
+     constexpr uint32_t constants = shader::mostPushConstantBytes / 4, jump = std::size(KernelPipeline{}.jump);
+     tu_cs cs;
+-    if (const VkResult result = tu_cs_begin_sub_stream(&cmd->sub_cs, jump + 1 + constants + 4, &cs); result != VK_SUCCESS) {
++    if (const VkResult result = tu_cs_begin_sub_stream(&cmd->sub_cs, jump + 4 + constants + 4, &cs); result != VK_SUCCESS) {
+         vk_command_buffer_set_error(&cmd->vk, result);
+         return;
+     }
+     if (pipeline) tu_cs_emit_array(&cs, pipeline->jump, jump);
+-    tu_cs_emit(&cs, shader::registerPacket(shader::SP_SHARED_CONSTANT_GFX, constants));
++    tu_cs_emit(&cs, shader::packet(shader::CP_LOAD_STATE6_FRAG, 3 + constants));
++    tu_cs_emit(&cs, shader::loadSharedConstsWord0(0, constants, true));
++    tu_cs_emit(&cs, 0);
++    tu_cs_emit(&cs, 0);
+     tu_cs_emit_array(&cs, cmd->push_constants, constants);
+     tu_cs_emit_pkt7(&cs, CP_INDIRECT_BUFFER_CHAIN, 3);
+     tu_cs_emit_qw(&cs, packets);
+     tu_cs_emit(&cs, bytes / 4);
+diff --git a/backend/shader.cc b/backend/shader.cc
+index 7aff8be..7717a0b 100644
+--- a/backend/shader.cc
++++ b/backend/shader.cc
+@@ -65,9 +65,9 @@ template <chip CHIP> static void emitForAnyDispatch(tu_cs *cs, const ir3_shader_
+
+ bool makeKernelPipeline(Device *d, VkPipeline pipeline, uint32_t declaredBytes, bool bound, std::span<const uint32_t> record, Allocation *memory) {
+     using shader::KernelPipeline;
+     const tu_shader *shader = tu_pipeline_from_handle(pipeline)->shaders[MESA_SHADER_COMPUTE];
+-    constexpr uint32_t more = 16;                      // words of emitForAnyDispatch and for the record's address
++    constexpr uint32_t more = 24;                      // words of emitForAnyDispatch and A6XX CP_LOAD_STATE6_FRAG
+     const uint32_t recordWords = align(record.size(), 4), words = shader->state.size + more;
+     if (!allocate(d, sizeof(KernelPipeline) + 4 * (recordWords + words), 64, Storage::Shared, memory)) return false;
+
+     auto *const made = static_cast<KernelPipeline *>(memory->contents);
+@@ -80,9 +80,12 @@ bool makeKernelPipeline(Device *d, VkPipeline pipeline, uint32_t declaredBytes,
+     tu_cs_reserve_space(&cs, words);
+     // A copy: these packets run at the last level, where no buffer can call another.
+     const auto *code = static_cast<const uint32_t *>(tu_suballoc_bo_map(const_cast<tu_suballoc_bo *>(&shader->bo)));
+     tu_cs_emit_array(&cs, code + (shader->state.iova - shader->bo.iova) / 4, shader->state.size);
+-    tu_cs_emit(&cs, shader::registerPacket(shader::SP_SHARED_CONSTANT_GFX, 2));
++    tu_cs_emit(&cs, shader::packet(shader::CP_LOAD_STATE6_FRAG, 5));
++    tu_cs_emit(&cs, shader::loadSharedConstsWord0(0, 2, true));
++    tu_cs_emit(&cs, 0);
++    tu_cs_emit(&cs, 0);
+     tu_cs_emit_qw(&cs, recordAddress);
+     // A command that inherits the pipeline cannot tell how much memory it needs, so that has all there is.
+     TU_CALLX(state(d).tu, emitForAnyDispatch)(&cs, shader->variant, bound ? shader::mostThreadgroupBytes : declaredBytes);
+     const uint32_t length = cs.cur - cs.start, memoryRegister = cs.cur[-1];
+@@ -141,9 +144,9 @@ bool makeRenderPipeline(Device *d, const ChosenPipeline &chosen, Allocation *mem
+         {TU_DRAW_STATE_COUNT - 1, CP_SET_DRAW_STATE__0_GMEM | CP_SET_DRAW_STATE__0_SYSMEM,
+          {program.config_state, program.vs_state, program.hs_state, program.ds_state, program.gs_state, program.vpc_state, program.fs_state,
+           pipeline->load_state}},
+     };
+-    constexpr uint32_t more = 32;                      // words for what comes from here, but for the strides
++    constexpr uint32_t more = 40;                      // words for what comes from here + A6XX CP_LOAD_STATE6
+     uint32_t words = 0;
+     for (Pass &pass : passes) {
+         pass.states.push_back(pipeline->prim_order.state_gmem);
+         u_foreach_bit (i, pipeline->set_state_mask) pass.states.push_back(pipeline->dynamic_state[i]);
+@@ -181,9 +184,12 @@ bool makeRenderPipeline(Device *d, const ChosenPipeline &chosen, Allocation *mem
+             loadUniforms(&cs, CP_LOAD_STATE6_FRAG, SB6_FS_SHADER, fragment->const_state.fdm_ubo, fragmentUniforms);
+         TU_CALLX(state(d).tu, emitDepthMode)(&cs, depthMode(fragment, samples.alpha_to_coverage_enable, chosen.onlyStencil));
+         u_foreach_bit (i, chosen.ownStrides) tu_cs_emit_regs(&cs, A6XX_VFD_VERTEX_BUFFER_STRIDE(i, chosen.strides[i]));
+         static_assert(!shader::recordAddressOffset(shader::Stage::Vertex) && shader::recordAddressOffset(shader::Stage::Fragment) == sizeof *records);
+-        tu_cs_emit(&cs, shader::registerPacket(shader::SP_SHARED_CONSTANT_GFX, 2 * std::size(records)));
++        tu_cs_emit(&cs, shader::packet(shader::CP_LOAD_STATE6, 3 + 2 * std::size(records)));
++        tu_cs_emit(&cs, shader::loadSharedConstsWord0(0, 2 * std::size(records), false));
++        tu_cs_emit(&cs, 0);
++        tu_cs_emit(&cs, 0);
+         for (uint64_t record : records) tu_cs_emit_qw(&cs, record);
+         const uint32_t length = cs.cur - cs.start;
+         tu_cs_end(&cs);
+         *bind++ = CP_SET_DRAW_STATE__0_COUNT(length) | pass.passes | CP_SET_DRAW_STATE__0_GROUP_ID(pass.group);
+diff --git a/shader_abi.h b/shader_abi.h
+index e9f8b52..fddcb5c 100644
+--- a/shader_abi.h
++++ b/shader_abi.h
+@@ -275,12 +275,16 @@ struct SamplerState {
+ // The packets of the command processor that a command is made of, by the names of Mesa's registers and opcodes.
+ constexpr uint32_t oddParity(uint32_t value) { return ~std::popcount(value) & 1; }
+ constexpr uint32_t registerPacket(uint32_t first, uint32_t count) { return 4u << 28 | count | oddParity(count) << 7 | first << 8 | oddParity(first) << 27; }
+ constexpr uint32_t packet(uint32_t opcode, uint32_t words) { return 7u << 28 | words | oddParity(words) << 15 | opcode << 16 | oddParity(opcode) << 23; }
+-constexpr uint32_t CP_NOP = 0x10, CP_WAIT_FOR_ME = 0x13, CP_WAIT_FOR_IDLE = 0x26, CP_EXEC_CS = 0x33, CP_DRAW_INDX_OFFSET = 0x38,
+-                   CP_CCHE_INVALIDATE = 0x3a, CP_INDIRECT_BUFFER = 0x3f, CP_COND_REG_EXEC = 0x47, CP_INDIRECT_BUFFER_CHAIN = 0x57;
+-constexpr uint32_t PC_CNTL = 0x9b01, VPC_PC_CNTL = 0x930f, PC_RESTART_INDEX = 0x9b15, VFD_INDEX_OFFSET = 0xa00e, VFD_VERTEX_BUFFER = 0xa010,
+-                   SP_CS_CNTL_1 = 0xa9b1, SP_CS_NDRANGE = 0xa9d4, SP_CS_NDRANGE_7 = 0xa9df, SP_SHARED_CONSTANT_GFX = 0xab30;
++constexpr uint32_t CP_NOP = 0x10, CP_WAIT_FOR_ME = 0x13, CP_WAIT_FOR_IDLE = 0x26, CP_EXEC_CS = 0x33, CP_LOAD_STATE6_FRAG = 0x34,
++                   CP_LOAD_STATE6 = 0x36, CP_DRAW_INDX_OFFSET = 0x38, CP_INDIRECT_BUFFER = 0x3f, CP_COND_REG_EXEC = 0x47,
++                   CP_INDIRECT_BUFFER_CHAIN = 0x57;
++constexpr uint32_t PC_CNTL = 0x9b00, PC_RESTART_INDEX = 0x9803, VFD_INDEX_OFFSET = 0xa00e, VFD_VERTEX_BUFFER = 0xa010,
++                   SP_CS_CNTL_1 = 0xa9b1, SP_CS_NDRANGE = 0xb990;
++constexpr uint32_t loadSharedConstsWord0(uint32_t offsetDwords, uint32_t countDwords, bool compute) {
++    return (offsetDwords & 0x3fffu) | ((compute ? 2u : 1u) << 14) | (0u << 16) | (0xeu << 18) | (countDwords << 22);
++}
+ constexpr uint32_t nothing = packet(CP_NOP, 0);
+
+ // An MTLResourceID is the address of this, and the commands follow it, which all draw or all dispatch. A command is packets, which the CPU
+ // and shaders write alike and the command processor runs where they lie. The tables of buffers are the packets' own words, an address in
+@@ -313,26 +317,27 @@ struct RenderPipeline {
+
+ // A command that draws sets the addresses of its two tables and the vertex buffers to fetch from, unless it inherits its buffers. Its work is
+ // RenderPipeline::bind, unless it inherits the pipeline, then two words for the stride of each vertex buffer, if it may set them, and the draw.
+ struct DrawCommand {
+-    static constexpr uint32_t vertexTable = 24;
++    static constexpr uint32_t vertexTable = 36;
+     // A vertex buffer is a VFD_VERTEX_BUFFER packet of an address and a size.
+-    static constexpr uint32_t tablesPacket = registerPacket(SP_SHARED_CONSTANT_GFX + bufferTableOffset(Stage::Fragment) / 4, 4);
++    static constexpr uint32_t tablesPacket = packet(CP_LOAD_STATE6, 7);
++    static constexpr uint32_t tablesWord0 = loadSharedConstsWord0(bufferTableOffset(Stage::Fragment) / 4, 4, false);
+     static constexpr uint32_t vertexPacket(uint32_t n) { return registerPacket(VFD_VERTEX_BUFFER + 4 * n, 3); }
+     static constexpr uint32_t strideRegister(uint32_t n) { return VFD_VERTEX_BUFFER + 4 * n + 3; }
+     static constexpr uint64_t pipelineStride = ~uint64_t(0);            // MTLAttributeStrideStatic: the command sets none
+
+-    static constexpr uint32_t words = 20;
++    static constexpr uint32_t words = 23;
+     enum Word : uint32_t {                             // those that differ between draws
+-        Restarts = 1, RestartsVertices = 3, RestartIndex = 5, BaseVertex = 7, BaseInstance = 8, VertexAdded = 10, InstanceAdded = 11,
+-        Initiator = 13, Instances = 14, Count = 15, Indices = 17, MostIndices = 19,
++        Restarts = 1, RestartsVertices = 3, RestartIndex = 5, BaseVertex = 7, BaseInstance = 8, VertexAdded = 13, InstanceAdded = 14,
++        Initiator = 16, Instances = 17, Count = 18, Indices = 20, MostIndices = 22,
+     };
+     static constexpr uint32_t packets[words] = {
+-        registerPacket(PC_CNTL, 1), 0, registerPacket(VPC_PC_CNTL, 1), 0, registerPacket(PC_RESTART_INDEX, 1), 0, registerPacket(VFD_INDEX_OFFSET, 2), 0, 0,
+-        registerPacket(SP_SHARED_CONSTANT_GFX + baseVertexOffset / 4, 2), 0, 0, packet(CP_DRAW_INDX_OFFSET, 7),
++        registerPacket(PC_CNTL, 1), 0, packet(CP_NOP, 1), 0, registerPacket(PC_RESTART_INDEX, 1), 0, registerPacket(VFD_INDEX_OFFSET, 2), 0, 0,
++        packet(CP_LOAD_STATE6, 5), loadSharedConstsWord0(baseVertexOffset / 4, 2, false), 0, 0, 0, 0, packet(CP_DRAW_INDX_OFFSET, 7),
+     };
+     // Without indices the draw is shorter, and what is left of it does nothing.
+-    static constexpr uint32_t plainDraw = packet(CP_DRAW_INDX_OFFSET, 3), plainRest = packet(CP_NOP, 3), drawAt = 12, restAt = 16;
++    static constexpr uint32_t plainDraw = packet(CP_DRAW_INDX_OFFSET, 3), plainRest = packet(CP_NOP, 3), drawAt = 15, restAt = 19;
+
+     // The initiator for MTLPrimitiveType TYPE is primitives >> 4 * TYPE & 15, with one of these. After Metal's come OpenGL's line loop
+     // and triangle fan.
+     static constexpr uint32_t primitives = 0x5764329;
+@@ -361,16 +366,17 @@ struct DrawCommand {
+ // The draw of a command that draws patches. It does not know whether its pipeline has triangles or quads, so it has a draw of either kind, and
+ // the command processor passes over one whose predicate is not set. With a pipeline of neither both are off, so a command that draws vertices
+ // again may leave them where they are.
+ struct PatchCommand {
+-    uint32_t constants[1 + sizeof(PatchConstants) / 4];
++    uint32_t constants[4 + sizeof(PatchConstants) / 4];
+     uint32_t rest[DrawCommand::words - sizeof constants / 4];           // nothing
+     struct Draw {
+         uint32_t condition[3];
+         uint32_t draw[DrawCommand::words];
+     } draws[2];                                        // of triangles, of quads
+
+-    static constexpr uint32_t constantsPacket = registerPacket(SP_SHARED_CONSTANT_GFX + patchOffset / 4, sizeof(PatchConstants) / 4);
++    static constexpr uint32_t constantsPacket = packet(CP_LOAD_STATE6, 3 + sizeof(PatchConstants) / 4);
++    static constexpr uint32_t constantsWord0 = loadSharedConstsWord0(patchOffset / 4, sizeof(PatchConstants) / 4, false);
+     static constexpr uint32_t predicates[2] = {10, 11};                 // Turnip has those below
+     static constexpr uint32_t condition(uint32_t n) { return 1 << 28 | 1 << 23 | predicates[n] << 18; }
+     // What the initiators begin with: patches of one vertex.
+     static constexpr uint32_t primitives[2] = {1 << 17 | 1 << 12 | 32, 1 << 17 | 32};
+@@ -406,9 +412,9 @@ struct KernelPipeline {
+ };
+
+ // A command that dispatches.
+ struct DispatchCommand {
+-    uint32_t constants[5];                             // the push constants for its grid and its table of buffers
++    uint32_t constants[8];                             // A6XX CP_LOAD_STATE6_FRAG header + grid and buffer table
+     uint32_t barrier[3];
+     uint32_t pipeline[4];                              // KernelPipeline::jump, unless it is the encoder's
+     uint32_t memory[2];                                // SP_CS_CNTL_1, with the pipeline
+     uint32_t dispatch[15];
+@@ -416,15 +422,17 @@ struct DispatchCommand {
+     CommandGrid grid;
+
+     static constexpr uint32_t constantsPacket(bool hasTable) {
+         static_assert(commandGridOffset + 8 == bufferTableOffset(Stage::Compute));
+-        return registerPacket(SP_SHARED_CONSTANT_GFX + commandGridOffset / 4, hasTable ? 4 : 2);
++        return packet(CP_LOAD_STATE6_FRAG, 3 + (hasTable ? 4 : 2));
++    }
++    static constexpr uint32_t constantsWord0(bool hasTable) {
++        return loadSharedConstsWord0(commandGridOffset / 4, hasTable ? 4 : 2, true);
+     }
+-    static constexpr uint32_t waits[3] = {packet(CP_WAIT_FOR_IDLE, 0), packet(CP_CCHE_INVALIDATE, 0), packet(CP_WAIT_FOR_ME, 0)};
++    static constexpr uint32_t waits[3] = {packet(CP_WAIT_FOR_IDLE, 0), nothing, packet(CP_WAIT_FOR_ME, 0)};
+     static constexpr uint32_t memoryPacket = registerPacket(SP_CS_CNTL_1, 1);
+-    // Of the threads per threadgroup, the threads of the grid, those of its last threadgroup and the threadgroups. Sizes are three fields of
+-    // ten bits, each one less.
+-    static constexpr uint32_t sizePacket = registerPacket(SP_CS_NDRANGE, 7), lastSizePacket = registerPacket(SP_CS_NDRANGE_7, 1),
++    // A6XX has SP_CS_NDRANGE_0..6 at 0xb990 (no SP_CS_NDRANGE_7); CP_NOP(1) skips the trailing word.
++    static constexpr uint32_t sizePacket = registerPacket(SP_CS_NDRANGE, 7), lastSizePacket = packet(CP_NOP, 1),
+                               runPacket = packet(CP_EXEC_CS, 4);
+     static constexpr uint32_t dimensions = 3, sizeShift[3] = {2, 12, 22};
+
+     static constexpr Commands layout(uint32_t count, bool inheritsBuffers, uint32_t kernelBuffers, uint32_t threadgroupBuffers) {
