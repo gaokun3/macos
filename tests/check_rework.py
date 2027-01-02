@@ -149,6 +149,9 @@ def hosts(work):
 
 if __name__ == "__main__":
     sp.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", ROOT / "tests"], check=True)
-    sp.run([sys.executable, "-B", ROOT / "tests/usb_c_recovery.py"], check=True)
+    # These standalone C++ harnesses are not run by unittest discovery.
+    for script in ("usb_c_recovery.py", "test_gaokun_dp_aux.py",
+                   "test_gaokun_dp_bringup.py", "check_dp_kernel_adapter.py"):
+        sp.run([sys.executable, "-B", ROOT / "tests" / script], check=True)
     with tempfile.TemporaryDirectory() as tmp:
         hosts(Path(tmp))

@@ -47,6 +47,47 @@ class TestGpuMenu(unittest.TestCase):
                 self.assertNotIn("gk-ubwc-scan", values)
                 self.assertNotIn("gpu-ttbr", values)
 
+    def test_dp_profiles_are_opt_in_and_survive_menu_compaction(self):
+        key = "gk-dp-probe"
+        daily = " ".join((ROOT / "board/gaokun3/daily.flags").read_text().split())
+        self.assertNotIn(key, self.arguments(daily))
+        for value in ("0", "1", "2", "3", "4"):
+            with self.subTest(value=value):
+                flags = f"{daily} {key}={value}"
+                self.assertEqual(self.arguments(flags)[key], value)
+                self.assertEqual(package.effective(package.compact(flags))[key], value)
+        for mask in (1, 2, 3):
+            flags = f"{daily} {key}=3 gk-ssmask={mask}"
+            args = self.arguments(flags)
+            self.assertEqual(args.get("gk-ssmask", "1"), str(mask))
+            self.assertEqual(args[key], "3")
+            self.assertEqual(args["gaokun-ec"], "1")
+            self.assertEqual(args["fb-half"], "2")
+        for store in (1, 2):
+            with self.assertRaises(ValueError):
+                self.arguments(f"{daily} {key}=3 gk-ssmask=3 gaokun-usb-store={store}")
+        for bad in ("gk-dp-probe=5", "gk-dp-probe=-1", "gk-dp-probe=yes",
+                    "gk-dp-probe=3 gk-dp-probe=4", "gk-dp-switch=1"):
+            with self.assertRaises(ValueError):
+                package.options(bad)
+
+    def test_dp_export_requires_the_selected_kernel_to_support_the_profile(self):
+        kernel = mock.Mock()
+        package.validate_gpu_options({"gk-dp-probe": "0"}, kernel)
+        kernel.read_bytes.assert_not_called()
+        kernel.read_bytes.return_value = b"gk-dp-probe\0"
+        with self.assertRaises(ValueError):
+            package.validate_gpu_options({"gk-dp-probe": "1"}, kernel)
+        kernel.read_bytes.return_value += b"gaokun_dp_probe\0gaokun_dp_switch\0"
+        for value in ("1", "2"):
+            package.validate_gpu_options({"gk-dp-probe": value}, kernel)
+        for value in ("3", "4"):
+            with self.assertRaises(ValueError):
+                package.validate_gpu_options({"gk-dp-probe": value}, kernel)
+        kernel.read_bytes.return_value += b"GaokunExternalDisplay\0"
+        for value in ("3", "4"):
+            package.validate_gpu_options({"gk-dp-probe": value}, kernel)
+
     def test_fjcvtzs_default_and_rollback(self):
         key = "fjcvtzs-fast-trap"
         daily = (ROOT / "board/gaokun3/daily.flags").read_text()

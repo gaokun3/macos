@@ -90,6 +90,7 @@ void gaokun_backlight_probe(void);
 bool gaokun_panel_lease(bool);
 bool gaokun_panel_adopt(GaokunPanelRate::Report *);
 void gaokun_ec_battery_probe(void);
+void gaokun_ec_dp_prestart(unsigned profile);
 void gaokun_smc_start(void);
 void gaokun_pm_policy_start(void);
 void gaokun_dpu_pcc_start(void);
@@ -681,6 +682,11 @@ void run(void *,wait_result_t) {
     gaokun_smc_start();
     gaokun_thermal_start();
     gaokun_display_report_start();
+    // Finder and Dock arrive after WindowServer's initial output enumeration.
+    // Only the explicit DP boot profile needs the connector poller that early.
+    unsigned dpBoot = 0;
+    if (PE_parse_boot_argn("gk-dp-probe", &dpBoot, sizeof(dpBoot)) && (dpBoot == 3 || dpBoot == 4))
+        gaokun_ec_dp_prestart(dpBoot);
 #endif
     for (;;) {
 #if GK3_MAIN

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""Exercise the arithmetic from the vector patch against the host JSCVT instruction."""
+"""Exercise the arithmetic from the vector patch against native JSCVT or an integer reference."""
 from pathlib import Path
 import platform
 import re
@@ -30,7 +30,7 @@ class FastConversion(unittest.TestCase):
         self.assertRegex(ASM, r"ldp\s+x0, x1, \[sp\], #48")
 
     @unittest.skipUnless(platform.system() == 'Darwin' and platform.machine() == 'arm64',
-                         'requires native Apple Silicon FJCVTZS')
+                         'requires a Darwin arm64 assembler and FPSR')
     def test_native_jscvt(self):
         # Only replace the EL1 entry/return and platform-reserved x18. The
         # conversion, exceptional cases and saved FPSR are the kernel's code.
@@ -67,8 +67,14 @@ Lfjcvtzs_restore_fpsr:
     mov x0, #-1
     ret
 """)
+            # A Gaokun3 running the target OS is also Darwin arm64. Its
+            # trapped instruction is not an independent hardware reference.
+            # Only an explicit feature=0 selects the integer comparison.
+            feature = subprocess.run(['/usr/sbin/sysctl', '-n', 'hw.optional.arm.FEAT_JSCVT'],
+                                     text=True, capture_output=True)
+            flags = ['-DNO_JSCVT'] if feature.returncode == 0 and feature.stdout.strip() == '0' else []
             exe = base / 'compare'
-            subprocess.run(['xcrun','clang','-Wall','-Werror','-O2',code,'-x','c','-','-o',exe],
+            subprocess.run(['xcrun','clang','-Wall','-Werror','-O2',*flags,code,'-x','c','-','-o',exe],
                            text=True, input=HARNESS, check=True)
             subprocess.run([exe], check=True)
 
@@ -78,7 +84,29 @@ HARNESS = r"""
 #include <stdint.h>
 #include <stdio.h>
 uint64_t fast(uint64_t);
+#ifdef NO_JSCVT
+#define COMPARISON "integer"
+// ARM FPToFixedJS for the non-fallback inputs below. Decode binary64
+// directly so the reference cannot itself trap or change the host FPSR.
+static uint64_t reference(uint64_t bits, uint64_t *status) {
+    const unsigned sign = bits >> 63;
+    const int e = (int)((bits >> 52) & 2047) - 1023;
+    if ((bits << 1) == 0) return (uint64_t)!sign << 32;
+    if (e >= 63) { // NaNs can reach the fast result. Infinities fall back.
+        *status |= 1;
+        return 0;
+    }
+    const uint64_t sig = (bits & ((1ULL << 52) - 1)) | (1ULL << 52);
+    const uint64_t mag = e < 0 ? 0 : e < 52 ? sig >> (52 - e) : sig << (e - 52);
+    const int fraction = e < 0 || (e < 52 && (mag << (52 - e)) != sig);
+    const int overflow = mag > 0x7fffffffULL + sign;
+    *status |= overflow ? 1 : fraction ? 0x10 : 0;
+    return (uint32_t)(sign ? -mag : mag) | ((uint64_t)!(fraction || overflow) << 32);
+}
+#else
+#define COMPARISON "native"
 uint64_t native(uint64_t);
+#endif
 static unsigned hits, fallbacks;
 static uint64_t fpsr(void) {
     uint64_t value;
@@ -95,8 +123,13 @@ static void check(uint64_t bits, uint64_t start) {
         ++fallbacks;
         return;
     }
+#ifdef NO_JSCVT
+    uint64_t expected = start;
+    uint64_t ref = reference(bits, &expected);
+#else
     set(start);
     uint64_t ref = native(bits), expected = fpsr();
+#endif
     if (v != ref || flags != expected) {
         fprintf(stderr, "input %llx value %llx/%llx flags %llx/%llx\n",bits,v,ref,flags,expected);
         assert(0);
@@ -115,6 +148,6 @@ int main(void) {
     }
     set(saved);
     assert(hits && fallbacks);
-    printf("PASS FJCVTZS: %u native comparisons and %u clean fallbacks\n", hits, fallbacks);
+    printf("PASS FJCVTZS: %u " COMPARISON " comparisons and %u clean fallbacks\n", hits, fallbacks);
 }
 """

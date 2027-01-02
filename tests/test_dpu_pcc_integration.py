@@ -4,6 +4,7 @@
 
 from pathlib import Path
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -437,6 +438,18 @@ int main(int argc, char **argv) {
             src = work / "dpu_pcc_integration_host.cpp"
             exe = work / "dpu_pcc_integration_host"
             src.write_text(harness)
+            driver = ROOT / "board/gaokun3/native/GaokunDpuPcc.cpp"
+            if platform.machine().lower() not in ("arm64", "aarch64"):
+                # Fake register storage only. Keep the real DSBs on ARM hosts.
+                text = driver.read_text().replace(
+                    '__asm__ volatile("dsb ld" ::: "memory");',
+                    '__atomic_thread_fence(__ATOMIC_ACQUIRE);',
+                ).replace(
+                    '__asm__ volatile("dsb sy" ::: "memory");',
+                    '__atomic_thread_fence(__ATOMIC_SEQ_CST);',
+                )
+                driver = work / driver.name
+                driver.write_text(text)
             subprocess.run([
                 "clang++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                 "-Wno-unused-parameter",
@@ -444,7 +457,7 @@ int main(int argc, char **argv) {
                 "-I", stubs_dir,
                 "-I", ROOT / "board/gaokun3/native",
                 src,
-                ROOT / "board/gaokun3/native/GaokunDpuPcc.cpp",
+                driver,
                 "-o", exe,
             ], check=True)
             for mode in ("0", "2", "1"):

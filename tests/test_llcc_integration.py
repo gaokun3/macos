@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 import os
 import pathlib
+import platform
 import subprocess
 import sys
 import tempfile
@@ -251,14 +252,27 @@ class TestLlccIntegration(unittest.TestCase):
                 '}\n'
             )
             exe = tdp / "llcc_cpp_host"
-            # Replace arm64 dsb sy only on non-arm64 hosts (macOS host here is arm64, so dsb sy compiles natively).
+            native = ROOT / "board/gaokun3/native"
+            driver = native / "GaokunLlcc.cpp"
+            if platform.machine().lower() not in ("arm64", "aarch64"):
+                # Keep the quoted ReadBus include next to the temporary driver.
+                # Changing the include path alone would pick up the original header.
+                driver = tdp / driver.name
+                driver.write_text((native / driver.name).read_text().replace(
+                    '__asm__ volatile("dsb sy" ::: "memory");',
+                    '__atomic_thread_fence(__ATOMIC_SEQ_CST);',
+                ))
+                (tdp / "GaokunReadBus.h").write_text((native / "GaokunReadBus.h").read_text().replace(
+                    '__asm__ volatile("dsb ld" ::: "memory");',
+                    '__atomic_thread_fence(__ATOMIC_ACQUIRE);',
+                ))
             subprocess.run(
                 [
                     "clang++", "-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined",
                     "-I", str(tdp),
                     "-I", str(ROOT / "board/gaokun3/native"),
-                    str(ROOT / "board/gaokun3/native/GaokunLlcc.cpp"),
+                    str(driver),
                     str(harness),
                     "-o", str(exe),
                 ],

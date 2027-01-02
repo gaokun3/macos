@@ -91,6 +91,7 @@ enum GaokunExtUsbOwner : uint32_t {
     kGaokunExtUsbStore = 1,
     kGaokunExtUsbCover = 2,
     kGaokunExtUsbQuarantined = 3,
+    kGaokunExtUsbDp = 4,
 };
 extern "C" bool gaokun_ext_usb_waiting(void);
 extern "C" bool gaokun_ext_usb_try_claim(uint32_t idx, uint32_t desiredOwner);

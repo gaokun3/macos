@@ -299,6 +299,17 @@ def display(tree):
 
     out = tree / "build/native-legacy-display"
     out.mkdir(parents=True, exist_ok=True)
+    # Gaokun external USB-C DP provider + its pure DP modules.  The display
+    # archive is the existing IOMobileFramebufferLegacy driver (GopFramebuffer);
+    # adding the provider there lets WindowServer enumerate it without a new
+    # kext.  All files are staged so the generated recipe is self-contained.
+    ext_dp = out / "dp"
+    ext_dp.mkdir(parents=True, exist_ok=True)
+    for src in sorted((Z / "native").glob("GaokunDp*")):
+        if src.suffix in (".h", ".cpp"):
+            shutil.copyfile(src, ext_dp / src.name)
+    shutil.copyfile(Z / "display" / "GaokunExternalDisplay.cpp",
+                    out / "GaokunExternalDisplay.cpp")
     # Keep the 26C5035r family layouts tied to the exact Apple input.
     import tomllib
 
@@ -347,6 +358,42 @@ void native_legacy_display_late_probe(void) {
         "IOService *display=pendingLegacyDisplay" in body, "late probe context changed"
     )
     body = body.replace("sheng-fb:", "gaokun-fb:")
+    # Register the GaokunExternalDisplay metaclass in the same pre/postModLoad
+    # window as NativeLegacyDisplay (the provider lives in this display module).
+    ext_init_decl = (
+        'extern "C" void gaokun_external_display_static_init(void) '
+        '__asm__("__GLOBAL__sub_I_GaokunExternalDisplay.cpp") '
+        '__attribute__((weak_import));'
+    )
+    require(
+        'extern "C" void native_legacy_display_static_init(void)' in body,
+        "NativeLegacyDisplay static init declaration changed",
+    )
+    body = body.replace(
+        'extern "C" void native_legacy_display_static_init(void) '
+        '__asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");',
+        'extern "C" void native_legacy_display_static_init(void) '
+        '__asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");\n' + ext_init_decl,
+        1,
+    )
+    require(
+        "native_legacy_display_static_init();native_gop_presenter_static_init();" in body,
+        "NativeLegacyDisplay static init call changed",
+    )
+    body = body.replace(
+        "native_legacy_display_static_init();native_gop_presenter_static_init();",
+        "native_legacy_display_static_init();"
+        "if (&gaokun_external_display_static_init) "
+        "gaokun_external_display_static_init();"
+        "native_gop_presenter_static_init();",
+        1,
+    )
+    # R42: publish a real disconnected connector once the primary display
+    # has started. Do not put phantom EDID or a live output in the boot DT.
+    primary_ready = "finishUnitScalePolicy(true);"
+    require(body.count(primary_ready) == 1, "external display boot hook changed")
+    body = 'extern "C" void gaokun_dp_register_offline(void);\n' + body
+    body = body.replace(primary_ready, primary_ready + "\n                        gaokun_dp_register_offline();", 1)
     # Restore the D30 value from the backed-up native_legacy_display_late_probe.
     a = body.index("            // macOS: the panel")
     b = body.index("            {", a)
@@ -390,6 +437,81 @@ void native_legacy_display_late_probe(void) {
     code += eth.replace("ShengEthernet", "GaokunClockEthernet")
     code += "    print('GaokunClockEthernet: verified',len(eth_slots),'slots and',len(eth_used),'imports')\n"
     code += lines(recipe, 837, 885)
+    # Compile our external-DP provider into the display archive.  On stable
+    # device builds (GK3_DEVICE=1), GaokunCoverPhy.cpp already compiles the
+    # pure DP modules via GaokunDpKernel.inc, so only link them here when
+    # building without GaokunCoverPhy to avoid duplicate GaokunDp symbols.
+    code += f"\n_ext_dp_inline_in_device = {os.environ.get('GK3_DEVICE') == '1'!r}\n"
+    code += r"""
+# Gaokun external USB-C DP provider (IOMobileFramebufferLegacy subclass).
+_ext_dp_sources = [] if _ext_dp_inline_in_device else [OUT / 'dp' / n for n in (
+    'GaokunDpDpu.cpp', 'GaokunDpVideo.cpp', 'GaokunDpStream.cpp',
+    'GaokunDpLink.cpp', 'GaokunDpMainlink.cpp', 'GaokunDpDisplay.cpp',
+    'GaokunDpProvider.cpp')]
+_ext_dp_inc = ('-Oz', '-I', str(OUT), '-I', str(OUT / 'dp'),
+               '-I', str(ROOT / 'drivers/GopFramebuffer'),
+               '-Wno-unused-function', '-Wno-sign-compare',
+               '-Wno-missing-field-initializers')
+_ext_dp_inc_hidden = (*_ext_dp_inc, '-fvisibility=hidden')
+_ext_dp_objects = []
+for _src in _ext_dp_sources:
+    _obj = OUT / ('GaokunExt_' + _src.stem + '.o')
+    compile_cpp(_src, _obj, _ext_dp_inc_hidden)
+    _ext_dp_objects.append(_obj)
+_ext_obj = OUT / 'GaokunExternalDisplay.o'
+compile_cpp(OUT / 'GaokunExternalDisplay.cpp', _ext_obj, _ext_dp_inc)
+_ext_late = OUT / 'GaokunExternalDisplay.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+     '--globalize-symbol=__GLOBAL__sub_I_GaokunExternalDisplay.cpp',
+     _ext_obj, _ext_late])
+# Verify the subclass vtable exactly mirrors the original 483 slots, with each
+# entry signed for the original pointer-authentication diversity. Add any
+# original-family bindings that NativeLegacyDisplay did not already import.
+_ext_raw = _ext_obj.read_bytes()
+_ext_found = object_symbols(_ext_raw)
+_ext_vt = '__ZTV21GaokunExternalDisplay'
+_ext_own = ('__ZN21GaokunExternalDisplay', '__ZNK21GaokunExternalDisplay')
+_ext_entries = object_vtable(_ext_raw, _ext_found, _ext_vt, len(slots) + 1)
+require(all(_ext_entries[:len(slots)]) and not _ext_entries[len(slots)],
+        f'{_ext_vt}: exact {len(slots)}-entry IOMobileFramebufferLegacy vtable')
+_ext_new_bindings = {}
+_ext_owned = []
+for _i, (_name, _word) in enumerate(_ext_entries[:len(slots)]):
+    require(_word >> 63 and _word >> 48 & 1 and _word >> 49 & 3 == 0
+            and (_word >> 32) & 0xffff == slots[_i][1],
+            f'{_ext_vt} slot {_i} ({_name}) diversity {slots[_i][1]:#x}')
+    if _name.startswith(_ext_own):
+        _ext_owned.append(_i)
+    elif '25IOMobileFramebufferLegacy' in _name:
+        require(_i not in pure, f'{_ext_vt}: unresolved abstract slot {_i}')
+        _target = slots[_i][0] + slide
+        if _name in bindings:
+            require(bindings[_name] == _target,
+                    f'{_ext_vt} slot {_i} ({_name}) original target mismatch')
+        else:
+            bindings[_name] = _target
+            _ext_new_bindings[_name] = _target
+require(pure <= set(_ext_owned), f'{_ext_vt}: pure ABI slots not implemented')
+_ext_undef = {n for n, _, k in _ext_found if k == 1 and 'IOMobileFramebufferLegacy' in n}
+require(_ext_undef <= set(bindings),
+        f'{_ext_vt}: unbound original imports: ' + ', '.join(sorted(_ext_undef - set(bindings))))
+if _ext_new_bindings:
+    _ext_text, _ext_addr = '.text\n.p2align 2\n', ''
+    for _name, _va in sorted(_ext_new_bindings.items()):
+        if _name.endswith('10gMetaClassE') or _name.startswith('__ZTV'):
+            _ext_addr += f'.globl {_name}\n.set {_name}, {_va:#x}\n'
+        else:
+            _ext_addr += f'.globl {_name}.original\n.set {_name}.original, {_va:#x}\n'
+            _ext_text += f'.globl {_name}\n{_name}:\n bti c\n b {_name}.original\n'
+    (OUT / 'gaokun-ext-bindings.S').write_text(_ext_text)
+    (OUT / 'gaokun-ext-addresses.S').write_text(_ext_addr)
+    for _stem in ('gaokun-ext-bindings', 'gaokun-ext-addresses'):
+        run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c',
+             str(OUT / (_stem + '.S')), '-o', str(OUT / (_stem + '.o'))])
+    input_objects += [OUT / 'gaokun-ext-bindings.o', OUT / 'gaokun-ext-addresses.o']
+input_objects += [*_ext_dp_objects, _ext_late]
+print(f'Gaokun external display: {len(_ext_dp_objects) + 1} objects')
+"""
     code += lines(recipe, 887, 895)
     code += """
            ROOT / 'scripts' / ABI_PATH.name, keystore_source,
