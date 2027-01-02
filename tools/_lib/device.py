@@ -295,7 +295,7 @@ def modules(tree, out, cc):
 
 
 def xnu_base_patches(*, assertions=False):
-    patches = ["user-va47.patch", "fast-timebase-traps.patch"]
+    patches = ["user-va47.patch", "fast-timebase-traps.patch", "fast-fjcvtzs.patch"]
     if not assertions:
         patches.append("dev-no-assertions.patch")
     patches.extend(
@@ -479,6 +479,7 @@ def build(*, iris_arp_check=False, system_keychain=False, assertions=False):
                     "missing W2 SMMU linkage " + op)
         for name in (
             "gaokun_isa_emu_sleh",
+            "_ml_fjcvtzs_fast_trap",
             "gaokun_log_putc",
             "gaokun_log_panic",
             "gaokun_log_transition",

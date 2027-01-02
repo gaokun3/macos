@@ -529,6 +529,9 @@ jobs:
   apfs-macos:
     name: Assemble 26C91 APFS Shared.raw & policy (macos-15-intel, no compilation)
     needs: [config, audio-hal-idroid]
+    outputs:
+      receipt: ${{ steps.shared.outputs.receipt }}
+      folder: ${{ steps.shared.outputs.folder }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     env:
@@ -694,6 +697,7 @@ jobs:
           retention-days: 1
 
       - name: Compress and split Shared.raw for private artifact or rclone upload
+        id: shared
         if: needs.config.outputs.output_mode == 'private-artifact' || needs.config.outputs.output_mode == 'rclone-remote'
         env:
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
@@ -725,11 +729,16 @@ jobs:
             printf '%s' "$RCLONE_CONFIG_B64" | tr -d ' \t\r\n' | base64 --decode > ~/.config/rclone/rclone.conf
             chmod 600 ~/.config/rclone/rclone.conf
             dest="${RCLONE_DEST%/}"
-            remote="$dest/gaokun3-26C91-${{ github.run_id }}"
+            folder="gaokun3-26C91-$GITHUB_RUN_ID"
+            if [ "$GITHUB_RUN_ATTEMPT" -gt 1 ]; then folder="$folder-a$GITHUB_RUN_ATTEMPT"; fi
+            remote="$dest/$folder"
             rclone copy .build/image-out "$remote" \
               --retries 5 --low-level-retries 10 --transfers 2 --stats 30s --stats-one-line
             rclone check .build/image-out "$remote" --one-way --retries 4 --low-level-retries 10
             rclone cat "$remote/Shared.raw.zst.sha256" | cmp - .build/image-out/Shared.raw.zst.sha256
+            receipt="$(python3 -B tools/_lib/remote_release.py receipt .build/image-out)"
+            echo "receipt=$receipt" >> "$GITHUB_OUTPUT"
+            echo "folder=$folder" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Upload Shared.raw.zst checksum manifest (private repo only)
@@ -927,6 +936,8 @@ jobs:
 
       - name: Verify exported ESP manifest and build ready-to-flash MAC27EFI.img on Linux
         env:
+          APFS_RECEIPT: ${{ needs.apfs-macos.outputs.receipt }}
+          APFS_FOLDER: ${{ needs.apfs-macos.outputs.folder }}
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
           RCLONE_DEST: ${{ secrets.RCLONE_DEST }}
         run: |
@@ -945,6 +956,9 @@ jobs:
           cp tools/grow_apfs.py .build/release-out/grow_apfs.py
           chmod +x .build/release-out/flash-gaokun3.sh .build/release-out/identity.py .build/release-out/grow_apfs.py
           printf 'commit=%s\nrun=%s\nbuild=26C91\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" > .build/release-out/BUILD-INFO.txt
+          if [ "$CFG_OUTPUT_MODE" = "rclone-remote" ]; then
+            echo 'full_install_marker=READY' >> .build/release-out/BUILD-INFO.txt
+          fi
           cat > .build/release-out/README-FLASH.txt <<'EOF'
           Gaokun3 macOS 27.3.1 (26C91) Ready-to-Flash Image Pack
           ======================================================
@@ -958,6 +972,8 @@ jobs:
                Upgrading from the older four-volume layout requires a backup and full reflash.
                Match BUILD-INFO.txt to the intended commit and run. Verify with sha256sum -c SHA256SUMS.
                Keep the ESP and all APFS parts from the same run. No manual concatenation is needed.
+               For a full OneDrive install, wait for READY and download it with the other files.
+               Verify both manifests with sha256sum -c READY. EFI-only updates do not need READY.
 
           2.  From a live USB Linux session, confirm the internal disk by model, size and partitions:
                lsblk -o NAME,MODEL,TRAN,SIZE,PARTLABEL,FSTYPE,MOUNTPOINTS
@@ -995,11 +1011,13 @@ jobs:
             printf '%s' "$RCLONE_CONFIG_B64" | tr -d ' \t\r\n' | base64 --decode > ~/.config/rclone/rclone.conf
             chmod 600 ~/.config/rclone/rclone.conf
             dest="${RCLONE_DEST%/}"
-            remote="$dest/gaokun3-26C91-${{ github.run_id }}"
+            [[ "$APFS_FOLDER" =~ ^gaokun3-26C91-$GITHUB_RUN_ID(-a[0-9]+)?$ ]]
+            remote="$dest/$APFS_FOLDER"
+            python3 -B tools/_lib/remote_release.py check "$remote"
             rclone copy .build/release-out "$remote" \
               --retries 5 --low-level-retries 10 --transfers 2 --stats 30s --stats-one-line
             rclone check .build/release-out "$remote" --one-way --retries 4 --low-level-retries 10
-            rclone cat "$remote/SHA256SUMS" | cmp - .build/release-out/SHA256SUMS
+            python3 -B tools/_lib/remote_release.py publish "$remote" .build/release-out
           fi
 
       - name: Upload ESP + Audio/Mic HAL + flash-gaokun3.sh (safe for all repos)

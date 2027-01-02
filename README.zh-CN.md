@@ -15,6 +15,8 @@
 - **完整开箱即用镜像包（OneDrive 网盘）**：**[gaokun3-macos](https://1drv.ms/f/c/ff4d884b3727a25f/IgAhRIXHimFdSImZo9s0NRxPAXo-RRgZsYwvMbfz1JMewUs?e=gWlAYa)** —— 包含 `MAC27EFI.img.zst`、2 GiB 分片 `Shared.raw.zst.part-*`、`flash-gaokun3.sh`、`identity.py`、`grow_apfs.py`、`SHA256SUMS` 与 `README-FLASH.txt`。无需 Fork、无需 Mac，进入最新 `gaokun3-26C91-*` 目录将全部文件下载到平板 Linux 同一文件夹后即可直接刷入。
 - **纯 EFI + 驱动包（GitHub Actions）**：可在 [Actions](https://github.com/gaokun3/macos/actions/workflows/build-tablet-image.yml) 最新通过的构建底部直接下载 `gaokun3-26C91-esp-*`。
 
+新版 OneDrive 整包上传完成后，目录里最后会出现 `READY`。请等它出现，把它和同一次构建的 `BUILD-INFO.txt`、两份校验清单、分片及其他文件一起下载。刷写脚本会核对两份清单是否配套，只更新 EFI 时不需要下载 `READY` 或 APFS 分片。旧版整包沿用原来的校验规则。
+
 ### AI 助手一键引导提示词（刷机 / 构建复现）
 
 > 如果你在平板 Linux 或开发机上使用 AI 终端助手（Claude Code / Codex / Gemini / Antigravity），可直接复制下方提示词，让它严格按「先只读预检、确认后再写入」的安全流程带你完成分区刷机或自定义构建：

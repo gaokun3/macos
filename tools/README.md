@@ -24,6 +24,14 @@ The commands below are the user-facing entry points. Internal helpers live under
 
 Run `make image-all && make flash-pack` to produce `.build/local-flash-pack/` for Linux. The shared EFI image checks run locally and on Actions.
 
+## Linux flashing and OneDrive checks
+
+For full installs, keep `Shared.raw.zst.sha256` and all 2 GiB parts together. The helper uses the part list from preflight. It accepts one compressed file as well. A 64 GiB source image expands inside the selected contiguous gap after writing. Check the proposed boundaries before confirming. The helper rejects mounted devices, active swap and device mappings on the target. Never change mounts or partition mappings while it runs.
+
+Pipe reads use `dd bs=4M iflag=fullblock` to accumulate short reads, with `conv=fsync` at the end. The progress rate includes decompression and source reads. The final `[stream]` lines show elapsed, user CPU and kernel CPU seconds per stage. Stages overlap, so don't sum the elapsed times. If one process uses nearly one CPU second per elapsed second, record its name and `dd --version` when reporting a slow write.
+
+OneDrive builds pass the APFS manifest digest and split file sizes from the APFS job to the EFI job. Re-running the full workflow creates a fresh folder for that attempt. A retry of just the EFI job uses the original APFS folder and stops if the set is missing or already marked complete. Run a fresh full build if the folder has been deleted. After both uploads pass their checks, `READY` binds the two manifests. Use `sha256sum -c READY` in that folder to check the pair. The flash helper also checks the actual part contents locally.
+
 ## Build notes
 
 - [Base image](SHARED_APFS.md) and [build order](../REPRODUCE.md). Local and cross builds use the same M9 staging path, including capture synchronization and recycled NV12/P010 planes.

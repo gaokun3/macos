@@ -1132,6 +1132,57 @@ for cmd in "${REQ_TOOLS[@]}"; do
   }
 done
 
+if [ "$GROW_MACOS" -eq 0 ] && ! dd if=/dev/null iflag=fullblock bs=4M status=none >/dev/null 2>&1; then
+  err "dd lacks iflag=fullblock. Install coreutils." "dd 不支持 iflag=fullblock，请安装 coreutils。"
+  exit 1
+fi
+
+# Check device numbers so aliases cannot hide an active target. Sibling
+# partitions, including a live Linux root or swap, are not write targets.
+check_linux_usage() {
+  if [ "${GK3_FLASH_TEST_MOCK_DEV:-0}" = 1 ] && [ -f "$1" ]; then return; fi
+  python3 - "$1" <<'PY'
+import os, re, stat, sys
+from pathlib import Path
+
+def busy_reason(number, holders, swaps, mounts):
+    key = f"{os.major(number)}:{os.minor(number)}"
+    if any(holders.iterdir()):
+        return "active device mapping / 设备映射占用"
+    if any(row.split()[2] == key for row in mounts.splitlines()):
+        return "mounted / 已挂载"
+    lines = swaps.splitlines()
+    if not lines or lines[0].split()[:2] != ["Filename", "Type"]:
+        raise ValueError("invalid /proc/swaps")
+    for row in lines[1:]:
+        path, kind, *_ = row.split()
+        if kind == "file":
+            continue
+        path = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), path)
+        info = os.stat(path)
+        if kind != "partition" or not stat.S_ISBLK(info.st_mode):
+            raise ValueError("unknown swap device")
+        if info.st_rdev == number:
+            return "active swap / 正在用作交换分区"
+    return None
+
+if __name__ == "__main__":
+    dev = sys.argv[1]
+    try:
+        info = os.stat(dev)
+        if not stat.S_ISBLK(info.st_mode):
+            raise ValueError("not a block device")
+        n = info.st_rdev
+        path = Path("/sys/dev/block") / f"{os.major(n)}:{os.minor(n)}"
+        reason = busy_reason(n, path / "holders", Path("/proc/swaps").read_text(),
+                             Path("/proc/self/mountinfo").read_text(errors="surrogateescape"))
+    except (OSError, ValueError, IndexError) as exc:
+        reason = f"cannot verify device usage / 无法确认设备占用状态 ({exc})"
+    if reason:
+        sys.exit(f"Error / 错误: {dev} — {reason}")
+PY
+}
+
 check_whole_disk() {
   local disk="$1"
   if [ "${GK3_FLASH_TEST_MOCK_DEV:-0}" = "1" ]; then
@@ -1140,6 +1191,7 @@ check_whole_disk() {
     [ -b "$disk" ] || { err "$disk is not a block device." "$disk 不是块设备。"; exit 1; }
   fi
   local dtype
+  check_linux_usage "$disk"
   dtype="$(lsblk -ndo TYPE "$disk" 2>/dev/null | head -n 1 || true)"
   if [ "$dtype" != "disk" ] && [ "$dtype" != "loop" ]; then
     err "$disk must be a whole disk (lsblk TYPE='disk' or 'loop'), got '${dtype:-unknown}'." \
@@ -1171,6 +1223,7 @@ check_block_and_unmounted() {
     err "findmnt failed (exit $rc) checking $dev; refusing to continue." "findmnt 检查 $dev 失败（退出码 $rc），拒绝继续。"
     exit 1
   fi
+  check_linux_usage "$dev"
 }
 
 part_dev_path() {
@@ -1454,6 +1507,7 @@ PY
     fi
   fi
 
+  check_block_and_unmounted "$MACOS_DEV"
   msg "[gpt] Extending $MACOS_DEV (p${GROW_SLOT}) end sector ${GROW_OLD_HI} -> ${GROW_NEW_HI} (preserving start LBA and GUID)..." \
       "[GPT] 正在向后扩展 $MACOS_DEV（p${GROW_SLOT}）结束扇区 ${GROW_OLD_HI} -> ${GROW_NEW_HI}（保持起始 LBA 与分区 GUID 不变）..."
   sgdisk \
@@ -1490,6 +1544,7 @@ PY
     fi
   fi
 
+  check_block_and_unmounted "$MACOS_DEV"
   msg "[apfs] Growing APFS container on $MACOS_DEV in place..." \
       "[APFS] 正在原地无损扩展 $MACOS_DEV 上的 APFS 容器..."
   python3 -B "$GROW_TOOL" grow "$MACOS_DEV" --target-bytes "$GROW_NEW_BYTES" --expect-container "$GROW_CONTAINER"
@@ -2617,6 +2672,20 @@ else:
             f"missing {shared_sums_path} (required to verify Shared.raw.zst integrity)",
             f"缺少 {shared_sums_path}（校验 Shared.raw.zst 完整性必需）",
         )
+    # New OneDrive packs are complete only after the EFI job has rechecked
+    # the original split inventory. Older packs and ESP-only updates still work.
+    build_info = img_dir / "BUILD-INFO.txt"
+    if "BUILD-INFO.txt" in sums and not build_info.is_file():
+        fail("missing BUILD-INFO.txt for full install", "全量安装缺少 BUILD-INFO.txt")
+    ready = img_dir / "READY"
+    if ready.exists() or ("BUILD-INFO.txt" in sums and
+                          "full_install_marker=READY" in build_info.read_text().splitlines()):
+        if not ready.is_file() or parse_sha256_file(ready) != {
+            "SHA256SUMS": sha256_file(img_dir / "SHA256SUMS"),
+            "Shared.raw.zst.sha256": sha256_file(shared_sums_path),
+        }:
+            fail("missing or mismatched READY; download one complete run",
+                 "缺少 READY 或两份清单不匹配，请下载同一次完整构建的文件")
     shared_sums = parse_sha256_file(shared_sums_path)
     if "Shared.raw.zst" not in shared_sums:
         fail(
@@ -2749,6 +2818,16 @@ CONTAINER_UUID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["co
 EXPECTED_BINDING="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["expected_binding"])' "$PREFLIGHT_INFO")"
 ESP_RAW_SHA="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["esp_raw_sha"])' "$PREFLIGHT_INFO")"
 SHARED_MODE="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["shared_mode"])' "$PREFLIGHT_INFO")"
+if [ "$SHARED_MODE" = split ]; then
+  # Never re-glob the directory after validation. Keep the exact NUL-delimited
+  # list in the same order used for hashing and decompression.
+  python3 -c 'import json,os,sys
+for part in json.loads(sys.argv[1])["shared_parts"]:
+    sys.stdout.buffer.write(os.fsencode(part) + b"\0")' "$PREFLIGHT_INFO" > "$WORK_TMP/parts"
+  SHARED_PARTS=()
+  while IFS= read -r -d '' part; do SHARED_PARTS+=("$part"); done < "$WORK_TMP/parts"
+  [ "${#SHARED_PARTS[@]}" -gt 0 ] || exit 1
+fi
 
 ESP_LO=""
 ESP_HI=""
@@ -3240,6 +3319,7 @@ PY
 if [ "$AUTO_PARTITION" -eq 1 ]; then
   msg "[gpt] Creating MAC27EFI (p${ESP_NUM}, LBA ${ESP_LO}..${ESP_HI}) and macOS (p${MACOS_NUM}, LBA ${MACOS_LO}..${MACOS_HI}) on $ESP_DISK..." \
       "[GPT] 正在 $ESP_DISK 的未分配空间中创建 MAC27EFI（p${ESP_NUM}, LBA ${ESP_LO}..${ESP_HI}）与 macOS（p${MACOS_NUM}, LBA ${MACOS_LO}..${MACOS_HI}）..."
+  check_whole_disk "$ESP_DISK"
   verify_auto_partition_table before
   sgdisk \
     -n "${ESP_NUM}:${ESP_LO}:${ESP_HI}" -t "${ESP_NUM}:ef00" -c "${ESP_NUM}:MAC27EFI" \
@@ -3262,6 +3342,8 @@ fi
 
 # Optional explicit GPT relabeling (only when user passed --relabel-gpt)
 if [ "$RELABEL_GPT" -eq 1 ]; then
+  check_block_and_unmounted "$ESP_DEV"
+  if [ "$ESP_ONLY" -eq 0 ]; then check_block_and_unmounted "$MACOS_DEV"; fi
   msg "[gpt] Labeling $ESP_DEV as MAC27EFI (type EF00)..." \
       "[GPT] 正在将 $ESP_DEV 标记为 MAC27EFI（类型 EF00）..."
   sgdisk -t "${ESP_NUM}:ef00" -c "${ESP_NUM}:MAC27EFI" "$ESP_DISK" >/dev/null
@@ -3273,6 +3355,9 @@ if [ "$RELABEL_GPT" -eq 1 ]; then
   partprobe "$ESP_DISK" 2>/dev/null || true
 fi
 
+# The user prompt, preflight and ESP backup can take minutes.
+check_block_and_unmounted "$ESP_DEV"
+if [ "$ESP_ONLY" -eq 0 ]; then check_block_and_unmounted "$MACOS_DEV"; fi
 if [ "$NO_IDENTITY" -eq 0 ] && [ -n "$PATCHED_ESP" ]; then
   msg "[flash] Writing personalized MAC27EFI -> $ESP_DEV..." \
       "[刷写] 正在写入已个性化的 MAC27EFI -> $ESP_DEV..."
@@ -3280,7 +3365,7 @@ if [ "$NO_IDENTITY" -eq 0 ] && [ -n "$PATCHED_ESP" ]; then
 else
   msg "[flash] Writing $ESP_IMG -> $ESP_DEV..." \
       "[刷写] 正在写入 $ESP_IMG -> $ESP_DEV..."
-  zstd -dc "$ESP_IMG" | dd of="$ESP_DEV" bs=4M conv=fsync status=progress
+  zstd -dc "$ESP_IMG" | dd of="$ESP_DEV" bs=4M iflag=fullblock conv=fsync status=progress
 fi
 
 msg "[verify] Read-back verifying $ESP_DEV..." \
@@ -3329,14 +3414,22 @@ if [ "$NO_IDENTITY" -eq 0 ] && ! command -v mcopy >/dev/null 2>&1; then
 fi
 
 if [ "$ESP_ONLY" -eq 0 ]; then
+  check_block_and_unmounted "$MACOS_DEV"
+  # A pipe read can be much shorter than 4 MiB. Ask dd to collect the
+  # whole input record, including on Ubuntu with uutils coreutils.
+  timed_stage() {
+    local TIMEFORMAT="[stream] $1  wall=%3Rs  user=%3Us  sys=%3Ss"
+    time "$@"
+  }
   msg "[flash] Writing Shared.raw -> $MACOS_DEV..." \
       "[刷写] 正在流式解压并写入 Shared.raw -> $MACOS_DEV..."
   if [ "$SHARED_MODE" = "single" ]; then
-    zstd -dc "$IMG_DIR/Shared.raw.zst" | dd of="$MACOS_DEV" bs=4M conv=fsync status=progress
+    timed_stage zstd -dc "$IMG_DIR/Shared.raw.zst"
   else
-    cat "$IMG_DIR"/Shared.raw.zst.part-* | zstd -dc | dd of="$MACOS_DEV" bs=4M conv=fsync status=progress
-  fi
+    timed_stage cat -- "${SHARED_PARTS[@]}" | timed_stage zstd -dc
+  fi | timed_stage dd of="$MACOS_DEV" bs=4M iflag=fullblock conv=fsync status=progress
   if [ "$EXPAND_APFS_AFTER_FLASH" -eq 1 ]; then
+    check_block_and_unmounted "$MACOS_DEV"
     msg "[apfs] Expanding APFS container on $MACOS_DEV in place to fill partition..." \
         "[APFS] 正在原地无损扩容 $MACOS_DEV 上的 APFS 容器以填满分区..."
     python3 -B "$GROW_TOOL" grow "$MACOS_DEV" --target-bytes "$MACOS_TARGET_BYTES" --expect-container "$CONTAINER_UUID"

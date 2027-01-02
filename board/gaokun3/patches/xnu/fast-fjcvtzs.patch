@@ -1,0 +1,198 @@
+Subject: [PATCH] gaokun3: handle common EL0 FJCVTZS conversions in the sync vector
+
+Adapted from wf1nder/drakenfruit d04dde19fadf7245b0f7ea03c6e6a8a78fecebbb
+device/patches/xnu/insn-emulation.patch. Apply after fast-timebase-traps.
+Copyright (c) 2026, Drakenfruit and UniXNU contributors. All rights reserved.
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+Keep the full emulator for exceptional inputs and faulting instruction
+fetches. The stack holds x0, x1, x2, x3 and x18 in a 48-byte frame.
+Only the FJ path needs the extra 32 bytes beyond the two saved registers.
+
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -770,6 +770,17 @@
+ 	 * we hit post-spill lockdown point in fleh_synchronous_sp1.
+ 	 */
+ #endif /* CONFIG_SPTM */
++#if defined(BCM2837) && !__ARM_KERNEL_PROTECT__
++	/* Recover cleanly if the EL0 ldtr in Lfjcvtzs_load faulted on an unmapped user page; x19 is preserved via ELR_EL1. */
++	mrs		x18, ELR_EL1
++	msr		ELR_EL1, x19
++	adrp	x19, Lfjcvtzs_load@page
++	add		x19, x19, Lfjcvtzs_load@pageoff
++	cmp		x18, x19
++	mrs		x19, ELR_EL1
++	msr		ELR_EL1, x18
++	b.eq	Lfjcvtzs_load_failed
++#endif /* defined(BCM2837) && !__ARM_KERNEL_PROTECT__ */
+ 	CHECK_EXCEPTION_CRITICAL_REGION el1_sp1_synchronous_vector_long, Lel1_sp1_synchronous_vector_long_end, EXT(el1_sp1_synchronous_vector_long_spill_failed)
+ 	CHECK_EXCEPTION_STACK EXT(el1_sp1_synchronous_vector_long_spill_failed)
+ #ifdef KERNEL_INTEGRITY_KTRR
+@@ -1031,6 +1042,125 @@
+ Lel0_sync_timebase_slow:
+ 	ldp		x0, x1, [sp], #16
+ 	b		Lel0_sync_common
++
++/*
++ * Fast path for Armv8.3 FJCVTZS Wd, Dn (JavaScript ToInt32, heavily emitted by
++ * JSC/V8 on arm64e macOS) on Cortex-A78C/X1C.
++ * Adapted from wf1nder/drakenfruit (BSD-2-Clause-Patent) with FPSR restoration
++ * on fallback, FPCR exception-enable & SPSR.SS single-step guards, and
++ * boot-arg kill-switch fjcvtzs-fast-trap=0|1 (default 1).
++ */
++	.align 6
++Lfjcvtzs:
++	stp		x2, x3, [sp, #16]
++	str		x18, [sp, #32]
++	adrp	x18, EXT(ml_fjcvtzs_fast_trap)@page
++	ldr		w18, [x18, EXT(ml_fjcvtzs_fast_trap)@pageoff]
++	cbz		w18, Lfjcvtzs_full
++	mrs		x1, ELR_EL1
++	mrs		x3, SPSR_EL1
++	tbnz	x3, #21, Lfjcvtzs_full					// Preserve software single-step (PSR64_SS)
++	mrs		x18, CPACR_EL1
++	ubfx	x18, x18, #20, #2
++	cmp		x18, #3
++	b.ne	Lfjcvtzs_full					// Only use live FP registers with FP enabled
++	mrs		x18, FPCR
++	tst		x18, #0xff00							// Defer when FP exceptions are enabled
++	b.ne	Lfjcvtzs_full
++Lfjcvtzs_load:
++	ldtr	w2, [x1]								// Read instruction with EL0 permissions
++	and		w18, w2, #0xfffffc00
++	mov		w0, #0x1e7e0000
++	cmp		w18, w0
++	b.ne	Lfjcvtzs_full
++	mrs		x3, FPSR
++	ubfx	w0, w2, #5, #5
++	adr		x1, Lfjcvtzs_read
++	add		x1, x1, x0, lsl #4
++	br		x1
++	.align 4
++Lfjcvtzs_read:
++.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
++	fcvtzs	x0, d\n
++	fmov	x1, d\n
++	b		Lfjcvtzs_convert
++	nop
++.endr
++Lfjcvtzs_convert:
++	cmp		x0, w0, sxtw
++	b.ne	Lfjcvtzs_overflow
++	ubfx	x18, x1, #52, #11
++	cmp		w18, #1023
++	b.lo	Lfjcvtzs_below_one
++	sub		w18, w18, #1011							// Leave only fraction bits
++	lsl		x1, x1, x18
++	cmp		x1, #0
++	cset	w18, eq									// Z=1 iff conversion was exact
++Lfjcvtzs_finish:
++	mrs		x1, SPSR_EL1
++	and		x1, x1, #0xffffffff0fffffff
++	orr		x1, x1, x18, lsl #PSR64_Z_SHIFT
++	msr		SPSR_EL1, x1
++	mrs		x1, ELR_EL1
++	add		x1, x1, #4
++	msr		ELR_EL1, x1
++	and		w2, w2, #31
++	adr		x1, Lfjcvtzs_write
++	add		x1, x1, x2, lsl #3
++	mov		w0, w0
++	br		x1
++Lfjcvtzs_write:
++.irp slot, 0, 8, 16, 24
++	str		x0, [sp, #\slot]
++	b		Lfjcvtzs_return
++.endr
++.irp n, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
++	mov		x\n, x0
++	b		Lfjcvtzs_return
++.endr
++	str		x0, [sp, #32]
++	b		Lfjcvtzs_return
++.irp n, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
++	mov		x\n, x0
++	b		Lfjcvtzs_return
++.endr
++Lfjcvtzs_return:								// Entry 31 (WZR) lands directly here
++	ldp		x2, x3, [sp, #16]
++	ldr		x18, [sp, #32]
++	ldp		x0, x1, [sp], #48
++	ERET_NO_STRAIGHT_LINE_SPECULATION
++
++Lfjcvtzs_below_one:
++	cbz		x18, Lfjcvtzs_zero
++	mov		x18, #0
++	b		Lfjcvtzs_finish
++Lfjcvtzs_zero:
++	lsl		x18, x1, #1
++	cbnz	x18, Lfjcvtzs_restore_fpsr				// Denormals defer to full emulator
++	cmp		x1, #0									// -0.0 sets Z=0, +0.0 sets Z=1
++	cset	w18, eq
++	b		Lfjcvtzs_finish
++
++Lfjcvtzs_overflow:
++	eor		x18, x0, x0, asr #63
++	add		x18, x18, #1
++	tbnz	x18, #63, Lfjcvtzs_restore_fpsr			// Saturated 64-bit (+/-2^63, Inf, NaN)
++	orr		x3, x3, #1								// FPSR.IOC instead of FCVTZS's IXC-only
++	msr		FPSR, x3
++	mov		x18, #0
++	b		Lfjcvtzs_finish
++
++Lfjcvtzs_load_failed:
++	msr		ESR_EL1, x0
++	msr		ELR_EL1, x1
++	msr		SPSR_EL1, x3
++	b		Lfjcvtzs_full
++Lfjcvtzs_restore_fpsr:
++	msr		FPSR, x3
++Lfjcvtzs_full:
++	ldp		x2, x3, [sp, #16]
++	ldr		x18, [sp, #32]
++	b		Lel0_synchronous_vector_64_full
+ #endif /* defined(BCM2837) && !__ARM_KERNEL_PROTECT__ */
+
+ el0_synchronous_vector_64_long:
+@@ -1039,6 +1169,12 @@
+ 	ccmn	w16, #-(MACH_ARM_TRAP_CONTTIME), #4, ne
+ 	b.eq	Lel0_sync_timebase
+ Lel0_sync_common:
++	stp		x0, x1, [sp, #-48]!
++	mrs		x0, ESR_EL1
++	lsr		x1, x0, #ESR_EC_SHIFT
++	cbz		x1, Lfjcvtzs
++Lel0_synchronous_vector_64_full:
++	ldp		x0, x1, [sp], #48
+ #endif /* defined(BCM2837) && !__ARM_KERNEL_PROTECT__ */
+ 	EL0_64_VECTOR	sync
+ 	EL0_64_VECTOR_SWITCH_TO_KERN_STACK
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2727,6 +2727,7 @@
+ uint32_t ml_timebase_scale_den_shift = 0;
+ uint64_t ml_timebase_scale_num_inverse = 0;
+ uint32_t ml_timebase_fast_trap = 0;
++uint32_t ml_fjcvtzs_fast_trap = 0;
+
+ static inline bool
+ timebase_scaled(void)
+--- a/pexpert/arm/pe_identify_machine.c
++++ b/pexpert/arm/pe_identify_machine.c
+@@ -43,11 +43,15 @@
+ extern uint32_t ml_timebase_scale_den_shift;            /* log2(den), or 64 when den is not a power of two */
+ extern uint64_t ml_timebase_scale_num_inverse;          /* ceil(2^64 / num), or 0 when num is 1 */
+ extern uint32_t ml_timebase_fast_trap;
++extern uint32_t ml_fjcvtzs_fast_trap;
+ static void
+ native_virtual_timebase(void)
+ {
+ 	uint32_t target = 0;
+ 	const uint64_t hardware = gPEClockFrequencyInfo.timebase_frequency_hz;
++	uint32_t fjcvtzs_fast = 1;
++	(void)PE_parse_boot_argn("fjcvtzs-fast-trap", &fjcvtzs_fast, sizeof(fjcvtzs_fast));
++	ml_fjcvtzs_fast_trap = (fjcvtzs_fast == 1u);
+
+ 	if (!PE_parse_boot_argn("timebase-hz", &target, sizeof(target)) || target == 0 || hardware == 0 || target == hardware) {
+ 		return;
