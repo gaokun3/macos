@@ -29,7 +29,7 @@ def kernel_cpp(tree, src, obj, extra):
     # requires the target BSD headers and flags, not the osfmk startup TU.
     if src.name in ("GaokunBacklightSysctl.c", "GaokunTelemetrySysctl.c",
                     "GaokunRscSysctl.c", "GaokunLlccSysctl.c",
-                    "GaokunAutoDrrSysctl.c"):
+                    "GaokunAutoDrrSysctl.c", "GaokunFpSysctl.c"):
         record = base / "bsd/DEVELOPMENT/bsd_init.o.json"
     r = json.loads(record.read_text().strip().rstrip(","))
     args = iter(r["arguments"])

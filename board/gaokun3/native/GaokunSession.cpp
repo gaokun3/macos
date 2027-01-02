@@ -131,6 +131,7 @@ void gaokun_video_probe(void);
 void gaokun_speaker_start(void);
 void gaokun_slpi_start(void);
 void gaokun_cdsp_start(void);
+void gaokun_fp_start(void);
 void gaokun_llcc_start(void);
 void gaokun_slpi_als_poll_start(void);
 #if GK3_IRIS_VT
@@ -1232,6 +1233,7 @@ extern "C" void gaokun_session_start(void) {
     gaokun_speaker_start();
     gaokun_slpi_start();
     gaokun_cdsp_start();
+    gaokun_fp_start();
     gaokun_llcc_start();
     gaokun_drr_start();
 #endif

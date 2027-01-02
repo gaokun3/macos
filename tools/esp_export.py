@@ -219,6 +219,9 @@ def main() -> None:
     if args.boot_args:
         device_package.validate_usb_options(opts, root / device_package.D31)
         device_package.validate_gpu_options(opts, root / device_package.D31)
+        device_package.validate_fp_options(
+            opts, root / device_package.D31,
+            entry2=not (trial or args.speaker_efi or args.slpi_efi or args.nsp0_efi))
         device_package.validate_video_options(opts, root / device_package.D31)
         if opts.get(device_package.HANDOFF_RETRY) == "8":
             require(opts.get(device_package.LIVE_WAKE) == "1", "gkh=8 requires gkl=1 (M9 GMEM plugin)")
@@ -367,6 +370,9 @@ def main() -> None:
     require(all((out / rel).is_file() for rel in (installed, menu_path)), "package copy incomplete")
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     print(f"[esp_export] wrote {out} ({len(lines)} files, {total} bytes)")
+    if opts.get(device_package.FINGERPRINT) == "1":
+        print("[esp_export] Entry #2 staging only. Use fp_entry2.py. Do not copy this tree onto the ESP.")
+        return
     if trial:
         print("[esp_export] USB trial menu. Copy to MAC27EFI on the external disk only.")
         return

@@ -4,6 +4,9 @@ Original board support, patches, build scripts, and documentation in this reposi
 
 ## Component Licenses
 
+- `board/gaokun3/touchid/` and `tests/gaokun_matcher_host.c` use LGPL-2.1-or-later. The standalone matcher comes from libfprint-gaokun, `libfprint/drivers/gaokun3_fpcmd/gaokun3-matcher.[ch]`. Goodix preprocessing and enrollment thresholds are adapted from its `gaokun3_fpcmd.c`. See `licenses/libfprint-LGPL-2.1.txt`.
+- `board/gaokun3/native/GaokunFpProtocol.h`, `GaokunFpScm.h`, `GaokunFingerprint.cpp`, `gaokun3_fpcmd_goodix.h` and `tests/gaokun_fp_host.cpp` use GPL-2.0. The protocol and Goodix helpers originate in gaokun3/linux's qcom_qseecom_fpcmd driver.
+
 - `efi/slbounce/`: Licensed under BSD-3-Clause (`SPDX-License-Identifier: BSD-3-Clause`). Implements the Qualcomm Secure Launch EL1-to-EL2 bounce protocol documented by Nikita Travkin in `TravMurav/slbounce`.
 - `firmware/`: Contains redistributable Qualcomm hardware firmware blobs (Adreno 690 GMU/SQE/ZAP and WCN6855 Wi-Fi). See `firmware/README.md` for checksums, provenance, and `tcblaunch.exe` extraction instructions.
 

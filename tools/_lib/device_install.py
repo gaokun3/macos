@@ -20,6 +20,7 @@ from d30 import HASH, KERNEL, MENU, R, digest, require
 from device import OUT
 from device_package import (
     validate_gpu_options,
+    validate_fp_options,
     validate_video_options,
     BACKUP,
     CA_PACE, APP_METAL, DISP_REP, NVME_APST, WIFI_PS, WIFI_CSCAN, GMU_BW, DCVS_VIDEO, UNCORE_POWER, LLCC, HW_CURSOR, GK_PT, PRESENT_KEEP, PROFILE, PROFILE_BASE, PROFILE_KEY, compact, effective, expand, SWAP_DISPATCH, FLEX_MODES, CPU8, CPUFREQ, WIFI_EARLY,
@@ -954,6 +955,7 @@ def macos_plan(nm_test=None, *, controls=None, identity_hash=None):
     if WIFI_CSCAN in effective(flags):
         require(all(m in paths[newslot].read_bytes() for m in (b"gk-wifi-cscan\0", b"gaokun_wifi_scan\0")),
                 "kernel lacks Wi-Fi connected-scan suppression support")
+    validate_fp_options(effective(flags), paths[newslot])
     if LLCC in effective(flags):
         require(all(m in paths[newslot].read_bytes() for m in (b"gk-llcc\0", b"gaokun_llcc\0")),
                 "kernel lacks SC8280XP LLCC/GBIF activation support")
@@ -1254,6 +1256,7 @@ def deployment(slot, *, installed, reference=None, flags="", identity_hash=None)
     require(effective(flags).get("gaokun-usb-store", "0") == "0",
             "export USB trial menus to removable media with esp_export.py")
     validate_gpu_options(effective(flags), root / D31)
+    validate_fp_options(effective(flags), root / D31)
     validate_video_options(effective(flags), root / D31)
     keyboard = effective(flags).get(OSK)
     for key, marker in ((GPU_PREFLIGHT,b"PF take="), (SE6_PROBE,b"SPI6 end="),

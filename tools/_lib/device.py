@@ -97,7 +97,11 @@ def modules(tree, out, cc):
 
     def compile_obj(src, late=False):
         obj = out / (src.stem + ".o")
-        cc(tree, src, obj, includes)
+        if src.name == "GaokunFingerprint.cpp":
+            from platform_a690 import QCOM
+            cc(tree, src, obj, [*includes, f"-I{QCOM}"])
+        else:
+            cc(tree, src, obj, includes)
         if not late:
             return obj
         result = out / (src.stem + ".late.o")
@@ -190,6 +194,8 @@ def modules(tree, out, cc):
                 compile_obj(SOURCE / "GaokunAppleSmc.cpp", True),
                 compile_obj(SOURCE / "GaokunTelemetrySysctl.c"),
                 compile_obj(SOURCE / "GaokunRscSysctl.c"),
+                compile_obj(SOURCE / "GaokunFingerprint.cpp", True),
+                compile_obj(SOURCE / "GaokunFpSysctl.c"),
                 compile_obj(SOURCE / "GaokunLlcc.cpp"),
                 compile_obj(SOURCE / "GaokunLlccSysctl.c"),
                 compile_obj(SOURCE / "GaokunPmPolicy.cpp"),

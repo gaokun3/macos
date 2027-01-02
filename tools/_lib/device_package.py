@@ -191,10 +191,13 @@ DISP_REP = "gk-disp-rep"
 WIFI_PS = "gk-wifi-ps"
 WIFI_CSCAN = "gk-wifi-cscan"
 UNCORE_POWER = "gkpw"
+FINGERPRINT = "gk-fp"
 LLCC = "gk-llcc"
 WARM_RATE = "gk-warm-rate"
 AUTO_DRR = "gk-drr"
-EXPERIMENTS = (VIDEO_VP9, VIDEO_VT, VIDEO_FW, USB_STORE, NVME_SMART, NVME_APST, USB_SS_MASK, LIVE_COVER, SMART_CHG, HID_SENSORS, TOUCH_IDLE, SLPI_OPT, PM_OFF, UNCORE_POWER, UBWC_SCAN, DPU_ROTATE, DPU_PCC, HW_CURSOR, GPU_TTBR, GPU_IFPC, WIFI_PS, WIFI_CSCAN, GMU_BW, DCVS_VIDEO, GK_PT, APP_METAL, PRESENT_KEEP, CPU8, WIFI_EARLY, SWAP_DISPATCH, DISPLAY_IRQ, ESP_RW, FLAT_RUNS, GPU_PREFLIGHT, TOUCH_SPI, TOUCH_GENI, TOUCH_SYNC, EC_INFO, TOUCH_FILTER, TOUCH_12M, PEN, SE6_PROBE, DPU_PROBE, DPU_PAIR, MDSS_ROUTE, LIVE_DCVS, LIVE_BO, LIVE_COH, NM_SANDBOX, DPU_HZ, WIFI_PAGING, WIFI_TAIL, WIFI_IPCR, WIFI_QMI, WIFI_W5, WIFI_JOIN, BT_SURVEY, USBC_SURVEY, USBC_PORTS, USBC_RESET, FRAME_TRACE, AUDIO_SURVEY, WIFI_DP, WIFI_UI, WIFI_BURST, NM_PROBE, CA_8BIT, HANDOFF_RETRY, EPSS_RETRY, LIVE_WAKE, TOUCH_FHOP, TOUCH_IRQ, PAR_PERPROC, DISP_REP, IMPORT_UNLOCK, CDSP_OPT, CDSP_NOCOH, LLCC, WARM_RATE, AUTO_DRR)
+FP_ABI_VERSION = 3
+FP_ABI_MARKER = f" abi={FP_ABI_VERSION} ".encode()
+EXPERIMENTS = (VIDEO_VP9, VIDEO_VT, VIDEO_FW, USB_STORE, NVME_SMART, NVME_APST, USB_SS_MASK, LIVE_COVER, SMART_CHG, HID_SENSORS, TOUCH_IDLE, SLPI_OPT, PM_OFF, UNCORE_POWER, UBWC_SCAN, DPU_ROTATE, DPU_PCC, HW_CURSOR, GPU_TTBR, GPU_IFPC, WIFI_PS, WIFI_CSCAN, GMU_BW, DCVS_VIDEO, GK_PT, APP_METAL, PRESENT_KEEP, CPU8, WIFI_EARLY, SWAP_DISPATCH, DISPLAY_IRQ, ESP_RW, FLAT_RUNS, GPU_PREFLIGHT, TOUCH_SPI, TOUCH_GENI, TOUCH_SYNC, EC_INFO, TOUCH_FILTER, TOUCH_12M, PEN, SE6_PROBE, DPU_PROBE, DPU_PAIR, MDSS_ROUTE, LIVE_DCVS, LIVE_BO, LIVE_COH, NM_SANDBOX, DPU_HZ, WIFI_PAGING, WIFI_TAIL, WIFI_IPCR, WIFI_QMI, WIFI_W5, WIFI_JOIN, BT_SURVEY, USBC_SURVEY, USBC_PORTS, USBC_RESET, FRAME_TRACE, AUDIO_SURVEY, WIFI_DP, WIFI_UI, WIFI_BURST, NM_PROBE, CA_8BIT, HANDOFF_RETRY, EPSS_RETRY, LIVE_WAKE, TOUCH_FHOP, TOUCH_IRQ, PAR_PERPROC, DISP_REP, IMPORT_UNLOCK, CDSP_OPT, CDSP_NOCOH, FINGERPRINT, LLCC, WARM_RATE, AUTO_DRR)
 # D39 #6393. Only the finite D30 value for the late BSD phase is allowed.
 # XNU takes picoseconds here. At 24 MHz this gives 0xd0000 ticks.
 MASKED_BSD = "ml-timeout-interrupt-masked-b"
@@ -692,6 +695,14 @@ def validate_usb_options(selected, kernel):
                 "selected image lacks explicit USB root selection")
         require(b"darwinboot-memory-excluded\0" in image and b"darwinboot-memory-outside-kept\0" in image,
                 "selected image cannot honor the USB loader memory map")
+
+
+def validate_fp_options(selected, kernel, *, entry2=False):
+    if selected.get(FINGERPRINT) == "1":
+        require(entry2, "gk-fp=1 is reserved for the dedicated fp_entry2.py export")
+        image = kernel.read_bytes()
+        require(all(key in image for key in (b"gk-fp\0", b"gaokun_fp\0", b"GaokunFingerprintUserClient\0", FP_ABI_MARKER)),
+                f"selected image lacks the Goodix fingerprint service (abi={FP_ABI_VERSION})")
 
 
 def validate_video_options(selected, kernel):

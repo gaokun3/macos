@@ -4,6 +4,9 @@ ipsw/
 out/
 __pycache__/
 *.pyc
+fingerpr.mbn
+gaokun3-goodix-cfg.bin
+gfspi.dll
 .DS_Store
 .ruff_cache/
 board/gaokun3/.cache/
