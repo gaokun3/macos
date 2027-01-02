@@ -104,6 +104,21 @@ int main() {
     assert(p.freeRanges.size()==1 && p.reserve(3*page)==0x100000000ULL);
     const uint32_t oldTimestamp[]={0x70590001,1}, safe[]={0x70100001,0x70590001};
     assert(!validStream(oldTimestamp,2) && validStream(safe,2) && !validStream(safe,1));
+    // Exercise chunked validStream across multiple 1 KiB boundaries and large skips.
+    {
+        std::array<uint32_t, 900> stream{};
+        size_t pos = 0;
+        stream[pos++] = (7u << 28) | (0x10u << 16) | 300u; pos += 300;
+        while (pos + 3 <= stream.size()) {
+            stream[pos++] = (4u << 28) | 2u; pos += 2;
+        }
+        while (pos < stream.size()) stream[pos++] = (7u << 28) | (0x10u << 16) | 0u;
+        assert(validStream(stream.data(), stream.size()));
+        stream[stream.size() - 1] = (7u << 28) | (0x59u << 16) | 0u;
+        assert(!validStream(stream.data(), stream.size()));
+        stream[stream.size() - 1] = (4u << 28) | 1u;
+        assert(!validStream(stream.data(), stream.size()));
+    }
     d.va_size=UINT64_MAX;
     assert(!p.init(params,d) && !p.reserve(1));
     d.va_size=page*4;
@@ -112,13 +127,26 @@ int main() {
     d.chip_id=chip;
     d.ubwc_version=5;
     assert(!p.init(params,d));
-    std::map<int,BO> owned{{1,{25,0x20000000,page,1}}};
+    std::map<uint64_t,BO> owned{{25,{25,0x20000000,page,1}},{26,{26,0x20020000,page,2}}};
+    std::map<uint64_t,uint64_t> vaIdx{{0x20000000,25},{0x20020000,26}};
     struct { GpuSubmit header; GpuIb ib; } msg{{4,1,0,0,0},{0x20000000,4,0}};
     NativeAdrenoAbiSubmit out{};
-    auto test=[&]{return translate(&msg,sizeof msg,4,owned,out);};
+    auto test=[&]{
+        NativeAdrenoAbiSubmit out2{};
+        const bool a=translate(&msg,sizeof msg,4,owned,out);
+        const bool b=translateIndexed(&msg,sizeof msg,4,owned,vaIdx,out2);
+        assert(a==b);
+        if(a)assert(out.buffer_count==out2.buffer_count && out.buffers[0].handle==out2.buffers[0].handle &&
+                    out.buffers[0].iova==out2.buffers[0].iova && out.buffers[0].bytes==out2.buffers[0].bytes);
+        return a;
+    };
     assert(test() && out.buffer_count==1 && out.buffers[0].handle==25 && out.buffers[0].bytes==16);
-    for (size_t size=0;size<sizeof msg;size++) assert(!translate(&msg,size,4,owned,out));
-    assert(!translate(&msg,sizeof msg,7,owned,out));
+    msg.ib.iova=0x20010000;assert(!test()); // hole between two BOs
+    msg.ib.iova=0x20020000;assert(test() && out.buffers[0].handle==26);
+    msg.ib.iova=0x1fffffff;assert(!test());
+    msg.ib.iova=0x20000000;
+    for (size_t size=0;size<sizeof msg;size++) assert(!translate(&msg,size,4,owned,out) && !translateIndexed(&msg,size,4,owned,vaIdx,out));
+    assert(!translate(&msg,sizeof msg,7,owned,out) && !translateIndexed(&msg,sizeof msg,7,owned,vaIdx,out));
     msg.header.ibs=65535;assert(!test());msg.header.ibs=1;
     msg.header.surfaces=1;assert(!test());msg.header.surfaces=0;
     msg.header.signals=1;assert(!test());msg.header.signals=0;
@@ -128,6 +156,6 @@ int main() {
     msg.ib.iova+=page-16;assert(test());msg.ib.dwords++;assert(!test());
     msg.ib.dwords=0;assert(!test());
     msg.ib.dwords=1;msg.ib.iova=UINT64_MAX-3;assert(!test());
-    msg.ib.iova=0x20000000;owned.at(1).cpu=0;assert(!test());
+    msg.ib.iova=0x20000000;owned.at(25).cpu=0;assert(!test());
     std::puts("PASS A690 profile, VA bounds, unsupported timeline features, private IB bounds");
 }

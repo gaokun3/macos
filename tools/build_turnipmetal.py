@@ -49,7 +49,7 @@ def prepare():
     native = tomllib.loads((ROOT / "pins/sources.lock.toml").read_text())["upstream"]["UniXNU/Adreno740"]
     # Immutable input tree; keep local edits out of the vendored sources.
     patches = [CODE / name for name in ("a690.patch", "sdk27.patch", "packets.patch", "router.patch", "imports.patch", "batch.patch")]
-    mesa_patches = [CODE / "color-pass.patch", CODE / "primary.patch"]
+    mesa_patches = [CODE / "a6xx-fixes.patch", CODE / "primary.patch"]
     stamp = hashlib.sha256(b"".join(f.read_bytes() for f in [*patches, *mesa_patches, CODE / "Batch.h"])).hexdigest()[:12]
     base = OUT / f"source-{REV[:10]}-{native['commit'][:10]}-{stamp}"
     if base.exists():

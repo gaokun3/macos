@@ -7,10 +7,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <IOSurface/IOSurface.h>
 #include <os/log.h>
 #include <unordered_map>
+#include <vector>
 #include <mach/mach_time.h>
 
 #if defined(GKTM_SUBMIT) && defined(GKTM_EVENTS)
@@ -33,6 +35,7 @@ struct Buffer {
 };
 std::mutex lock;
 std::unordered_map<uint64_t,Buffer> buffers;
+std::map<uint64_t,uint64_t> vaIndex;
 Profile client;
 GpuPage status{};
 Timelines timelines{status};
@@ -140,15 +143,27 @@ struct Native {
             os_log(OS_LOG_DEFAULT,"GKTM retired n=%{public}llu waitUs=%{public}llu",done,waited/1000);
         return true;
     }
-    unsigned deferred=0;
+    std::vector<uint64_t> deferred;
     bool collect(uint64_t oldest) {
-        if(!deferred)return true;
-        for(auto i=buffers.begin();i!=buffers.end();) {
-            if(!i->second.retireAfter || i->second.retireAfter>=oldest){++i;continue;}
-            if(!dispose(i->second))return false;
-            i=buffers.erase(i);
-            --deferred;
+        if(deferred.empty())return true;
+        size_t keep=0;
+        for(size_t k=0;k<deferred.size();++k) {
+            const uint64_t h=deferred[k];
+            auto i=buffers.find(h);
+            if(i==buffers.end())continue;
+            if(!i->second.retireAfter || i->second.retireAfter>=oldest) {
+                deferred[keep++]=h;
+                continue;
+            }
+            if(!dispose(i->second)) {
+                for(size_t j=k;j<deferred.size();++j)deferred[keep++]=deferred[j];
+                deferred.resize(keep);
+                return false;
+            }
+            vaIndex.erase(i->second.va);
+            buffers.erase(i);
         }
+        deferred.resize(keep);
         return true;
     }
 };
@@ -200,6 +215,7 @@ kern_return_t importMemory(const GpuBoCreate &req,GpuBoCreated &out) {
     }
 #endif
     buffers.emplace(b.handle,b);
+    vaIndex.emplace(b.va,b.handle);
     out={b.handle,b.va,0,bytes};
     return KERN_SUCCESS;
 }
@@ -240,6 +256,7 @@ kern_return_t create(const GpuBoCreate &req,GpuBoCreated &out) {
     }
 #endif
     buffers.emplace(b.handle,b);
+    vaIndex.emplace(b.va,b.handle);
     out={b.handle,b.va,(req.flags & GpuBoNoCpu)?0:b.cpu,b.size};
     return KERN_SUCCESS;
 }
@@ -330,11 +347,12 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m,b
         // IBs can refer indirectly to any BO on this connection.
         if(scheduler.busy()){
             it->second.retireAfter=scheduler.newest();
-            ++native.deferred;
+            native.deferred.push_back(h);
             return KERN_SUCCESS;
         }
 #endif
         if (!dispose(it->second)) {{__atomic_store_n(&status.lost,1u,__ATOMIC_RELEASE);timelines.wake.notify_all();}return kIOReturnIOError;}
+        vaIndex.erase(it->second.va);
         buffers.erase(it);
         return KERN_SUCCESS;
     }
@@ -392,7 +410,7 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m,b
         std::memcpy(privateIB,&reduced,sizeof reduced);
         std::memcpy(privateIB+sizeof reduced,raw+sizeof header,ibEnd-sizeof reduced);
         NativeAdrenoAbiSubmit commands{};
-        if (!translate(privateIB,ibEnd,queueId,buffers,commands)) return kIOReturnBadArgument;
+        if (!translateIndexed(privateIB,ibEnd,queueId,buffers,vaIndex,commands)) return kIOReturnBadArgument;
         alignas(8) uint8_t manifest[NativeAdrenoAbiMaxManifestFlexWireBytes]{};
         auto *at=manifest;
         NativeAdrenoAbiSubmitManifestFlexHdr meta{};
@@ -528,6 +546,10 @@ bool shutdown() {
     if (timelines.busy() || status.lost) return false;
     for (const auto &b:buffers) if(!dispose(b.second)) return false;
     buffers.clear();
+    vaIndex.clear();
+#ifdef GKTM_SCHEDULER
+    native.deferred.clear();
+#endif
 #ifndef GKTM_HOST
     if (IOServiceClose(connection)) return false;
     connection=0;

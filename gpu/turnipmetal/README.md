@@ -193,3 +193,35 @@ bb042d93 实机确认 `GaokunGpuSuspends=1`、`GaokunGpuResumes=1`、`GaokunGpuP
 - 原生普通提交最多接受 128 个命令块。Mesa 在记录主命令缓冲区时显式标记安全切点，无需根据 A7xx 的首条指令猜测。切点不写入硬件命令。预检必须先为所有分段找到边界。非末段在返回前等到真实围栏完成，只有末段发布信号。
 - 不支持任意长度。单个不可拆分的主命令缓冲区超过上限、无法随包容纳资源和事件、或者非末段仍需等待未提交的生产者时，都可能被拒绝。没有放宽内存归属、地址范围、命令包和权限检查。
 - `./metal-app wide` 从 127、128、160、161、240 个独立零拷贝缓冲区复制到同一目标并核对每个字节。`./metal-app queue-burst` 将 33、128、129、272 份命令按序入队再逆序提交，校验每个缓冲区的写入、最后一次覆盖及共享事件终值。旧适配层分别在 128 个导入和 33 份命令处返回 Metal 错误 7。
+
+## A6XX 根因修复、原生 GMEM 与提交热路径
+
+此前在 A690 上移除 `TU_DEBUG_FLUSHALL` 或 `TU_DEBUG_SYNCDRAW` 会在桌面登录期间触发 `RBBM_HANG_DETECT` 与 CB0 SMMU 异常，根本原因不是渲染同步不足，而是 Mesa A6XX 后端的两处代码缺陷：
+
+- `a6xx-fixes.patch` 修复 `tu6_draw_common` 与 `tu6_emit_flushes`：A6XX 硬件没有 `SUBPASS_FENCE` 事件，`fd_gpu_events<A6XX>[FD_SUBPASS_FENCE]` 默认零初始化为 `VS_DEALLOC (0x00)`。当片段着色器读取当前附件时，原代码无条件发出 `FD_SUBPASS_FENCE` 导致非法事件包。现按 `has_subpass_fence` 保护并在 `CHIP == A6XX` 路径回退到 `FD_CACHE_INVALIDATE` 与 `tu_cs_emit_wfi`。
+- `a6xx-fixes.patch` 修复 `tu6_emit_descriptor_sets`：`CHIP == A6XX` 发出 `HLSQ_BINDLESS_BASE` 前补录 `cmd->set0_base_points`，避免描述符堆扩容重映射后 HLSQ 仍指向旧 IOVA。
+- 撤除 `packets.patch` 中强制注入的 `TU_DEBUG_SYSMEM | TU_DEBUG_NOLRZ | TU_DEBUG_FLUSHALL | TU_DEBUG_SYNCDRAW`，并删除仅服务于调试刷新路径的 `color-pass.patch`，恢复上游 Turnip 默认的 GMEM 自动分块、LRZ 与正常同步。
+- `Submit.h` 与 `Bridge.cpp` 优化提交热路径：`validStream` 改用 1 KiB 对齐栈缓冲经 `std::memcpy` 分块搬入 L1 再校验，避免从 Write-Combined 缓冲区逐 32 位非缓存读取（平板实测 4500 dword IB 校验耗时从 282.3 μs 降至 18.4 μs）；新增 `vaIndex` 与 `translateIndexed` 将 IB 虚拟地址反查从 `O(N)` 线性扫描降至 `O(log N)`；`Native::collect` 改为仅遍历延迟释放列表。
+
+### 实机复测（26C91，接电，120 Hz，可见性校验）
+
+独立应用 `./metal-app` 全部 19 项（含 `reload`）退出 0，前后 `mbad=0 malias=0 mpeer=0 mpart=0 mcap=0`，`uerr=0`、`lost=0`，全部像素逐项匹配。下表为离屏计时中位数（微秒，对比 `6b98a21`）：
+
+| 离屏负载 | `6b98a21` | 本版 | 耗时下降 |
+|---|---:|---:|---:|
+| `layers`（2 / 32 / 128 次绘制） | 768 / 916 / 897 | 532 / 424 / 524 | 30.7% / 53.7% / 41.6% |
+| `passes`（23 次跨通道读写） | 1449 | 982 | 32.2% |
+| `reload`（23 次加载后混合） | 1269 | 936 | 26.2% |
+| `feedback`（23 次同通道回读） | 881 | 440 | 50.1% |
+
+干净桌面内核 `efc4ab62`（零实验启动参数，仅含 `gpu-bundle-system=1`）与 D39 原版 M9 在同机接电、CPU 空闲 `>= 80%` 下各测两轮可见性校验 `Grid.app`（全部 10 段 `mask == need` 且 `awake=1`，拖动与缩放均完成 50 步）：
+
+| 场景 | D39 · M9（两轮均值） | `6b98a21`（电池 / 接电） | 本版 `efc4ab62`（两轮均值） | 长间隔（本版） | GPU 负载（D39 → 本版） | 相对 D39 |
+|---|---:|---:|---:|---:|---:|---:|
+| 单窗口 | 112.39 | 107.79 / 100.29 | **116.14** | 0.00% | 68.0% → 68.2% | +3.3% |
+| 双窗口 | 85.85 | 77.54 / 76.69 | **93.65** | 0.00% | 95.8% → 82.0% | +9.1% |
+| 毛玻璃 | 74.10 | 67.74 / 66.20 | **82.44** | 0.00% | 96.3% → 95.2% | +11.3% |
+| 拖动 | 69.90 | 63.59 / 61.90 | **75.05** | 1.21% | 96.5% → 95.9% | +7.4% |
+| 缩放 | 69.85 | 63.94 / 62.49 | **76.25** | 0.00% | 96.4% → 96.1% | +9.2% |
+
+两轮累计 11,264 次合成器提交，`order=0 access=0 pause=0 lost=0 uerr=0`。仍为短时桌面压测，默认启动项保持 D39，未覆盖长时间睡眠与普通应用全面接管。
