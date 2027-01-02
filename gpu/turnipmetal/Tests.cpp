@@ -9,7 +9,7 @@ int main() {
     Profile p;
     NativeAdrenoAbiParams params{2,34,36,0x49,256ULL<<20};
     NativeAdrenoAbiDeviceInfo d{chip,4u<<20,0,trap,0x20000000,0xe0000000,16,6,1,4,1,0};
-    assert(p.init(params,d));
+    assert(p.init(params,d) && p.info.cores==8);
     assert(!p.reserve(0) && !p.reserve(UINT64_MAX));
     assert(p.reserve(1)==d.va_start && p.reserve(page)==d.va_start+page);
     d.va_start=0xffff0000; d.va_size=page*4;

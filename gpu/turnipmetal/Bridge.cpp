@@ -9,7 +9,7 @@
 #include <cstring>
 #include <mutex>
 #include <IOSurface/IOSurface.h>
-#include <vector>
+#include <os/log.h>
 #include <unordered_map>
 #include <mach/mach_time.h>
 
@@ -33,7 +33,12 @@ kern_return_t rpc(uint32_t op,const void* in,size_t n,void* out,size_t m) {
     size_t result=m;
     auto rc=IOConnectCallStructMethod(connection,op,in,n,out,out?&result:nullptr);
     if (!rc && result!=m) rc=kIOReturnBadMessageID;
-    if (rc) std::fprintf(stderr,"NativeAdreno %u returned %x\n",op,rc);
+    if (rc) {
+        std::fprintf(stderr,"NativeAdreno %u returned %x\n",op,rc);
+#ifdef GKTM_DESKTOP
+        os_log_error(OS_LOG_DEFAULT,"GKTM native method %{public}u returned %{public}x",op,rc);
+#endif
+    }
     return rc;
 }
 #endif
@@ -304,13 +309,24 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
             rpc(NativeAdrenoMethodSubmit,&commands,sizeof commands,&reply,sizeof reply);
         if (rc || !reply.fence) {
             std::fprintf(stderr,"Submission refused\n");
-            std::_Exit(21);
+            return rc ? rc : kIOReturnError;
         }
         NativeAdrenoAbiWaitFence wait{reply.fence,500000000};
-        if (rpc(NativeAdrenoMethodWaitFence,&wait,sizeof wait,nullptr,0)) {
+        auto waitResult=rpc(NativeAdrenoMethodWaitFence,&wait,sizeof wait,nullptr,0);
+        if (waitResult) {
             // No explicit BO teardown on an ambiguous completion. Kernel owns client cleanup.
-            std::fprintf(stderr,"Fence failed; terminating isolated process\n");
+            std::fprintf(stderr,"Fence failed, stopping submissions\n");
+#ifdef GKTM_DESKTOP
+            os_log_error(OS_LOG_DEFAULT,"GKTM fence %{public}llu failed %{public}x, seq=%{public}llu ibs=%{public}u surfaces=%{public}u waits=%{public}u signals=%{public}u",
+                         reply.fence,waitResult,seq,unsigned(header.ibs),unsigned(header.surfaces),unsigned(header.waits),unsigned(header.signals));
+            // Surface the device loss to Metal. No more submissions, no fake fence,
+            // and no release of memory that can still be in use by the GPU.
+            __atomic_store_n(&status.lost,1u,__ATOMIC_RELEASE);
+            timelines.wake.notify_all();
+            return waitResult;
+#else
             std::_Exit(22);
+#endif
         }
         std::atomic_thread_fence(std::memory_order_seq_cst);
         auto completed=finish();
@@ -320,7 +336,7 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
         static bool seen=false;
         if (!seen && header.surfaces) {
             seen=true;
-            std::fprintf(stderr,"GKTM: first surface submission completed\n");
+            os_log(OS_LOG_DEFAULT,"GKTM first surface submission completed");
         }
 #endif
         return KERN_SUCCESS;

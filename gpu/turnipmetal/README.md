@@ -56,3 +56,9 @@ done
 - 多条逻辑队列共用一个硬件提交队列，等待围栏后更新完成值。暂不支持任意未来事件依赖、稀疏资源、四环抢占。没有验证高压桌面帧率。
 - 地址空间按客户端实际窗口限制，最多 3 GiB，64 KiB 对齐，不跨 4 GiB 边界，内核确认释放后复用。只处理调用方可访问的表面。现有 ABI 的共享内存和上屏路径与原生 TurnipMetal 内核有差异。
 - A6XX 命令布局适配参考 [UniXNU-dagu-macos27 的 A650 适配脚本](https://github.com/huakai2253/UniXNU-dagu-macos27/blob/efd0b614c4cd56bb7bf6f47a36aa1de5672f9ab4/scripts/build-dagu-turnip-metal.py)，遵循 BSD-2-Clause-Patent。保留本机的 A690 芯片号和 UCHE 配置。上游的硬件、编译器和驱动许可证见各自源码。
+
+## 桌面接管记录
+
+- 第一轮系统安装了 11 个已校验文件，旧启动条件只识别 6 或 7 个。改为从本轮实际校验的清单生成文件数，同时保留安装状态、写入数、保护状态和摘要检查。对应测试在 `tests/test_turnipmetal.py`。
+- 第二轮已核对 WindowServer 实际加载的两份映像。系统编译服务无法从 /Library/GPUBundles 访问编译插件。在实验项中使用 UniXNU 的 `gpu-bundle-system=1`，将相同文件只读提供在 /System/Library/Extensions，保留原来的目录权限和系统签名检查。此项仅适用于独立试验入口。
+- 启用系统扩展视图后，WindowServer 可创建设备并初步上屏，登录时发生 GPU 等待失败。该版不适合作为默认入口。后续版本补齐 A690 的 8 个着色器核心数，发生异常时记录实际返回码和内核锁存的中断信息。应用离屏结果不能替代完整登录验证。

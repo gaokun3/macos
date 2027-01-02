@@ -33,6 +33,9 @@ struct Profile {
         const auto end = next + (d.va_size < limit ? d.va_size : limit);
         if (!(p.flags & NativeAdrenoParamsHostImport) || !(p.flags & NativeAdrenoParamsSubmitManifestFlex)) return false;
         freeRanges.emplace(next,end);
+        // The native ABI omits SP count. The FD690 Mesa entry has num_ccu=8,
+        // num_sp_cores=8. Metal derives some allocation sizes from this.
+        info.cores = 8;
         info.chip_id = chip;
         info.gmem_base = d.gmem_base;
         info.gmem_bytes = d.gmem_bytes;

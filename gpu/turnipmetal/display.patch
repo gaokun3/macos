@@ -16,6 +16,26 @@
 +    gaokun_gpu_log("AGXAccelerator registered id=%llx plugin=TurnipMetal",
          (unsigned long long)acc->getRegistryEntryID());
      return 0;
+@@ -1308,4 +1308,19 @@
+     }
+ #if GK3_MAIN
++    // Report the latched fault only; never perform additional live register reads.
++    if (n>0 && size_t(n)<capacity) {
++        if (auto *desktop=__atomic_load_n(&gaokun::published,__ATOMIC_ACQUIRE);
++            desktop && desktop->platform && gaokun::faulted(desktop->platform->events)) {
++            const auto &events=desktop->platform->events;
++            const int more=snprintf(text+n,capacity-size_t(n),
++                " failedIRQ=%x firstIRQ=%u fatalStatus=%x fenceTimeouts=%u",
++                __atomic_load_n(&events.failed,__ATOMIC_ACQUIRE),
++                __atomic_load_n(&events.first,__ATOMIC_ACQUIRE),
++                __atomic_load_n(&events.fatalStatus,__ATOMIC_ACQUIRE),
++                __atomic_load_n(&events.fenceTimeouts,__ATOMIC_RELAXED));
++            if(more<=0 || size_t(more)>=capacity-size_t(n))return 0;
++            n+=more;
++        }
++    }
+     // The governor owns the hardware reads. Sample its last acknowledged
+     // level alongside the display counters for cold/warm frame comparisons.
 --- a/board/gaokun3/native/GaokunPolicy.cpp
 +++ b/board/gaokun3/native/GaokunPolicy.cpp
 @@ -77,2 +77,7 @@
