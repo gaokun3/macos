@@ -13,7 +13,9 @@ import stat
 import struct
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import uuid
 import zlib
 
@@ -314,7 +316,8 @@ done
 args=()
 for arg in "$@"; do
   case "$arg" in
-    conv=fsync|status=progress) ;;
+    iflag=fullblock) if [ "$OSTYPE" != "${{OSTYPE#linux}}" ]; then args+=("$arg"); fi ;;
+    conv=fsync|status=progress|status=none) ;;
     bs=4M) args+=(bs=4194304) ;;
     *) args+=("$arg") ;;
   esac
@@ -390,6 +393,28 @@ exec "{real_dd}" "${{args[@]}}"
         self.assertIn("Read-only check passed", res.stdout)
         self.assertFalse(self.log_file.exists(), "default run must never invoke dd write or sgdisk")
 
+    def test_full_onedrive_requires_paired_manifests(self) -> None:
+        build = self.img_dir / "BUILD-INFO.txt"
+        build.write_text("run=123\nfull_install_marker=READY\n")
+        sums = self.img_dir / "SHA256SUMS"
+        with sums.open("a") as out:
+            out.write(f"{_sha256(build)}  {build.name}\n")
+        shared = self.img_dir / "Shared.raw.zst.sha256"
+        ready = self.img_dir / "READY"
+        args = ("--esp-dev", str(self.esp_part), "--macos-dev", str(self.mac_part),
+                "--dir", str(self.img_dir), "--no-identity")
+        for bad in (None, "0" * 64):
+            if bad:
+                ready.write_text(f"{_sha256(sums)}  SHA256SUMS\n{bad}  {shared.name}\n")
+            r = self._run(*args, "--yes")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("READY", r.stderr)
+            self.assertFalse(self.log_file.exists())
+        ready.write_text(f"{_sha256(sums)}  SHA256SUMS\n{_sha256(shared)}  {shared.name}\n")
+        r = self._run(*args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.log_file.exists())
+
     def test_conflicting_yes_and_dry_run_rejected(self) -> None:
         res = self._run(
             "--esp-dev", str(self.esp_part),
@@ -419,6 +444,70 @@ exec "{real_dd}" "${{args[@]}}"
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("mounted", res.stderr)
+
+    def test_device_number_usage_guards(self) -> None:
+        body = SCRIPT.read_text().split("check_linux_usage() {", 1)[1]
+        body = body.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        ns = {"__name__": "usage_test"}
+        exec(body, ns)
+        reason = ns["busy_reason"]
+        holders = self.root / "holders"
+        holders.mkdir()
+        swaps = "Filename Type Size Used Priority\n/dev/alias partition 32 1 -1\n"
+        target = os.makedev(8, 5)
+        mounts = "16 1 8:6 / /mnt rw - ext4 /dev/sda6 rw\n"
+        active = SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=target)
+        with patch("os.stat", return_value=active):
+            self.assertIn("swap", reason(target, holders, swaps, mounts))
+            active.st_rdev = os.makedev(8, 6)
+            self.assertIsNone(reason(target, holders, swaps, mounts))
+        self.assertIn("mounted", reason(target, holders, swaps, mounts.replace("8:6", "8:5")))
+        with self.assertRaises(ValueError):
+            reason(target, holders, "", mounts)
+        with self.assertRaises(OSError):
+            reason(target, holders / "missing", swaps, mounts)
+        (holders / "dm-0").touch()
+        self.assertIn("mapping", reason(target, holders, swaps, mounts))
+
+    def test_mount_after_confirmation_stops_before_first_write(self) -> None:
+        flag = self.root / "checked"
+        self._write_tool("findmnt", f"""
+if [ "$3" = "{self.mac_part}" ]; then
+  if [ -e "{flag}" ]; then exit 0; fi
+  : > "{flag}"
+fi
+exit 1
+""")
+        r = self._run("--esp-dev", str(self.esp_part), "--macos-dev", str(self.mac_part),
+                      "--dir", str(self.img_dir), "--no-identity", "--yes")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("mounted", r.stderr)
+        self.assertFalse(self.log_file.exists())
+
+    def test_split_stream_uses_only_preflight_parts(self) -> None:
+        image = self.img_dir / "Shared.raw.zst"
+        stream = image.read_bytes()
+        image.unlink()
+        cut = len(stream) // 2
+        with (self.img_dir / "Shared.raw.zst.sha256").open("a") as sums:
+            for suffix, data in (("aa", stream[:cut]), ("ab", stream[cut:])):
+                part = self.img_dir / ("Shared.raw.zst.part-" + suffix)
+                part.write_bytes(data)
+                sums.write(f"{_sha256(part)}  {part.name}\n")
+        # Simulate a late download in the same directory at ESP write time.
+        dd = self.mock_bin / "dd"
+        dd.write_text(dd.read_text().replace("for arg in", f"""
+case "$*" in
+  *"of={self.esp_part}"*) echo invalid > "{image}.part-ac" ;;
+esac
+for arg in""", 1))
+        r = self._run("--esp-dev", str(self.esp_part), "--macos-dev", str(self.mac_part),
+                      "--dir", str(self.img_dir), "--no-identity", "--yes")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue((self.img_dir / "Shared.raw.zst.part-ac").exists())
+        self.assertEqual(self.mac_part.read_bytes(), self.nxsb.ljust(APFS_BYTES, b"\0"))
+        for stage in ["cat", "zstd", "dd"]:
+            self.assertIn(f"[stream] {stage}", r.stderr)
 
     def test_corrupt_zstd_or_layout_digest_rejected(self) -> None:
         (self.img_dir / "layout.json").write_text(
@@ -494,6 +583,8 @@ exec "{real_dd}" "${{args[@]}}"
         ops = self.log_file.read_text(encoding="utf-8")
         self.assertIn(f"of={self.esp_part}", ops)
         self.assertIn(f"of={self.mac_part}", ops)
+        self.assertEqual(ops.count("iflag=fullblock"), 2)
+        self.assertIn("[stream] dd", res.stderr)
         self.assertNotIn("sgdisk", ops)
 
         # Now run --esp-only --yes and verify backup is created

@@ -15,6 +15,8 @@ Develop against `dev`. Promote tested changes to `main` for shared images. Match
 - **Full Ready-to-Flash Image Pack (OneDrive)**: **[gaokun3-macos](https://1drv.ms/f/c/ff4d884b3727a25f/IgAhRIXHimFdSImZo9s0NRxPAXo-RRgZsYwvMbfz1JMewUs?e=gWlAYa)** — contains `MAC27EFI.img.zst`, 2 GiB split `Shared.raw.zst.part-*`, `flash-gaokun3.sh`, `identity.py`, `grow_apfs.py`, `SHA256SUMS`, and `README-FLASH.txt` (no fork or Mac required; download all files in the latest `gaokun3-26C91-*` folder into one directory on Linux and flash with `flash-gaokun3.sh`).
 - **Open-Source EFI + Drivers Pack (GitHub Actions)**: Download `gaokun3-26C91-esp-*` directly from the latest green run of **Build ready-to-flash tablet image** under [Actions](https://github.com/gaokun3/macos/actions/workflows/build-tablet-image.yml).
 
+For new OneDrive builds, wait for `READY` before downloading a full pack. Keep it with `BUILD-INFO.txt`, both checksum manifests and all parts from the same run. The flash helper checks the pair before writing. EFI-only updates do not need `READY` or APFS parts. Older packs use their original checks.
+
 ### Ready-to-Copy AI Assistant Prompt (Guided Flash or Build)
 
 > If you use an AI CLI assistant (Claude Code / Codex / Gemini / Antigravity) on your Linux tablet or build machine, paste the prompt below—it enforces read-only preflight first and asks for explicit confirmation before touching GPT or disk blocks:
