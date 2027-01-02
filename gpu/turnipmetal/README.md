@@ -25,7 +25,7 @@ python3 -B tools/build_turnipmetal.py
 set -e
 codesign --verify --strict --deep TurnipMetal.bundle
 codesign --verify --strict metal-app
-for test in compile graphics blit compute triangle surface events desktop pages readonly pipeline ipc caps layers passes feedback
+for test in compile graphics blit compute triangle surface events desktop pages readonly pipeline ipc caps layers passes feedback wide queue-burst
 do
     ./metal-app "$test"
 done
@@ -171,3 +171,14 @@ bb042d93 实机确认 `GaokunGpuSuspends=1`、`GaokunGpuResumes=1`、`GaokunGpuP
 |---|---:|---:|---:|---:|
 | 跨通道纹理依赖 | 1795.5 | 1663.5 | 7.4% | 6 / 6 |
 | 当前颜色附件回读 | 995.0 | 930.0 | 6.5% | 5 / 6 |
+
+同机电池供电的两轮窗口网格对照中，65cd1fd0 → 9416b33f 的上屏次数每秒为单窗口 106.73 → 107.74，双窗口 77.94 → 78.94，毛玻璃 67.44 → 69.14，拖动 63.19 → 64.39，缩放 63.44 → 63.79。两轮缩放的长间隔占比从 1.81% 升至 3.13%，单独补测为 0.62%。部分场景有波动，不能据此认定所有负载都稳定提速。此对照使用加入大批次支持之前的插件。
+
+## A690 提交边界
+
+`GpuSubmit` 至多携带 255 个 16 字节条目，供命令块、导入资源以及等待和信号点共用。上游超过 127 个元数据条目时会拆出只含资源名的任务。当前桥接层缺少这种任务的跨进程隐式同步机制，因此改为把完整资源清单与命令放在同一包。只有纯事件可以独立排队。
+
+- 原生 Flex 路径上限为 32 个命令块、160 个导入记录，两者合计最多 168 项。更宽的合法任务仍验证全部导入，并使用普通提交做全量缓存维护。它不能申请异步上屏。
+- 原生普通提交最多接受 128 个命令块。Mesa 在记录主命令缓冲区时显式标记安全切点，无需根据 A7xx 的首条指令猜测。切点不写入硬件命令。预检必须先为所有分段找到边界。非末段在返回前等到真实围栏完成，只有末段发布信号。
+- 不支持任意长度。单个不可拆分的主命令缓冲区超过上限、无法随包容纳资源和事件、或者非末段仍需等待未提交的生产者时，都可能被拒绝。没有放宽内存归属、地址范围、命令包和权限检查。
+- `./metal-app wide` 从 127、128、160、161、240 个独立零拷贝缓冲区复制到同一目标并核对每个字节。`./metal-app queue-burst` 将 33、128、129、272 份命令按序入队再逆序提交，校验每个缓冲区的写入、最后一次覆盖及共享事件终值。旧适配层分别在 128 个导入和 33 份命令处返回 Metal 错误 7。

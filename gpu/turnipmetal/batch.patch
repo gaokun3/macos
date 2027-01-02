@@ -1,0 +1,161 @@
+--- a/backend/kernel.h
++++ b/backend/kernel.h
+@@ -10,7 +10,7 @@
+ const GpuInfo &info();
+ const GpuPage *page();
+
+-kern_return_t call(GpuMethod, const void *in, size_t inBytes, void *out, size_t outBytes);
++kern_return_t call(GpuMethod, const void *in, size_t inBytes, void *out, size_t outBytes, bool partial = false);
+
+ template <class In>
+ kern_return_t call(GpuMethod method, const In &in) { return call(method, &in, sizeof(in), nullptr, 0); }
+--- a/backend/tu_knl_darwin.cc
++++ b/backend/tu_knl_darwin.cc
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ // The kernel owns memory: Close gives it back once the jobs submitted so far are done, so nothing is kept or retired here.
+ #include "tu_knl_darwin.h"
++#include "Batch.h"
+
+ #include <algorithm>
+ #include <vector>
+@@ -96,32 +97,20 @@
+
+ // ---- submission
+
+-using Streams = std::vector<GpuIb>;
++struct Streams {
++    std::vector<GpuIb> ibs;
++    std::vector<size_t> starts;
++};
+
+ static void *submit_create(struct tu_device *) { return new Streams; }
+ static void submit_finish(struct tu_device *, void *streams) { delete static_cast<Streams *>(streams); }
+
+-// The entries are a command buffer, which begins by naming its thread and concurrent binning state, or Turnip's own.
+ static void submit_add_entries(struct tu_device *, void *submit, struct tu_cs_entry *entries, unsigned count) {
+-    auto *streams = static_cast<Streams *>(submit);
+-    const auto first = [&] { return *reinterpret_cast<uint32_t *>(static_cast<char *>(entries->bo->map) + entries->offset); };
++    auto &streams = static_cast<Streams *>(submit)->ibs;
+     for (unsigned i = 0; i < count; i++)
+-        streams->push_back({.iova = entries[i].bo->iova + entries[i].offset, .dwords = entries[i].size / 4,
+-                            .flags = !i && first() == pm4_pkt7_hdr(CP_THREAD_CONTROL, 1) ? uint32_t(GpuIbBegins) : 0});
++        streams.push_back({.iova = entries[i].bo->iova + entries[i].offset, .dwords = entries[i].size / 4, .flags = 0});
+ }
+
+-// Where the job that begins with stream FIRST ends. A job that began within a command buffer would run on the binning processor with nothing
+-// set up for it, and the GPU would hang.
+-static size_t end_of_job(const Streams &streams, size_t first, size_t room, size_t signals) {
+-    if (streams.size() - first + signals <= room)
+-        return streams.size();
+-    // If only the signals don't fit, leave the last command buffer for the job that carries them.
+-    size_t end = std::min(first + room, streams.size() - 1);
+-    while (end > first && !(streams[end].flags & GpuIbBegins))
+-        end--;
+-    return end;
+-}
+-
+ static void submit_add_bind(struct tu_device *, void *, struct tu_sparse_vma *, uint64_t, struct tu_bo *, uint64_t, uint64_t) {
+     UNREACHABLE("no sparse binding for Vulkan: has_sparse is false, and adreno::bindPages has tiles of Metal's sizes");
+ }
+@@ -135,7 +124,10 @@
+ }
+
+ static VkResult submit_job(struct tu_darwin_queue *queue, std::span<const GpuIb> ibs, std::span<const GpuSurfaceUse> surfaces,
+-                           std::span<const GpuPoint> waits, std::span<const GpuPoint> signals) {
++                           std::span<const GpuPoint> waits, std::span<const GpuPoint> signals, bool partial = false) {
++    static_assert(jobRoom == gktm::slots);
++    if (ibs.size() > gktm::nativeIbs || ibs.size() + surfaces.size() + waits.size() + signals.size() > jobRoom)
++        return vk_error(queue->tu.device, VK_ERROR_UNKNOWN);
+     alignas(GpuSubmit) char message[GpuMaxInput];
+     *reinterpret_cast<GpuSubmit *>(message) = {
+         .queue = queue->kernel.handle, .ibs = uint16_t(ibs.size()), .surfaces = uint16_t(surfaces.size()),
+@@ -143,7 +135,7 @@
+     };
+     const char *end = append(append(append(append(message + sizeof(GpuSubmit), ibs), surfaces), waits), signals);
+     GpuSubmitted done;
+-    if (kern_return_t failed = kernel::call(GpuMethodSubmit, message, end - message, &done, sizeof(done)))
++    if (kern_return_t failed = kernel::call(GpuMethodSubmit, message, end - message, &done, sizeof(done), partial))
+         return vk_errorf(queue->tu.device, VK_ERROR_DEVICE_LOST, "submission refused: %#x", failed);
+     queue->value = done.value;
+     return VK_SUCCESS;
+@@ -172,45 +164,46 @@
+                              struct tu_u_trace_submission_data *) {
+     auto *queue = container_of(tu, struct tu_darwin_queue, tu);
+     const Streams &streams = *static_cast<Streams *>(submit);
+-    const std::span<const GpuIb> ibs = streams;
++    const std::span<const GpuIb> ibs = streams.ibs;
+     std::span<const GpuSurfaceUse> surfaces = queue->surfaces;
+     std::span<const GpuPoint> waits = queue->waits, signals = queue->signals;
+
+-    // Names that would leave little room for streams go around them: in front to wait for earlier writes, and behind for others to wait
+-    // for these.
+-    const bool around = surfaces.size() + waits.size() + signals.size() > jobRoom / 2;
+-    if (around) {
+-        surfaces = {};
+-        waits = signals = {};
+-    }
++    // An IOSurface declaration is not a standalone job with the A690
++    // bridge. Keep the complete import list with each IB packet. Only
++    // pure event lists may be sent separately, as in the original ABI.
++    const bool around = surfaces.empty() && waits.size() + signals.size() > jobRoom / 2;
++    if (around) waits = signals = {};
++    if (surfaces.size() + waits.size() + signals.size() > jobRoom ||
++        (!surfaces.empty() && ibs.empty()))
++        return vk_errorf(tu->device, VK_ERROR_UNKNOWN, "unrepresentable surface and event list");
+
+-    // A refusal lets the caller recycle all the command buffers. Check the splits before submitting anything.
+     const size_t room = jobRoom - surfaces.size();
++    const auto endOf = [&](size_t first) {
++        return gktm::jobEnd(streams.starts, ibs.size(), first, room - (first ? 0 : waits.size()), signals.size());
++    };
++    // Validate every cut before touching the native ring. A single large
++    // primary must never be split at an arbitrary IB.
+     for (size_t first = 0; first < ibs.size();) {
+-        const size_t end = end_of_job(streams, first, room - (first ? 0 : waits.size()), signals.size());
++        const size_t end = endOf(first);
+         if (end == first)
+-            return vk_errorf(tu->device, VK_ERROR_UNKNOWN, "a command buffer among %zu streams is more than a job holds", ibs.size() - first);
++            return vk_errorf(tu->device, VK_ERROR_UNKNOWN, "a command buffer among %zu streams is more than a job holds", ibs.size());
+         first = end;
+     }
+-
+     if (around) {
+-        std::vector<GpuSurfaceUse> read(queue->surfaces.begin(), queue->surfaces.end());
+-        for (GpuSurfaceUse &use : read)
+-            use.access = GpuSurfaceRead;
+-        if (VkResult result = submit_names(queue, read, queue->waits, {}))
++        if (VkResult result = submit_names(queue, {}, queue->waits, {}))
+             return result;
+     }
+-
+     size_t first = 0;
+     do {
+-        const size_t end = end_of_job(streams, first, room - waits.size(), signals.size());
++        const size_t end = endOf(first);
+         const bool last = end == ibs.size();
+-        if (VkResult result = submit_job(queue, ibs.subspan(first, end - first), surfaces, waits, last ? signals : std::span<const GpuPoint>()))
++        if (VkResult result = submit_job(queue, ibs.subspan(first, end - first), surfaces, waits,
++                                         last ? signals : std::span<const GpuPoint>(), !last))
+             return result;
+         waits = {};
+         first = end;
+     } while (first < ibs.size());
+-    return around ? submit_names(queue, queue->surfaces, {}, queue->signals) : VK_SUCCESS;
++    return around ? submit_names(queue, {}, {}, queue->signals) : VK_SUCCESS;
+ }
+
+ // ---- device
+@@ -244,6 +237,12 @@
+     .sparse_vma_finish = sparse_vma_finish,
+ };
+
++void tu_darwin_primary_start(struct tu_device *device, void *submit) {
++    if (device->instance->knl != &darwin) return;
++    auto &streams = *static_cast<Streams *>(submit);
++    if (!streams.ibs.empty()) streams.starts.push_back(streams.ibs.size());
++}
++
+ VkResult tu_knl_darwin_load(struct tu_instance *instance) {
+     const GpuInfo &info = kernel::info();
+     auto *device = static_cast<struct tu_physical_device *>(

@@ -45,8 +45,11 @@ int main() {
         auto wait=[&](auto test) {
             assert(api.wake.wait_for(guard,std::chrono::seconds(3),test));
         };
+        assert(engine.canDrain(a) && engine.canDrain(b) && !engine.canDrain(e));
         assert(issue(a,1)==1 && !dev.issued);
+        assert(!engine.canDrain(a) && engine.canDrain(b));
         assert(issue(b,0,1)==1 && dev.issued==2 && dev.peak==2);
+        assert(engine.canDrain(a) && engine.canDrain(b));
         assert(!api.value(x) && !api.value(y) && !api.value(z));
         assert(issue(a,0,0,true)==2);
         assert(issue(a)==3 && issue(a)==4);

@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include "Profile.h"
+#include "Batch.h"
 #include <cstring>
 
 namespace gktm {
+static_assert(nativeIbs==NativeAdrenoAbiMaxBuffers);
+static_assert(slots==(GpuMaxInput-sizeof(GpuSubmit))/sizeof(GpuIb));
+// An ordinary NativeAdreno submit publishes and acquires the full VM.
+// It carries no access hints and can never request asynchronous scanout.
+inline bool useFlex(const GpuSubmit &h) {
+    return h.ibs && h.surfaces && h.ibs<=NativeAdrenoAbiMaxManifestFlexBuffers &&
+        h.surfaces<=NativeAdrenoAbiMaxManifestFlexAccesses &&
+        h.ibs+h.surfaces<=NativeAdrenoAbiMaxManifestFlexEntries;
+}
+
 // Keep the frontend's per-recording read/write union. CPU page imports
 // may be mapped read-only by NativeAdreno. Broadening a read to a write
 // invalidates the entire plan, including an unrelated scanout texture.

@@ -38,7 +38,55 @@ static void testImports() {
         assert(!accessFor({1,1,0},size,bad));
     std::puts("PASS read-only import and distinct writable scanout, invalid access refused");
 }
+static void testBatches() {
+    using namespace gktm;
+    const auto flex=[](uint16_t ibs,uint16_t surfaces) {
+        return useFlex(GpuSubmit{1,ibs,surfaces,0,0});
+    };
+    assert(!flex(0,1) && !flex(1,0));
+    assert(flex(1,128) && flex(1,160) && !flex(1,161));
+    assert(flex(32,136) && !flex(32,137) && !flex(33,1) && !flex(128,1));
+    assert(jobEnd({},128,0,slots,0)==128 && jobEnd({},129,0,slots,0)==0);
+    // Each cut is a known application buffer boundary, never just where
+    // the wire would be full. Leave waits at the front and signals last.
+    constexpr size_t starts[]={64,120,158,248,304};
+    assert(jobEnd(starts,330,0,slots,0)==120);
+    assert(jobEnd(starts,330,120,slots,0)==248);
+    assert(jobEnd(starts,330,248,slots,0)==330);
+    assert(jobEnd(starts,330,248,90,16)==304);
+    assert(jobEnd(starts,330,304,90,16)==330);
+    assert(jobEnd(starts,330,0,63,0)==0);
+    assert(jobEnd(starts,330,120,12,0)==120);
+    assert(jobEnd(starts,330,304,26,1)==304);
+    std::array<size_t,512> cuts{};
+    for(size_t j=0;j<cuts.size();j++)cuts[j]=j+1;
+    for(size_t imports=0;imports<slots;imports++){
+        for(size_t count:{1u,32u,33u,128u,129u,254u,255u,256u,513u}){
+            size_t i=0;
+            while(i<count){
+                size_t end=jobEnd(cuts,count,i,slots-imports,0);
+                assert(end>i && end<=count && end-i<=nativeIbs && end-i+imports<=slots);
+                i=end;
+            }
+        }
+    }
+    struct LocalBO {uint64_t handle,va,size,cpu;};
+    std::map<int,LocalBO> owned{{1,{7,0x20000000,page,1}}};
+    struct {GpuSubmit h;GpuIb ib[129];} m{};
+    m.h.queue=1;
+    for(auto &ib:m.ib)ib={owned.at(1).va,1,0};
+    NativeAdrenoAbiSubmit out{};
+    for(unsigned n=1;n<=129;n++){
+        m.h.ibs=n;
+        const bool ok=translate(&m,sizeof(GpuSubmit)+n*sizeof(GpuIb),1,owned,out);
+        assert(ok==(n<=nativeIbs));
+        if(ok)assert(out.buffer_count==n && out.buffers[n-1].handle==7);
+    }
+    std::puts("PASS import wire limits, 1..129 IB bounds and unsplittable primaries");
+}
+
 int main() {
+    testBatches();
     testImports();
     using namespace gktm;
     Profile p;

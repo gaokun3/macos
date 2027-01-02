@@ -1,0 +1,35 @@
+--- a/src/freedreno/vulkan/tu_knl.h
++++ b/src/freedreno/vulkan/tu_knl.h
+@@ -287,6 +287,9 @@
+
+ VkResult tu_knl_kgsl_load(struct tu_instance *instance, int fd);
+ VkResult tu_knl_darwin_load(struct tu_instance *instance);
++#ifdef TU_HAS_DARWIN
++void tu_darwin_primary_start(struct tu_device *device, void *submit);
++#endif
+
+ struct _drmVersion;
+ VkResult tu_knl_drm_msm_load(struct tu_instance *instance,
+--- a/src/freedreno/vulkan/tu_queue.cc
++++ b/src/freedreno/vulkan/tu_queue.cc
+@@ -503,7 +503,20 @@
+          submit_add_entries(device, submit, &dump_cmds, perf_cs_entry, 1);
+       }
+
++#ifdef TU_HAS_DARWIN
++      /* A6xx has no A7xx CP_THREAD_CONTROL marker. Only the queue
++       * knows which entries begin independent application buffers.
++       * Never cut in dynamic chains, generated helpers or trace data. */
++      if (i && cs->entry_count && perf_pass_index == ~0u &&
++          !u_trace_submission_data && cmdbuf_count == vk_submit->command_buffer_count &&
++          cmd_buffers == reinterpret_cast<struct tu_cmd_buffer **>(vk_submit->command_buffers) &&
++          cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
++          cmd_buffers[i - 1]->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
++          cmd_buffer->state.suspend_resume == SR_NONE &&
++          cmd_buffers[i - 1]->state.suspend_resume == SR_NONE)
++         tu_darwin_primary_start(device, submit);
++#endif
+       submit_add_entries(device, submit, &dump_cmds, cs->entries,
+                          cs->entry_count);
+
+       if (u_trace_submission_data &&

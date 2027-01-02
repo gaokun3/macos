@@ -232,9 +232,88 @@ static int passes(id<MTLDevice> dev,id<MTLCommandQueue> queue,bool feedback) {
     puts("PASS 11796480 pixels");return 0;
 }
 
+// Cross the old metadata split and the native Flex access limit in one
+// command buffer. Every no-copy input contributes distinct bytes.
+static int wideImports(id<MTLDevice> dev,id<MTLCommandQueue> queue) {
+    constexpr size_t length=16384, stride=256;
+    for(unsigned count:{127u,128u,160u,161u,240u})@autoreleasepool {
+        auto output=[dev newBufferWithLength:stride*count options:MTLResourceStorageModeShared];
+        if(!output || !output.contents)return 130;
+        std::memset(output.contents,0,stride*count);
+        NSMutableArray<id<MTLBuffer>> *inputs=[NSMutableArray arrayWithCapacity:count];
+        for(unsigned i=0;i<count;i++) {
+            void *ptr=mmap(nullptr,length,PROT_READ|PROT_WRITE,MAP_ANON|MAP_PRIVATE,-1,0);
+            if(ptr==MAP_FAILED)return 131;
+            std::memset(ptr,int(i+1),stride);
+            auto input=[dev newBufferWithBytesNoCopy:ptr length:length options:MTLResourceStorageModeShared
+                                    deallocator:^(void *p,NSUInteger n){munmap(p,n);}];
+            if(!input || input.contents!=ptr)return 132;
+            [inputs addObject:input];
+        }
+        auto cb=[queue commandBuffer];
+        auto copy=[cb blitCommandEncoder];
+        for(unsigned i=0;i<count;i++)
+            [copy copyFromBuffer:inputs[i] sourceOffset:0 toBuffer:output destinationOffset:i*stride size:stride];
+        [copy endEncoding];
+        if(!finished(cb)){printf("rejected imports=%u\n",count);return 133;}
+        auto *p=static_cast<const uint8_t*>(output.contents);
+        for(unsigned j=0;j<stride*count;j++)if(p[j]!=j/stride+1)return 134;
+        printf("PASS imports=%u bytes=%zu\n",count,count*stride);
+    }
+    return 0;
+}
+
+// Enqueue in order, commit back to front. Releasing the first slot lets
+// Metal send the accumulated primaries to the queue together.
+static int queued(id<MTLDevice> dev,unsigned count) {
+    auto queue=[dev newCommandQueueWithMaxCommandBufferCount:count+2];
+    auto output=[dev newBufferWithLength:(count+1)*256 options:MTLResourceStorageModeShared];
+    if(!queue || !output || !output.contents)return 136;
+    std::memset(output.contents,0,(count+1)*256);
+    auto buffers=[NSMutableArray<id<MTLCommandBuffer>> arrayWithCapacity:count];
+    auto event=[dev newSharedEvent];
+    if(!event)return 137;
+    event.signaledValue=1;
+    for(unsigned i=0;i<count;i++){
+        auto cb=[queue commandBuffer];
+        if(!cb)return 138;
+        if(!i)[cb encodeWaitForEvent:event value:1];
+        auto blit=[cb blitCommandEncoder];
+        const uint8_t value=uint8_t(1+i%251);
+        [blit fillBuffer:output range:NSMakeRange(256*i,256) value:value];
+        [blit fillBuffer:output range:NSMakeRange(256*count,256) value:value];
+        [blit endEncoding];
+        if(i+1==count)[cb encodeSignalEvent:event value:2];
+        [cb enqueue];
+        [buffers addObject:cb];
+    }
+    for(unsigned i=count;i>0;i--)[buffers[i-1] commit];
+    for(id<MTLCommandBuffer> cb in buffers){
+        [cb waitUntilCompleted];
+        if(cb.error || cb.status!=MTLCommandBufferStatusCompleted){
+            NSLog(@"batch count %u refused %@",count,cb.error);return 139;
+        }
+    }
+    if(event.signaledValue!=2)return 140;
+    auto *data=static_cast<const uint8_t*>(output.contents);
+    for(unsigned i=0;i<(count+1)*256;i++){
+        unsigned k=std::min(i/256,count-1);
+        if(data[i]!=1+k%251){printf("wrong byte %u count=%u value=%u\n",i,count,data[i]);return 141;}
+    }
+    printf("PASS queued=%u checked=%u event=2\n",count,(count+1)*256);
+    return 0;
+}
+
 static int evaluate(id<MTLDevice> dev, const char *test) {
     id<MTLCommandQueue> q=[dev newCommandQueue];
     if (!q)return 5;
+    if(!strcmp(test,"queue-burst")) {
+        for(unsigned n:{33u,128u,129u,272u}) @autoreleasepool {
+            if(int rc=queued(dev,n))return rc;
+        }
+        return 0;
+    }
+    if(!strcmp(test,"wide"))return wideImports(dev,q);
     if(!strcmp(test,"passes") || !strcmp(test,"feedback"))
         return passes(dev,q,!strcmp(test,"feedback"));
     if(!strcmp(test,"caps"))return capabilities((id<CapabilityProbe>)dev);
@@ -549,7 +628,7 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
 int main(int argc,char **argv) {
     setbuf(stdout,nullptr);
     constexpr const char *modes[]={
-        "passes","feedback","caps","layers","readonly","ipc","ipc-child","pipeline","pages",
+        "queue-burst","wide","passes","feedback","caps","layers","readonly","ipc","ipc-child","pipeline","pages",
         "desktop","blit","route","events","surface","compile","compute","graphics","triangle"
     };
     if(argc!=2 || std::none_of(std::begin(modes),std::end(modes),

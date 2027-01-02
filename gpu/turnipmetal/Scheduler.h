@@ -186,6 +186,15 @@ public:
             api.wake.wait(guard,[&]{return count<capacity || !heads || lost() || stopping;});
         return !lost() && !stopping && count<capacity;
     }
+    // A conservative chunk wait must not stall the committing thread
+    // behind an earlier same-queue dependency still waiting in software.
+    bool canDrain(uint64_t handle) {
+        auto *q=state(handle);
+        if(!q || !api.isQueue(handle))return false;
+        bool ready=true;
+        core.eachPending([&](GpuJob *j){if(j->queue==&q->time)ready=false;});
+        return ready;
+    }
     bool busy() const {return count!=0;}
     uint64_t newest() const {return serial;}
     bool close(uint64_t h) {

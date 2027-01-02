@@ -48,9 +48,9 @@ def export(repo, rev, path):
 def prepare():
     native = tomllib.loads((ROOT / "pins/sources.lock.toml").read_text())["upstream"]["UniXNU/Adreno740"]
     # Immutable input tree; keep local edits out of the vendored sources.
-    patches = [CODE / name for name in ("a690.patch", "sdk27.patch", "packets.patch", "router.patch", "imports.patch")]
-    mesa_patches = [CODE / "color-pass.patch"]
-    stamp = hashlib.sha256(b"".join(f.read_bytes() for f in [*patches, *mesa_patches])).hexdigest()[:12]
+    patches = [CODE / name for name in ("a690.patch", "sdk27.patch", "packets.patch", "router.patch", "imports.patch", "batch.patch")]
+    mesa_patches = [CODE / "color-pass.patch", CODE / "primary.patch"]
+    stamp = hashlib.sha256(b"".join(f.read_bytes() for f in [*patches, *mesa_patches, CODE / "Batch.h"])).hexdigest()[:12]
     base = OUT / f"source-{REV[:10]}-{native['commit'][:10]}-{stamp}"
     if base.exists():
         return base
@@ -75,6 +75,7 @@ def prepare():
         run("git", "init", "-q", tm)
         for patch in patches:
             run("git", "-C", tm, "apply", patch)
+        shutil.copy2(CODE / "Batch.h", tm / "backend")
         darwin = mesa / "src/freedreno/vulkan/darwin"
         shutil.copytree(tm / "backend", darwin / "backend")
         shutil.copy2(tm / "gpu_abi.h", darwin / "backend")
@@ -164,7 +165,7 @@ def link_frontend(base, backend, compiler):
             "-c",CODE/"Bridge.cpp","-o",adapter)
         turnip_compiler.bundle(base,folder,md,objs,backend,local,shared,adapter,lib)
         shutil.copy2(app/"metal-app",folder/"metal-app")
-    for case in ("blit","compile","compute","graphics","triangle","surface","events","desktop","layers","passes","feedback"):
+    for case in ("blit","compile","compute","graphics","triangle","surface","events","desktop","layers","passes","feedback","wide","queue-burst"):
         out=subprocess.check_output(["./metal-app",case],cwd=app/"test",text=True,timeout=45)
         expected="Metal result "+case+"=0" if case in ("compile","graphics") else "PASS record-only"
         if expected not in out:

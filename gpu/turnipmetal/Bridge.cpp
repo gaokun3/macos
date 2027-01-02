@@ -269,7 +269,7 @@ bool connect(io_service_t accelerator) {
 const GpuInfo &info(){return client.info;}
 const GpuPage *page(){return &status;}
 
-kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) {
+kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m,bool partial) {
     std::unique_lock guard(lock);
     if ((n && !in) || (m && !out) || n>GpuMaxInput || status.lost) return kIOReturnBadArgument;
     if (method==GpuMethodBoCreate && n==sizeof(GpuBoCreate) && m==sizeof(GpuBoCreated))
@@ -347,11 +347,10 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
         if (!timelines.isQueue(header.queue))return kIOReturnBadArgument;
         const auto queueId=header.queue;
         [[maybe_unused]] const auto slot=timelines.find(queueId);
-        if(header.ibs>NativeAdrenoAbiMaxManifestFlexBuffers ||
-           header.surfaces>NativeAdrenoAbiMaxManifestFlexAccesses ||
-           header.ibs+header.surfaces>NativeAdrenoAbiMaxManifestFlexEntries ||
+        if(header.ibs>NativeAdrenoAbiMaxBuffers || (partial && (!header.ibs || header.signals)) ||
            n!=sizeof header+(size_t(header.ibs)+header.surfaces+header.waits+header.signals)*16)
             return kIOReturnBadArgument;
+        const bool flex=useFlex(header);
         auto *raw=static_cast<const uint8_t*>(in);
         size_t ibEnd=sizeof header+header.ibs*sizeof(GpuIb);
         GpuPoint points[GpuMaxInput/sizeof(GpuPoint)]{};
@@ -363,6 +362,12 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
             return scheduler.enqueue(guard,header,points,0,nullptr,0,0,
                                      *static_cast<GpuSubmitted*>(out),false);
         }
+        // A non-final chunk must finish before the backend can expose
+        // a refusal for a later chunk. Never wait here for a future signal
+        // that needs this same submitting thread to make progress.
+        if(partial && (!scheduler.canDrain(queueId) ||
+           (header.waits && timelines.ready(points,header.waits,false)!=Timelines::Ready)))
+            return kIOReturnNotReady;
         gkproof::Writes panel{};
         bool sharedWrite=false;
         const auto update=native.compositor?gktmUpdate():0;
@@ -414,7 +419,10 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
                 panel.note(exact?b.va:0,update);
             }
 #endif
-            std::memcpy(at,&access,sizeof access);at+=sizeof access;
+            if(flex){
+                std::memcpy(at,&access,sizeof access);
+                at+=sizeof access;
+            }
         }
         for (unsigned i=0;i<commands.buffer_count;++i){
             const auto &ib=commands.buffers[i];
@@ -435,25 +443,22 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
         std::fflush(stdout);
         std::_Exit(0);
 #elif defined(GKTM_SCHEDULER)
-        // The frontend reports IOSurfaces and no-copy page imports for each
-        // recording plus residency sets. Never claim a split metadata list.
-        constexpr unsigned limit=(GpuMaxInput-sizeof(GpuSubmit))/sizeof(GpuIb)/2;
-        if(header.surfaces && unsigned(header.surfaces)+header.waits+header.signals<=limit) {
+        // Every packet carries the original, unsplit import list.
+        if(flex) {
             meta.manifest_flags|=NativeAdrenoManifestFlagComplete;
             std::memcpy(manifest,&meta,sizeof meta);
         }
-        const bool flex=header.surfaces!=0;
         return scheduler.enqueue(guard,header,points,
             flex?NativeAdrenoMethodSubmitManifestFlex:NativeAdrenoMethodSubmit,
             flex?static_cast<const void*>(manifest):static_cast<const void*>(&commands),
             flex?size_t(at-manifest):sizeof commands,
-            header.waits || header.signals ? 0 : panel.target(),*static_cast<GpuSubmitted*>(out),
-            native.compositor && sharedWrite,update);
+            partial || !flex || header.waits || header.signals ? 0 : panel.target(),*static_cast<GpuSubmitted*>(out),
+            partial || (native.compositor && sharedWrite),update);
 #elif defined(GKTM_SUBMIT)
         NativeAdrenoAbiSubmitReply reply{};
         std::atomic_thread_fence(std::memory_order_seq_cst);
         const auto begin=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        auto rc=header.surfaces ?
+        auto rc=flex ?
             rpc(NativeAdrenoMethodSubmitManifestFlex,manifest,size_t(at-manifest),&reply,sizeof reply) :
             rpc(NativeAdrenoMethodSubmit,&commands,sizeof commands,&reply,sizeof reply);
         if (rc || !reply.fence) {
