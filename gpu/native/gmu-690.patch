@@ -13,7 +13,7 @@
  typedef enum {
      A650GmuSuccess, A650GmuArgument, A650GmuFirmware, A650GmuBusy, A650GmuIoError, A650GmuStateMismatch, A650GmuTimeout,
      A650GmuClockError, A650GmuPoisoned, A650GmuFault, A650GmuProtocolError
-@@ -39,7 +39,7 @@
+@@ -39,13 +39,14 @@
  typedef struct {volatile uint32_t *cpu; size_t bytes; uint64_t iova;} A650GmuMemory;
  typedef struct {
      uint32_t chip_id;
@@ -22,7 +22,14 @@
      A650GmuMemory icache, dummy, log, hfi;            /* a6xx_gmu_init for the a650: 0x4000, 0x60000000, then any */
      unsigned poll_budget;                              /* polls of 100 us, each poll also stopped at 10 ms */
  } A650GmuConfig;
-@@ -77,20 +77,13 @@
+ typedef struct {
+     A650GmuIo io; A650GmuServices services; AdrenoHfi hfi;
+     uint32_t poisoned, boot_attempted;
++    uint32_t rscc_stopped; /* verified stop from this driver's own GPU suspend */
+     AdrenoHfiStartup startup;
+ } A650GmuDevice;
+ typedef struct {
+@@ -77,20 +78,13 @@
   * a6xx_hfi_set_freq sends GX_BW_PERF_VOTE {ack_type 1 (blocking), perf_index, bandwidth 0}; hw_init's
   * a6xx_gmu_set_oob(GMU_OOB_GPU_SET) sets HOST2GMU bit 30 and waits for GMU2HOST bit 31 (100 us apart, 10 ms), then clears it.
   * GX is on when SPTPRAC_PWR_CLK_STATUS shows neither GX_HM_GDSC_POWER_OFF (bit 6) nor GX_HM_CLK_OFF (bit 7)
@@ -56,22 +63,99 @@
          c->hfi.bytes != 0x4000) return A650GmuArgument;
      return A650GmuSuccess;
  }
-@@ -174,12 +174,12 @@
-     for (unsigned i = 0; i < sizeof rsc / sizeof rsc[0]; ++i)
-         if (write32(d, rsc[i].window, rsc[i].dword, rsc[i].value, r)) {status = A650GmuIoError; goto failed;}
-     if (d->io.barrier(d->io.cookie)) {status = A650GmuIoError; goto failed;}
+@@ -143,10 +143,24 @@
+     if (core_read(d, GMU_CM3_SYSRESET, &value, r)) return A650GmuIoError;
+     if (value != 1) return A650GmuBusy;
+     r->reset_verified = 1;
+-    if (read32(d, A650GmuRscc, RSCC_SEQ_BUSY_DRV0, &value, r)) return A650GmuIoError;
+-    if (value) return A650GmuBusy;
++    /* At initial power-on there must be no running sequencer before
++     * programming its tables. After verified slumber, BUSY can remain
++     * asserted until the WAKE request. Phase 3 waits for both the
++     * acknowledgement and SEQ_BUSY == 0 before touching firmware memory. */
++    if (!d->rscc_stopped) {
++        if (read32(d, A650GmuRscc, RSCC_SEQ_BUSY_DRV0, &value, r)) return A650GmuIoError;
++        if (value) return A650GmuBusy;
++    }
+     if (core_read(d, GMU_HFI_CTRL_STATUS, &value, r)) return A650GmuIoError;
+-    if (value & 1) return A650GmuStateMismatch;
++    r->hfi_status = value;
++    if (d->rscc_stopped) {
++        /* A retained CX domain can still expose the previous CTRL_STATUS.
++         * Require CM3 reset and the actual stop acknowledgement. The old
++         * ready bit cannot complete startup: phase 4 initializes empty HFI
++         * queues and the caller requires all four new protocol replies. */
++        if (read32(d, A650GmuRscc, RSCC_RSC_STATUS0_DRV0, &value, r)) return A650GmuIoError;
++        if (!(value & (1u << 16))) return A650GmuStateMismatch;
++    } else if (value & 1) return A650GmuStateMismatch;
+     /* Phase 2: a6xx_gmu_resume's interrupt clear and mask (GMU2HOST cleared too, so a stale bit cannot read as a CM3
+      * fault), then a6xx_gmu_rpmh_init for the a650 and a6xx_rpmh_stop. */
+     r->phase = 2;
+@@ -155,33 +169,37 @@
+         core_write(d, GMU_GMU2HOST_INTR_CLR, ~0u, r) || d->io.barrier(d->io.cookie)) {status = A650GmuIoError; goto failed;}
+     status = check_faults(d, r);
+     if (status != A650GmuSuccess) goto failed;
+-    static const struct {unsigned window; uint32_t dword, value;} rsc[] = {
+-        {A650GmuRscc, RSCC_RSC_STATUS0_DRV0, 1u << 24},                 /* disable SDE clock gating */
+-        {A650GmuRscc, RSCC_PDC_SLAVE_ID_DRV0, 1},
+-        {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_DATA, 0}, {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_ADDR, 0},
+-        {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_DATA + 2, 0}, {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_ADDR + 2, 0},
+-        {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_DATA + 4, 0x80000000u}, {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_ADDR + 4, 0},
+-        {A650GmuRscc, RSCC_OVERRIDE_START_ADDR, 0},
+-        {A650GmuRscc, RSCC_PDC_SEQ_START_ADDR, 0x4520},
+-        {A650GmuRscc, RSCC_PDC_MATCH_VALUE_LO, 0x4510}, {A650GmuRscc, RSCC_PDC_MATCH_VALUE_HI, 0x4514},
+-        /* the a650 family's RSC sequencer microcode for sleep and wake-up */
+-        {A650GmuRscc, RSCC_SEQ_MEM_0_DRV0, 0xeaaae5a0u}, {A650GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 1, 0xe1a1ebabu},
+-        {A650GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 2, 0xa2e0a581u}, {A650GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 3, 0xecac82e2u},
+-        {A650GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 4, 0x0020edadu},
+-        /* pdc_in_aop: the PDC sequence and its TCS commands belong to the AOP; only start and enable it */
+-        {A650GmuPdc, PDC_GPU_SEQ_START_ADDR, 0}, {A650GmuPdc, PDC_GPU_ENABLE_PDC, 0x80000001u},
+-    };
+-    for (unsigned i = 0; i < sizeof rsc / sizeof rsc[0]; ++i)
+-        if (write32(d, rsc[i].window, rsc[i].dword, rsc[i].value, r)) {status = A650GmuIoError; goto failed;}
+-    if (d->io.barrier(d->io.cookie)) {status = A650GmuIoError; goto failed;}
 -    /* a6xx_rpmh_stop: Linux reports a timeout here and goes on; so does this. */
-+    /* a6xx_rpmh_stop: do not wake an unconfirmed sequencer. */
-     if (core_write(d, GMU_RSCC_CONTROL_REQ, 1, r)) {status = A650GmuIoError; goto failed;}
-     {
-         A650GmuStatus stop = poll(d, A650GmuRscc, RSCC_RSC_STATUS0_DRV0, 1u << 16, 1u << 16, c->poll_budget, 0, &value, r);
+-    if (core_write(d, GMU_RSCC_CONTROL_REQ, 1, r)) {status = A650GmuIoError; goto failed;}
+-    {
+-        A650GmuStatus stop = poll(d, A650GmuRscc, RSCC_RSC_STATUS0_DRV0, 1u << 16, 1u << 16, c->poll_budget, 0, &value, r);
 -        if (stop == A650GmuIoError || stop == A650GmuClockError) {status = stop; goto failed;}
-         r->rsc_stop_status = stop;
-+        if (stop != A650GmuSuccess) {status = stop; goto failed;}
+-        r->rsc_stop_status = stop;
++    /* A6xx resume starts the already-programmed sequencer once. Do not
++     * rewrite its sequences or issue a second STOP after slumber. */
++    if (!d->rscc_stopped) {
++        static const struct {unsigned window; uint32_t dword, value;} rsc[] = {
++            {A650GmuRscc, RSCC_RSC_STATUS0_DRV0, 1u << 24},                 /* disable SDE clock gating */
++            {A650GmuRscc, RSCC_PDC_SLAVE_ID_DRV0, 1},
++            {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_DATA, 0}, {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_ADDR, 0},
++            {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_DATA + 2, 0}, {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_ADDR + 2, 0},
++            {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_DATA + 4, 0x80000000u}, {A650GmuRscc, RSCC_HIDDEN_TCS_CMD0_ADDR + 4, 0},
++            {A650GmuRscc, RSCC_OVERRIDE_START_ADDR, 0},
++            {A650GmuRscc, RSCC_PDC_SEQ_START_ADDR, 0x4520},
++            {A650GmuRscc, RSCC_PDC_MATCH_VALUE_LO, 0x4510}, {A650GmuRscc, RSCC_PDC_MATCH_VALUE_HI, 0x4514},
++            /* the a650 family's RSC sequencer microcode for sleep and wake-up */
++            {A650GmuRscc, RSCC_SEQ_MEM_0_DRV0, 0xeaaae5a0u}, {A650GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 1, 0xe1a1ebabu},
++            {A650GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 2, 0xa2e0a581u}, {A650GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 3, 0xecac82e2u},
++            {A650GmuRscc, RSCC_SEQ_MEM_0_DRV0 + 4, 0x0020edadu},
++            /* pdc_in_aop: the PDC sequence and its TCS commands belong to the AOP; only start and enable it */
++            {A650GmuPdc, PDC_GPU_SEQ_START_ADDR, 0}, {A650GmuPdc, PDC_GPU_ENABLE_PDC, 0x80000001u},
++        };
++        for (unsigned i = 0; i < sizeof rsc / sizeof rsc[0]; ++i)
++            if (write32(d, rsc[i].window, rsc[i].dword, rsc[i].value, r)) {status = A650GmuIoError; goto failed;}
++        if (d->io.barrier(d->io.cookie)) {status = A650GmuIoError; goto failed;}
++        /* a6xx_rpmh_stop: do not wake an unconfirmed sequencer. */
++        if (core_write(d, GMU_RSCC_CONTROL_REQ, 1, r)) {status = A650GmuIoError; goto failed;}
++        {
++            A650GmuStatus stop = poll(d, A650GmuRscc, RSCC_RSC_STATUS0_DRV0, 1u << 16, 1u << 16, c->poll_budget, 0, &value, r);
++            r->rsc_stop_status = stop;
++            if (stop != A650GmuSuccess) {status = stop; goto failed;}
++        }
++        if (core_write(d, GMU_RSCC_CONTROL_REQ, 0, r)) {status = A650GmuIoError; goto failed;}
      }
-     if (core_write(d, GMU_RSCC_CONTROL_REQ, 0, r)) {status = A650GmuIoError; goto failed;}
+-    if (core_write(d, GMU_RSCC_CONTROL_REQ, 0, r)) {status = A650GmuIoError; goto failed;}
      /* Phase 3, a6xx_gmu_fw_start (cold): the FAL interfaces, register retention, the RSC wake-up. */
-@@ -325,29 +325,26 @@
+     r->phase = 3;
+     if (core_write(d, GMU_CX_FALNEXT_INTF, 1, r) || core_write(d, GMU_CX_FAL_INTF, 1, r) || core_write(d, GMU_GENERAL_7, 1, r) ||
+@@ -325,29 +343,26 @@
  #define OOB_GPU_SET_REQUEST 30
  #define OOB_GPU_SET_ACK 31
  static int hfi_wait(void *cookie) {A650GmuDevice *d = cookie; return d->services.wait_us(d->services.cookie, 100);}
@@ -106,7 +190,7 @@
          if (r->oob_info & (1u << OOB_GPU_SET_ACK)) {status = A650GmuSuccess; break;}
          if (d->services.wait_us(d->services.cookie, 100)) return A650GmuClockError;
      }
-@@ -357,40 +354,3 @@
+@@ -357,40 +372,3 @@
      if (status == A650GmuSuccess && !r->gx_on) status = A650GmuStateMismatch;
      return status;
  }

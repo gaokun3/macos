@@ -131,8 +131,10 @@ static bool up(Desktop &s,NativeAdrenoVm *lost) {
     enter(Restoring);
     const auto root=s.vm.ttbr0();
     uint64_t actual=0;
-    if(!root || gaokun_write_ttbr0(root) || gaokun_read_ttbr0(&actual) ||
-       actual!=root || s.vm.invalidateTlb() || !restartGmu(d))return fail(11);
+    if(!root || gaokun_write_ttbr0(root))return fail(111);
+    if(gaokun_read_ttbr0(&actual) || actual!=root)return fail(112);
+    if(s.vm.invalidateTlb())return fail(113);
+    if(!restartGmu(d))return fail(114);
     auto ops=runtimeCp(p);
     auto &gx=p.io[7];
     if(lost) {

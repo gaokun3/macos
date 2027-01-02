@@ -203,19 +203,37 @@ Failure halt(Device &d, Failure f, int code = 0) {
 // RPMh sleep retains the host's CX clocks, interconnect votes, stream
 // ownership and firmware buffers. Never replay the cold lease acquisition.
 bool restartGmu(Device &d);
+extern "C" void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
 bool restartGmu(Device &d) {
-    if (health(d) || d.step != Step::Gmu || observe(d)) return false;
+    // down() has verified the RSC stop with CX still held. This is a
+    // firmware reload, not the initial acquisition of RSC and PDC.
+    if (health(d) || d.step != Step::Gmu || !d.gmu.startup.completed ||
+        d.gx.gx_on || observe(d)) {
+        gaokun_gpu_log("GPU resume preflight step=%u detail=%d",unsigned(d.step),d.detail);
+        return false;
+    }
     d.gmu = {};
+    d.gmu.rscc_stopped = 1;
     d.gmu.io = {&d, {bytes[0], bytes[1], bytes[2]}, readGmu, writeGmu, barrier};
     d.gmu.services = {&d, nowUs, waitUs};
     const A690GmuStartupLimits limits = {1000, 100, 100000, 400000};
-    if (A690GmuColdStart(&d.gmu,&d.conf,&d.hfi,&limits,&d.start) ||
-        !d.gmu.startup.completed || d.start.protocol.published_commands != 4 ||
-        observe(d)) return false;
+    const auto rc=A690GmuColdStart(&d.gmu,&d.conf,&d.hfi,&limits,&d.start);
+    constexpr unsigned expected = (1 << AdrenoHfiStagePerformance) | (1 << AdrenoHfiStageBandwidth) |
+                                  (1 << AdrenoHfiStageCoreStart) | (1 << AdrenoHfiStageStart);
+    const auto &r=d.start.load;
+    gaokun_gpu_log("GPU resume GMU rc=%u phase=%u reset=%u ack=%x init=%x hfi=%x protocol=%u replies=%x detail=%d",
+                   unsigned(rc),r.phase,r.reset_verified,r.rscc_ack,r.firmware_init_result,r.hfi_status,
+                   unsigned(d.start.protocol_status),d.start.protocol.acknowledged_stages,d.detail);
+    if (rc || !d.gmu.startup.completed || d.start.protocol.published_commands != 4 ||
+        d.start.protocol.acknowledged_stages!=expected || observe(d))return false;
     d.step = Step::Gx;
     Clocks clocks{d};
-    if (A690GmuPowerGx(&d.gmu,1,&d.gx) || !d.gx.gx_on ||
-        clocks.adreno_gpucc_gx_clk_enable() || health(d) || observe(d)) return false;
+    const auto gx=A690GmuPowerGx(&d.gmu,1,&d.gx);
+    if (gx || !d.gx.gx_on || clocks.adreno_gpucc_gx_clk_enable() || health(d) || observe(d)) {
+        gaokun_gpu_log("GPU resume GX rc=%u vote=%u on=%u detail=%d",
+                       unsigned(gx),d.gx.vote_status,d.gx.gx_on,d.detail);
+        return false;
+    }
     d.step = Step::GxReady;
     return true;
 }

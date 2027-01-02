@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 import sys
 import unittest
+import tempfile
+import subprocess
 from pathlib import Path
 from unittest import mock
 
@@ -11,6 +13,44 @@ BASE = "gaokun-nm=6 gpu-ttbr=2"
 
 
 class TestGpuWave4Options(unittest.TestCase):
+    def test_profiles_require_both_boot_argument_and_telemetry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kernel = Path(folder) / "gpu"
+            for knob, marker in ((dp.GPU_PREEMPT, "GaokunPreemptActive"),
+                                 (dp.GPU_RESET, "GaokunGpuResetMode"),
+                                 (dp.GPU_PM, "GaokunGpuSleepMode")):
+                opt = {knob: "1"}
+                for partial in (knob, marker):
+                    kernel.write_bytes(partial.encode() + b"\0")
+                    with self.assertRaises(ValueError):
+                        dp.validate_gpu_options(opt, kernel)
+                kernel.write_bytes((knob + "\0" + marker + "\0").encode())
+                dp.validate_gpu_options(opt, kernel)
+
+    def test_priority_pool_is_in_the_entry_build(self):
+        root = Path(__file__).resolve().parents[1]
+        code = (root / "board/gaokun3/package/GaokunEntry.cpp").read_text()
+        part = code.split("size_t commandSize = commandBytes;", 1)[1].split("if (!heap.take", 1)[0]
+        self.assertIn("priority::bytes", part)
+        self.assertIn("#if GK3_DEVICE", part)
+        self.assertNotIn("#if GK3_MAIN", part)
+
+    def test_resume_requires_confirmed_stop(self):
+        import platform_a690 as platform
+        if not (platform.KIT / "AdrenoHfi.c").is_file():
+            self.skipTest("pinned Adreno kit unavailable")
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as folder:
+            gen = Path(folder)
+            platform.port(gen)
+            test = gen / "gmu-test"
+            subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
+                            "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            "-I", gen, "-I", platform.KIT, gen / "A690Gmu.c",
+                            *sorted(platform.KIT.glob("Adreno*.c")),
+                            root / "tests/gaokun_gmu_resume.c", "-o", test], check=True)
+            subprocess.run([test, root / "firmware/a660_gmu.bin"], check=True)
+
     def test_preempt_requires_explicit_ifpc_off(self):
         with mock.patch.object(dp.release_os, "ACTIVE", True):
             # Omitted gk-ifpc -> rejected (default IFPC is 1)
