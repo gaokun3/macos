@@ -187,8 +187,9 @@ static void dpObserveRetime(bool rollback,const GaokunDp::RetimeAttempt &a) {
     }
     dpStamp(rollback,a);
     if (a.error || a.stage==GaokunDp::RetimeStage::Running)
-        IOLog("GK3DP-R42c: rollback=%u stage=%u rc=%d detail=%u rate=%u idle=%u\n",
-              unsigned(rollback),unsigned(a.stage),a.error,a.detail,a.rate,unsigned(a.idle));
+        IOLog("GK3DP-R42c: rollback=%u stage=%u rc=%d detail=%u rate=%u idle=%u idle_result=%u\n",
+              unsigned(rollback),unsigned(a.stage),a.error,a.detail,a.rate,
+              unsigned(a.idle==GaokunDp::DpIdleResult::Confirmed),unsigned(a.idle));
 }
 
 static uint32_t gDpCompleted = 0;
@@ -1819,12 +1820,14 @@ SYSCTL_PROC(_kern, OID_AUTO, gaokun_dp_run, CTLTYPE_INT | CTLFLAG_RW,
             nullptr,0,sysctlDpRun,"I","DP manual 0 cancel 1 AUX 2 TPG 3 DPU 4 Desktop 5 QHD-solid 6 QHD-band 7 QHD-preview 8 QHD-scaled 9 R38-safe720 10 QHD-native 11 reserve-WC 12 R38-sysmem12 13 SMMU-cmp 14 R38-lowalloc 15 R38-low12 16 CB4-S1 17 R38-fullsys");
 static int sysctlDpSwitch SYSCTL_HANDLER_ARGS {
     (void)oidp; (void)arg1; (void)arg2;
-    char msg[640] = {};
+    char msg[768] = {};
     const auto r=__atomic_load_n(&gDpLatest,__ATOMIC_ACQUIRE);
     const auto lane=__atomic_load_n(&gDpPorts[dpIndex(r)].lane,__ATOMIC_ACQUIRE);
     const char *name=lane==kLaneUsb?"usb":lane==kLaneVideo?"dp":
         lane==kLaneUsbPreparing?"transition":lane==kLaneIdle?"idle":"fault";
-    snprintf(msg,sizeof(msg),"R42c step=%u mode=%u phase=%u mux=%u hpd=%u aux_ok=%u enabled=%u lane=%s parked=%u route=%u parks=%u resumes=%u errors=%u live_mode=%u first_dp_ms=%u wc=%u port=%u c0=0x%x c1=0x%x c1_ready=%u fb_cap=%u fb_tries=%u full_rc=%d fb_rc=%d retime_seq=%u retime_stage=%u retime_rc=%d detail=%u rate=%u idle=%u undo_stage=%u undo_rc=%d undo_detail=%u undo_rate=%u rescue_route=%u\n",
+    const auto stage=__atomic_load_n(&gSwitchAttempt[0].stage,__ATOMIC_ACQUIRE);
+    const auto idle=__atomic_load_n(&gSwitchAttempt[0].idle,__ATOMIC_RELAXED);
+    snprintf(msg,sizeof(msg),"R42c step=%u mode=%u phase=%u mux=%u hpd=%u aux_ok=%u enabled=%u lane=%s parked=%u route=%u parks=%u resumes=%u errors=%u live_mode=%u first_dp_ms=%u wc=%u port=%u c0=0x%x c1=0x%x c1_ready=%u fb_cap=%u fb_tries=%u full_rc=%d fb_rc=%d retime_seq=%u retime_stage=%u retime_rc=%d detail=%u rate=%u idle=%u undo_stage=%u undo_rc=%d undo_detail=%u undo_rate=%u rescue_route=%u idle_result=%u undo_idle_result=%u\n",
              __atomic_load_n(&gDpSubstep,__ATOMIC_ACQUIRE),dpMode(r),__atomic_load_n(&gDpPhase,__ATOMIC_ACQUIRE),(r>>2)&3u,(r>>8)&1u,
              unsigned(r && __atomic_load_n(&gDpAuxPassed,__ATOMIC_ACQUIRE)==r),
              __atomic_load_n(&gDpSwitchEnabled,__ATOMIC_ACQUIRE),name,
@@ -1841,16 +1844,17 @@ static int sysctlDpSwitch SYSCTL_HANDLER_ARGS {
              __atomic_load_n(&gFullError,__ATOMIC_RELAXED),
              __atomic_load_n(&gNativeError,__ATOMIC_RELAXED),
              __atomic_load_n(&gRetimeSerial,__ATOMIC_RELAXED),
-             __atomic_load_n(&gSwitchAttempt[0].stage,__ATOMIC_ACQUIRE),
+             stage,
              __atomic_load_n(&gSwitchAttempt[0].rc,__ATOMIC_RELAXED),
              __atomic_load_n(&gSwitchAttempt[0].detail,__ATOMIC_RELAXED),
              __atomic_load_n(&gSwitchAttempt[0].rate,__ATOMIC_RELAXED),
-             __atomic_load_n(&gSwitchAttempt[0].idle,__ATOMIC_RELAXED),
+             unsigned(idle==unsigned(GaokunDp::DpIdleResult::Confirmed)),
              __atomic_load_n(&gSwitchAttempt[1].stage,__ATOMIC_ACQUIRE),
              __atomic_load_n(&gSwitchAttempt[1].rc,__ATOMIC_RELAXED),
              __atomic_load_n(&gSwitchAttempt[1].detail,__ATOMIC_RELAXED),
              __atomic_load_n(&gSwitchAttempt[1].rate,__ATOMIC_RELAXED),
-             __atomic_load_n(&gRetimeRescueRoute,__ATOMIC_RELAXED));
+             __atomic_load_n(&gRetimeRescueRoute,__ATOMIC_RELAXED),idle,
+             __atomic_load_n(&gSwitchAttempt[1].idle,__ATOMIC_RELAXED));
     return SYSCTL_OUT(req,msg,strlen(msg)+1u);
 }
 SYSCTL_PROC(_kern, OID_AUTO, gaokun_dp_switch,

@@ -76,7 +76,7 @@ struct RetimeAttempt {
     RetimeStage stage=RetimeStage::None;
     int32_t error=0;
     uint32_t detail=0, rate=0;
-    bool idle=false;
+    DpIdleResult idle=DpIdleResult::NotRequested;
 };
 using RetimeObserve=void (*)(bool rollback,const RetimeAttempt &attempt);
 
@@ -115,8 +115,9 @@ class DpRetimer {
         const auto err=pipe_.stop();
         if (err!=DpDpuError::Ok) return fail(int32_t(err),pipe_.stopStage());
         mark(RetimeStage::Idle);
-        stream_.stop();
-        attempt().idle=stream_.idleConfirmed();
+        // Record only this attempt. A failed training pass can leave the
+        // stream stopped and the previous drain's acknowledgement latched.
+        attempt().idle=stream_.stop();
         if (link_) {
             if (!here()) return false;
             mark(RetimeStage::LinkOff);

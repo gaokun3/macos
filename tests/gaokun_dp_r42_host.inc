@@ -30,6 +30,8 @@ struct R42Bus {
     MockLinkHw link;
     const DpPortMap &port;
     int pixelFailures=0;
+    bool dropIdle=false, invalidIdle=false, pollingIdle=false;
+    unsigned idleReads=0;
     MockDpAuxDevice *sink=nullptr;
     unsigned gatedAccess=0;
     uint32_t translatedAux(uint32_t a) const {
@@ -46,6 +48,10 @@ struct R42Bus {
     static uint32_t read(void *ctx,uint32_t a) {
         auto &b=*static_cast<R42Bus *>(ctx);
         b.checkClock(a);
+        if (a==b.port.dpAhbBase+kDpAhbIntrStatus2 && b.pollingIdle) {
+            ++b.idleReads;
+            if (b.invalidIdle) return kMmioReadInvalid;
+        }
         if (const uint32_t aa=b.translatedAux(a)) return b.sink->read32(aa);
         if (a>=0x0ae01000u && a<0x0ae6f000u) return b.dpu.read32(a);
         if (a==0x0af00000u+b.port.dispccPixel0CmdRcg+4u && b.pixelFailures) {
@@ -59,15 +65,20 @@ struct R42Bus {
         if (a>=0x0ae01000u && a<0x0ae6f000u) {b.dpu.write32(a,v); return;}
         b.checkClock(a);
         if (const uint32_t aa=b.translatedAux(a)) {b.sink->write32(aa,v);return;}
-        b.link.write32(a,v);
         const auto l=b.port.dpLinkBase;
         const auto irq=b.port.dpAhbBase+kDpAhbIntrStatus2;
+        if (a==irq) {
+            // Status triplets: writing the ACK bit clears only its latch.
+            b.link.regs[irq]&=~((v>>1)&9u);
+            return;
+        }
+        b.link.write32(a,v);
         if (a==l+kDpLinkStateCtrl) {
             b.link.regs[l+kDpLinkMainlinkReady]=v?0xffu:0u;
             if (v&0x80u) b.link.regs[irq]|=1u;
-            if (v&0x100u) b.link.regs[irq]|=8u;
+            b.pollingIdle=(v&0x100u)!=0;
+            if (b.pollingIdle && !b.dropIdle) b.link.regs[irq]|=8u;
         }
-        if (a==irq && (v&2u)) b.link.regs[irq]&=~1u;
     }
     static void delay(void *ctx,uint32_t us) {
         auto &b=*static_cast<R42Bus *>(ctx);
@@ -229,6 +240,26 @@ static void testLiveModes() {
     auto invalid=r42Edid(false);invalid.info.modeCount=255u;
     CHECK(!dpFindFhd60(invalid,f));
     for (const DpPortMap *port:{&kDpPortC0,&kDpPortC1}) {
+        {
+            R42Rig stale(*port);
+            stale.hw.link.regs[port->dpAhbBase+kDpAhbIntrStatus2]|=8u;
+            stale.hw.dropIdle=true;
+            CHECK_EQ(stale.changer.change(stale.q,stale.f),RetimeResult::Ok);
+            CHECK_EQ(stale.changer.forward().idle,DpIdleResult::Timeout);
+            CHECK_EQ(stale.hw.idleReads,301u);
+            stale.hw.dropIdle=false;
+            stale.hw.invalidIdle=true;
+            CHECK_EQ(stale.changer.change(stale.f,stale.q),RetimeResult::Ok);
+            CHECK_EQ(stale.changer.forward().idle,DpIdleResult::InvalidRead);
+            CHECK_EQ(stale.hw.idleReads,302u);
+            stale.hw.invalidIdle=false;
+            stale.hw.pixelFailures=1;
+            CHECK_EQ(stale.changer.change(stale.q,stale.f),RetimeResult::Restored);
+            CHECK_EQ(stale.changer.forward().idle,DpIdleResult::Confirmed);
+            // A pixel clock failure never armed the next video stream.
+            CHECK_EQ(stale.changer.restore().idle,DpIdleResult::NotRequested);
+            CHECK_EQ(stale.hw.idleReads,303u);
+        }
         R42Rig rig(*port,port->port!=0u);
         rig.geometry(rig.q);
         const auto &e=rig.edid;

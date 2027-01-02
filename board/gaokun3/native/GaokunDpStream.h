@@ -30,6 +30,12 @@
 
 namespace GaokunDp {
 
+// Stable diagnostic values for kern.gaokun_dp_switch. An already stopped
+// stream performs no new poll when a failed mode change is rolled back.
+enum class DpIdleResult : uint8_t {
+    NotRequested = 0, Confirmed = 1, Timeout = 2, InvalidRead = 3
+};
+
 enum class DpStreamError : int32_t {
     Ok = 0,
     BadMode = 1,
@@ -103,12 +109,12 @@ public:
 
     // PUSH_IDLE (optional, best-effort), disable PIXEL0 branch if we enabled
     // it. Does not touch link clocks/QMP.
-    void stop();
+    DpIdleResult stop();
     // DP PUSH_IDLE only. Keeps PIXEL0 running so an encoder/TPG timing engine
     // can be disabled afterward without touching unclocked P0/DPU registers;
     // call stop() after that to drop our PIXEL0 branch.
-    void pushIdle();
-    bool idleConfirmed() const { return idleConfirmed_; }
+    DpIdleResult pushIdle();
+    bool idleConfirmed() const { return idleResult_ == DpIdleResult::Confirmed; }
 
     bool pixelClockOn() const { return pixelOn_; }
     uint32_t lastStep() const { return lastStep_; }
@@ -123,7 +129,7 @@ private:
     MmioBus bus_{};
     const DpPortMap &port_;
     DpCtrl &ctrl_;
-    bool idleSent_ = false, idleConfirmed_ = false;
+    DpIdleResult idleResult_ = DpIdleResult::NotRequested;
     bool pixelOn_ = false;
     bool pixelWasOn_ = false;
     uint32_t pixelRateKbps_ = 0;

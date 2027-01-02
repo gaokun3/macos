@@ -370,7 +370,7 @@ DpStreamError DpStream::program(const DpDisplayMode &mode, uint32_t rateKbps,
     rwWrite(port_.dpLinkBase, kDpLinkTu, r.tuSizeMinus1);
     rwWrite(port_.dpLinkBase, kDpLinkValidBoundary2, r.validBoundary2);
 
-    idleSent_=idleConfirmed_=false;
+    idleResult_ = DpIdleResult::NotRequested;
     // 11. Clear a stale READY_FOR_VIDEO latched bit, then SEND_VIDEO + wait.
     bus_.write32(bus_.ctx, port_.dpAhbBase + kDpAhbIntrStatus2, 1u << 1);
     if (!ctrl_.sendVideo()) {
@@ -387,9 +387,9 @@ DpStreamError DpStream::program(const DpDisplayMode &mode, uint32_t rateKbps,
     return DpStreamError::Ok;
 }
 
-void DpStream::pushIdle() {
-    if (idleSent_) return;
-    idleSent_=true;
+DpIdleResult DpStream::pushIdle() {
+    if (idleResult_ != DpIdleResult::NotRequested) return DpIdleResult::NotRequested;
+    idleResult_ = DpIdleResult::Timeout;
     // Linux msm_dp_ctrl_push_idle waits for IDLE_PATTERN_SENT (30ms).
     // Poll its raw latch, acknowledging only this event, before PIXEL0 off.
     const uint32_t status=port_.dpAhbBase+kDpAhbIntrStatus2;
@@ -398,20 +398,25 @@ void DpStream::pushIdle() {
     rwWrite(port_.dpLinkBase, kDpLinkStateCtrl, 0x100u);
     for (unsigned i=0;i<=300;++i) {
         uint32_t v=bus_.read32(bus_.ctx,status);
-        if (v==kMmioReadInvalid) break;
+        if (v==kMmioReadInvalid) {
+            idleResult_ = DpIdleResult::InvalidRead;
+            break;
+        }
         if (v&sent) {
             bus_.write32(bus_.ctx,status,sent<<1);
-            idleConfirmed_=true;
+            idleResult_ = DpIdleResult::Confirmed;
             break;
         }
         if (i<300) bus_.delayUs(bus_.ctx,100u);
     }
+    return idleResult_;
 }
 
-void DpStream::stop() {
+DpIdleResult DpStream::stop() {
     // Best-effort PUSH_IDLE then release the pixel branch if we enabled it.
-    pushIdle();
+    const auto result = pushIdle();
     disablePixelClock();
+    return result;
 }
 
 } // namespace GaokunDp
