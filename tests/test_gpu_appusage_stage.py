@@ -110,6 +110,9 @@ public:
     uint32_t retiredCount = 0u;
 
     bool poisoned() const { return false; }
+    bool resetLost_ = false;
+    bool resetLost() const { return resetLost_; }
+    void markResetLost() { resetLost_=true; }
     uint64_t ttbr0() const { return tableVal; }
     uint64_t table() const { return tableVal; }
     uint64_t nextHandle() const { return nextH; }
@@ -175,6 +178,7 @@ extern "C" void gaokun_publish_window(bool) {}
 extern "C" unsigned gk_display_submit = 0u;
 extern "C" void gaokun_frame_trace_submit(uint32_t) {}
 extern "C" void gaokun_dcvs_notify_submit(void) {}
+bool gaokun_gpu_recovery() {return false;}
 static uint64_t gFaultCount = 0;
 extern "C" void gaokun_gpu_note_fault(void) { ++gFaultCount; }
 namespace gkcache {
@@ -388,10 +392,10 @@ class TestGpuAppUsageStage(unittest.TestCase):
         import desktop_gpu
 
         with tempfile.TemporaryDirectory() as tmp:
-            ring = Path(tmp)
-            # desktop_gpu.core() instruments NativeAdrenoRing.cpp already copied by kernel_board.py.
-            shutil.copyfile(src740 / "NativeAdrenoRing.cpp", ring / "NativeAdrenoRing.cpp")
-            shutil.copyfile(src740 / "NativeAdrenoRing.h", ring / "NativeAdrenoRing.h")
+            # As in kernel_board, apply the A6xx ring port before instrumentation.
+            import native
+            ring = Path(tmp) / "Adreno690"
+            native.patch(ring)
             with mock.patch.dict(os.environ, {"GK3_BUILD_KIND": "stable"}, clear=False):
                 outs = desktop_gpu.core(ring)
             self.assertTrue(any(p.name == "NativeAdrenoPublish.cpp" for p in outs))

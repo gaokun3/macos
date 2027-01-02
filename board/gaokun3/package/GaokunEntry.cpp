@@ -108,7 +108,7 @@ struct Resident {
         using namespace gaokun;
         Inputs input = {{gmu,sizeof(gmu)}, {sqe,sizeof(sqe)}, {zap,sizeof(zap)}, {}, {}, {}};
         size_t commandSize = commandBytes;
-#if GK3_MAIN
+#if GK3_DEVICE
         unsigned preempt=0, ttbr=0, ifpc=1;
         PE_parse_boot_argn("gk-preempt",&preempt,sizeof(preempt));
         PE_parse_boot_argn("gpu-ttbr",&ttbr,sizeof(ttbr));

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // A690 single-writer GMU policy. Adapt the runtime HFI vote in
 // UniXNU-sheng 969ce47b GpuPowerProbe.cpp, not its A740 levels or OOB.
+#include "GaokunGpuGate.h"
 #include "GaokunDcvs.h"
 #include "GaokunGpuPerfStats.h"
 #include "GaokunGmuBw.h"

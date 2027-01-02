@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Process-local synchronous queues, with IOSurface access restricted to the calling task.
+// Bounded native submissions, with IOSurface access restricted to the calling task.
 #include "Submit.h"
 #include "Timeline.h"
 #include "kernel.h"
@@ -13,6 +13,14 @@
 #include <unordered_map>
 #include <mach/mach_time.h>
 
+#if defined(GKTM_SUBMIT) && defined(GKTM_EVENTS)
+#define GKTM_SCHEDULER 1
+#include "Scheduler.h"
+#include "../native/GaokunPresentProof.h"
+uint64_t gktmUpdate();
+void gktmObserveDisplay();
+#endif
+
 namespace {
 using namespace gktm;
 struct Buffer {
@@ -21,6 +29,7 @@ struct Buffer {
     uint32_t token=0;
     IOSurfaceRef surface=nullptr;
     bool imported=false;
+    uint64_t retireAfter=0;
 };
 std::mutex lock;
 std::unordered_map<uint64_t,Buffer> buffers;
@@ -29,9 +38,8 @@ GpuPage status{};
 Timelines timelines{status};
 #ifndef GKTM_HOST
 io_connect_t connection=0;
-// The synchronous bridge serializes submissions, so timing the IPC and the
-// fence separately does not double-count concurrent work. Values measure
-// wall time inside this bridge, not GPU cycles or end-to-end latency.
+// Standalone low-level probes retain a blocking path.
+#ifndef GKTM_SCHEDULER
 struct BatchTimes {
     uint64_t since=0, send=0, wait=0, peak=0, n=0, over=0, imported=0;
     void add(uint64_t begin,uint64_t sent,uint64_t end,unsigned imports) {
@@ -50,6 +58,7 @@ struct BatchTimes {
         }
     }
 };
+#endif
 kern_return_t rpc(uint32_t op,const void* in,size_t n,void* out,size_t m) {
     size_t result=m;
     auto rc=IOConnectCallStructMethod(connection,op,in,n,out,out?&result:nullptr);
@@ -80,6 +89,72 @@ bool dispose(const Buffer &b) {
     client.release(b.va,b.size);
     return true;
 }
+
+#ifdef GKTM_SCHEDULER
+struct Native {
+    uint64_t sequence=0,submitted=0,overlaps=0,granted=0,requests=0;
+    uint64_t sent=0,waited=0,done=0;
+    bool compositor=false,canRequest=true;
+    IOReturn submit(Packet &p,unsigned ahead) {
+        const auto begin=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if(p.method==NativeAdrenoMethodSubmitManifestFlex) {
+            // Scheduler order, not caller order. An event can delay a queue.
+            auto seq=++sequence;
+            std::memcpy(p.payload+offsetof(NativeAdrenoAbiSubmitManifestFlexHdr,manifest_seq),&seq,sizeof seq);
+        }
+        NativeAdrenoAbiSubmitReply reply{};
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        auto result=rpc(p.method,p.payload,p.bytes,&reply,sizeof reply);
+        if(result || !reply.fence)return result?result:kIOReturnError;
+        p.fence=reply.fence;
+        if(compositor && canRequest && p.frame && gkproof::Writes::current(p.update,gktmUpdate(),
+                                              clock_gettime_nsec_np(CLOCK_UPTIME_RAW))) {
+            const gkproof::Request proof{p.fence,p.frame};
+            uint32_t answer=0;
+            ++requests;
+            auto status=rpc(gkproof::method,&proof,sizeof proof,&answer,sizeof answer);
+            if(status)canRequest=false; // unmatched kernels must not log once per frame
+            p.granted=!status && answer==gkproof::granted;
+            granted+=p.granted;
+        }
+        sent+=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-begin;
+        ++submitted;
+        overlaps+=ahead!=0;
+        if(submitted%256==0)
+            os_log(OS_LOG_DEFAULT,"GKTM pipeline n=%{public}llu ahead=%{public}llu query=%{public}llu grant=%{public}llu submitUs=%{public}llu",
+                submitted,overlaps,requests,granted,sent/1000);
+        return KERN_SUCCESS;
+    }
+    bool waitFence(const Packet &p) {
+        NativeAdrenoAbiWaitFence wait{p.fence,500000000};
+        auto begin=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        auto result=rpc(NativeAdrenoMethodWaitFence,&wait,sizeof wait,nullptr,0);
+        if(result) {
+            os_log_error(OS_LOG_DEFAULT,"GKTM fence %{public}llu failed %{public}x value=%{public}llu surfaces=%{public}u",
+                         p.fence,result,p.job.value,p.imports);
+            return false;
+        }
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        waited+=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-begin;
+        if(++done%256==0)
+            os_log(OS_LOG_DEFAULT,"GKTM retired n=%{public}llu waitUs=%{public}llu",done,waited/1000);
+        return true;
+    }
+    unsigned deferred=0;
+    bool collect(uint64_t oldest) {
+        if(!deferred)return true;
+        for(auto i=buffers.begin();i!=buffers.end();) {
+            if(!i->second.retireAfter || i->second.retireAfter>=oldest){++i;continue;}
+            if(!dispose(i->second))return false;
+            i=buffers.erase(i);
+            --deferred;
+        }
+        return true;
+    }
+};
+Native native;
+Scheduler<Native> scheduler(lock,timelines,native);
+#endif
 
 // Only accept an IOSurface the process can look up or pages the Metal
 // caller owns. Imported addresses are never eligible as command buffers.
@@ -184,6 +259,10 @@ bool connect(io_service_t accelerator) {
         rpc(NativeAdrenoMethodGetDeviceInfo,nullptr,0,&d,sizeof d)) return false;
 #endif
     if (!client.init(p,d)) return false;
+#if defined(GKTM_SCHEDULER) && defined(GKTM_DESKTOP)
+    native.compositor=!std::strcmp(getprogname(),"WindowServer");
+    if(native.compositor)gktmObserveDisplay();
+#endif
     client.info.page=reinterpret_cast<uintptr_t>(&status);
     return true;
 }
@@ -227,7 +306,7 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
         GpuBoState request{};
         std::memcpy(&request,in,n);
         auto it=buffers.find(request.handle);
-        if(request.zero || it==buffers.end() || it->second.imported)return kIOReturnBadArgument;
+        if(request.zero || it==buffers.end() || it->second.retireAfter || it->second.imported)return kIOReturnBadArgument;
         if(request.state!=GpuBoKeep)return kIOReturnUnsupported;
         std::memcpy(out,&request,m);
         return KERN_SUCCESS;
@@ -240,14 +319,29 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
     }
     if (method==GpuMethodClose && n==sizeof(GpuHandle) && !m) {
         auto h=static_cast<const GpuHandle*>(in)->handle;
-        if (timelines.close(h))return KERN_SUCCESS;
+#ifdef GKTM_SCHEDULER
+        if(scheduler.close(h))return KERN_SUCCESS;
+#else
+        if(timelines.close(h))return KERN_SUCCESS;
+#endif
         auto it=buffers.find(h);
-        if (it==buffers.end()) return kIOReturnBadArgument;
+        if (it==buffers.end() || it->second.retireAfter) return kIOReturnBadArgument;
+#ifdef GKTM_SCHEDULER
+        // IBs can refer indirectly to any BO on this connection.
+        if(scheduler.busy()){
+            it->second.retireAfter=scheduler.newest();
+            ++native.deferred;
+            return KERN_SUCCESS;
+        }
+#endif
         if (!dispose(it->second)) {{__atomic_store_n(&status.lost,1u,__ATOMIC_RELEASE);timelines.wake.notify_all();}return kIOReturnIOError;}
         buffers.erase(it);
         return KERN_SUCCESS;
     }
     if (method==GpuMethodSubmit && n>=sizeof(GpuSubmit) && m==sizeof(GpuSubmitted)) {
+#ifdef GKTM_SCHEDULER
+        if(!scheduler.room(guard))return kIOReturnNoResources;
+#endif
         GpuSubmit header{};
         std::memcpy(&header,in,sizeof header);
         if (!timelines.isQueue(header.queue))return kIOReturnBadArgument;
@@ -263,6 +357,16 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
         GpuPoint points[GpuMaxInput/sizeof(GpuPoint)]{};
         std::memcpy(points,raw+ibEnd+header.surfaces*sizeof(GpuSurfaceUse),
                     (header.waits+header.signals)*sizeof(GpuPoint));
+#ifdef GKTM_SCHEDULER
+        if(!header.ibs) {
+            if(header.surfaces)return kIOReturnUnsupported;
+            return scheduler.enqueue(guard,header,points,0,nullptr,0,0,
+                                     *static_cast<GpuSubmitted*>(out),false);
+        }
+        gkproof::Writes panel{};
+        bool sharedWrite=false;
+        const auto update=native.compositor?gktmUpdate():0;
+#else
         if(timelines.ready(points,header.waits,false)!=Timelines::Ready)return kIOReturnNotReady;
         for(unsigned i=header.waits;i<header.waits+header.signals;i++)
             if(timelines.find(points[i].handle)<0 || timelines.isQueue(points[i].handle))return kIOReturnBadArgument;
@@ -277,6 +381,7 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
             if(header.surfaces)return kIOReturnUnsupported;
             finish();return KERN_SUCCESS;
         }
+#endif
         uint8_t privateIB[GpuMaxInput]{};
         const GpuSubmit reduced{queueId,header.ibs,0,0,0};
         std::memcpy(privateIB,&reduced,sizeof reduced);
@@ -297,8 +402,18 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
             GpuSurfaceUse surface{};
             std::memcpy(&surface,raw+ibEnd+i*sizeof surface,sizeof surface);
             auto it=buffers.find(surface.bo);
-            if(it==buffers.end() || !it->second.surface || surface.zero || !surface.access || (surface.access&~3u))
+            if(it==buffers.end() || it->second.retireAfter || !it->second.imported || surface.zero || !surface.access || (surface.access&~3u))
                 return kIOReturnBadArgument;
+#ifdef GKTM_SCHEDULER
+            const auto &b=it->second;
+            if(!b.surface)surface.access=GpuSurfaceRead|GpuSurfaceWrite;
+            if(b.surface && (surface.access&GpuSurfaceWrite)){
+                sharedWrite=true;
+                const bool exact=gkproof::exact(IOSurfaceGetPixelFormat(b.surface),IOSurfaceGetWidth(b.surface),
+                    IOSurfaceGetHeight(b.surface),IOSurfaceGetBytesPerRow(b.surface),b.va,IOSurfaceGetAllocSize(b.surface));
+                panel.note(exact?b.va:0,update);
+            }
+#endif
             uint32_t bits=uint32_t(it->second.size/4096);
             if(surface.access&GpuSurfaceRead) bits|=NativeAdrenoAccessFlagRead;
             if(surface.access&GpuSurfaceWrite)bits|=NativeAdrenoAccessFlagWrite;
@@ -308,6 +423,7 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
         for (unsigned i=0;i<commands.buffer_count;++i){
             const auto &ib=commands.buffers[i];
             const auto &bo=buffers.at(ib.handle);
+            if(bo.retireAfter || bo.imported)return kIOReturnBadArgument;
             auto *words=reinterpret_cast<const uint32_t *>(bo.cpu+(ib.iova-bo.va));
             if(!validStream(words,ib.bytes/4)){
                 std::fprintf(stderr,"Unsupported or malformed A6XX command stream\n");
@@ -322,6 +438,21 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
         std::puts("PASS record-only, no submission or fence");
         std::fflush(stdout);
         std::_Exit(0);
+#elif defined(GKTM_SCHEDULER)
+        // The frontend reports IOSurfaces and no-copy page imports for each
+        // recording plus residency sets. Never claim a split metadata list.
+        constexpr unsigned limit=(GpuMaxInput-sizeof(GpuSubmit))/sizeof(GpuIb)/2;
+        if(header.surfaces && unsigned(header.surfaces)+header.waits+header.signals<=limit) {
+            meta.manifest_flags|=NativeAdrenoManifestFlagComplete;
+            std::memcpy(manifest,&meta,sizeof meta);
+        }
+        const bool flex=header.surfaces!=0;
+        return scheduler.enqueue(guard,header,points,
+            flex?NativeAdrenoMethodSubmitManifestFlex:NativeAdrenoMethodSubmit,
+            flex?static_cast<const void*>(manifest):static_cast<const void*>(&commands),
+            flex?size_t(at-manifest):sizeof commands,
+            header.waits || header.signals ? 0 : panel.target(),*static_cast<GpuSubmitted*>(out),
+            native.compositor && sharedWrite,update);
 #elif defined(GKTM_SUBMIT)
         NativeAdrenoAbiSubmitReply reply{};
         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -389,6 +520,10 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
 }
 
 bool shutdown() {
+    std::unique_lock guard(lock);
+#ifdef GKTM_SCHEDULER
+    if(scheduler.busy())return false;
+#endif
     if (timelines.busy() || status.lost) return false;
     for (const auto &b:buffers) if(!dispose(b.second)) return false;
     buffers.clear();

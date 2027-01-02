@@ -8,11 +8,19 @@
 #include <cstdio>
 #include <cstring>
 #include <unistd.h>
+#include <mach/mach.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <crt_externs.h>
+@protocol SharedPort
+- (mach_port_t)eventPort;
+@end
 @protocol ShellInit
 - (id)initWithAcceleratorPort:(io_service_t)service;
 @end
 @protocol TestInitializer <MTLDevice>
 - (void)initLimits;
+- (id<MTLSharedEvent>)newSharedEventWithMachPort:(mach_port_t)port;
 - (id)initWithAccelerator:(io_service_t)port;
 @end
 static bool finished(id<MTLCommandBuffer> cb) {
@@ -29,6 +37,122 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
     if(!data || !data.contents)return 6;
     auto *bytes=static_cast<uint32_t*>(data.contents);
     for(unsigned i=0;i<count;i++)bytes[i]=i*17u+31u;
+    if(!strcmp(test,"ipc") || !strcmp(test,"ipc-child")){
+        // Pass a send right only to another copy of this private test.
+        // Neither task publishes a service or looks up another process.
+        const bool child=!strcmp(test,"ipc-child");
+        mach_port_array_t registered=nullptr;
+        mach_msg_type_number_t n=0;
+        if(mach_ports_lookup(mach_task_self(),&registered,&n) || !n)return 85;
+        id<MTLSharedEvent> ev=nil;
+        pid_t pid=0;
+        if(child) {
+            mach_port_t port=registered[n-1];
+            if(!MACH_PORT_VALID(port))return 86;
+            ev=[(id<TestInitializer>)dev newSharedEventWithMachPort:port];
+        } else {
+            if(registered[n-1]!=MACH_PORT_NULL)return 87;
+            ev=[dev newSharedEvent];
+            mach_port_t port=[(id<SharedPort>)ev eventPort];
+            if(!MACH_PORT_VALID(port))return 88;
+            registered[n-1]=port;
+            if(mach_ports_register(mach_task_self(),registered,n))return 89;
+            char name[]="./metal-app",arg[]="ipc-child";
+            char *args[]={name,arg,nullptr};
+            int rc=posix_spawn(&pid,name,nullptr,nullptr,args,*_NSGetEnviron());
+            registered[n-1]=MACH_PORT_NULL;
+            if(mach_ports_register(mach_task_self(),registered,n) || rc)return 90;
+        }
+        if(!ev)return 91;
+        if(!child && ![ev waitUntilSignaledValue:1 timeoutMS:6000])return 92;
+        auto cb=[q commandBuffer];
+        if(child)[cb encodeWaitForEvent:ev value:2];
+        auto fill=[cb blitCommandEncoder];
+        [fill fillBuffer:data range:NSMakeRange(0,count*4) value:0x5f];
+        [fill endEncoding];
+        [cb encodeSignalEvent:ev value:child?3:2];
+        [cb commit];
+        if(child)ev.signaledValue=1;
+        [cb waitUntilCompleted];
+        if(cb.status!=MTLCommandBufferStatusCompleted || cb.error)return 93;
+        for(unsigned i=0;i<count;i++)if(bytes[i]!=0x5f5f5f5fu)return 94;
+        if(!child){
+            int status=0;
+            if(waitpid(pid,&status,0)!=pid || !WIFEXITED(status) || WEXITSTATUS(status) || ev.signaledValue!=3)return 95;
+            puts("PASS two processes, event 1 -> parent GPU 2 -> child GPU 3");
+        }
+        return 0;
+    }
+    if(!strcmp(test,"pipeline")) {
+        // Delay an earlier queue on an event that does not yet have a producer.
+        id<MTLCommandQueue> producer=[dev newCommandQueue];
+        id<MTLSharedEvent> gate=[dev newSharedEvent];
+        auto alias=[dev newSharedEventWithHandle:[gate newSharedEventHandle]];
+        auto sink=[dev newBufferWithLength:count*4 options:MTLResourceStorageModeShared];
+        if(!producer || !gate || !alias || !sink)return 70;
+        auto read=[q commandBuffer];
+        [read encodeWaitForEvent:alias value:7];
+        auto copy=[read blitCommandEncoder];
+        [copy copyFromBuffer:data sourceOffset:0 toBuffer:sink destinationOffset:0 size:count*4];
+        [copy endEncoding];
+        [read commit];
+        if(read.status==MTLCommandBufferStatusCompleted || read.error || gate.signaledValue)return 71;
+        auto write=[producer commandBuffer];
+        auto fill=[write blitCommandEncoder];
+        [fill fillBuffer:data range:NSMakeRange(0,count*4) value:0x46];
+        [fill endEncoding];
+        [write encodeSignalEvent:gate value:7];
+        if(!finished(write))return 72;
+        [read waitUntilCompleted];
+        if(read.error || read.status!=MTLCommandBufferStatusCompleted || gate.signaledValue!=7)return 73;
+        for(unsigned i=0;i<count;i++)if(static_cast<uint32_t*>(sink.contents)[i]!=0x46464646u)return 74;
+        puts("PASS future shared event and two queues, 4096 words");
+        // Distinct buffers. Keep 8 commits outstanding at a time
+        // and require correct bytes after releasing the caller's references.
+        constexpr unsigned batch=8, rounds=32;
+        for(unsigned r=0;r<rounds;r++)@autoreleasepool {
+            id<MTLCommandBuffer> cmds[batch]={};
+            id<MTLBuffer> results[batch]={};
+            for(unsigned j=0;j<batch;j++){
+                auto b=[dev newBufferWithLength:count*4 options:MTLResourceStorageModeShared];
+                auto dest=[dev newBufferWithLength:count*4 options:MTLResourceStorageModeShared];
+                if(!b || !dest)return 75;
+                cmds[j]=[q commandBuffer];
+                auto enc=[cmds[j] blitCommandEncoder];
+                [enc fillBuffer:b range:NSMakeRange(0,count*4) value:(r*batch+j)];
+                [enc copyFromBuffer:b sourceOffset:0 toBuffer:dest destinationOffset:0 size:count*4];
+                [enc endEncoding];
+                results[j]=dest;
+                [cmds[j] commit];
+            }
+            for(unsigned j=0;j<batch;j++){
+                [cmds[j] waitUntilCompleted];
+                if(cmds[j].status!=MTLCommandBufferStatusCompleted || cmds[j].error)return 76;
+                auto *words=static_cast<const uint32_t*>(results[j].contents);
+                for(unsigned k=0;k<count;k++)if(words[k]!=(r*batch+j)*0x01010101u)return 77;
+            }
+        }
+        puts("PASS 256 ordered blits, 1048576 words");
+        return 0;
+    }
+    if(!strcmp(test,"pages")) {
+        void *pages=nullptr;
+        if(posix_memalign(&pages,16384,16384))return 80;
+        memset(pages,0x84,16384);
+        auto raw=[dev newBufferWithBytesNoCopy:pages length:16384 options:MTLResourceStorageModeShared
+                                  deallocator:^(void *p,NSUInteger){free(p);}];
+        if(!raw)return 81;
+        auto cb=[q commandBuffer];
+        auto enc=[cb blitCommandEncoder];
+        [enc copyFromBuffer:raw sourceOffset:0 toBuffer:data destinationOffset:0 size:16384];
+        [enc fillBuffer:raw range:NSMakeRange(64,16256) value:0x37];
+        [enc endEncoding];
+        if(!finished(cb))return 82;
+        auto *mapped=static_cast<const uint32_t*>(raw.contents);
+        for(unsigned i=0;i<count;i++)
+            if(bytes[i]!=0x84848484u || mapped[i]!=(i<16||i>=count-16?0x84848484u:0x37373737u))return 83;
+        puts("PASS no-copy pages, read/write and guards");return 0;
+    }
     if(!strcmp(test,"events")) {
         id<MTLSharedEvent> event=[dev newSharedEvent];
         if(!event)return 51;
@@ -203,7 +327,7 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
 }
 int main(int argc,char **argv) {
     setbuf(stdout,nullptr);
-    if (argc!=2 || (strcmp(argv[1],"desktop") && strcmp(argv[1],"blit") && strcmp(argv[1],"route") && strcmp(argv[1],"events") && strcmp(argv[1],"surface") && strcmp(argv[1],"compile") && strcmp(argv[1],"compute") &&
+    if (argc!=2 || (strcmp(argv[1],"ipc") && strcmp(argv[1],"ipc-child") && strcmp(argv[1],"pipeline") && strcmp(argv[1],"pages") && strcmp(argv[1],"desktop") && strcmp(argv[1],"blit") && strcmp(argv[1],"route") && strcmp(argv[1],"events") && strcmp(argv[1],"surface") && strcmp(argv[1],"compile") && strcmp(argv[1],"compute") &&
         strcmp(argv[1],"graphics") && strcmp(argv[1],"triangle")))return 1;
     alarm(35);
     @autoreleasepool {

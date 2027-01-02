@@ -1,0 +1,46 @@
+--- a/driver/Memory.h
++++ b/driver/Memory.h
+@@ -30,6 +30,7 @@
+                              tracked:(bool)tracked
+                          deallocator:(nullable void (^)(void *, NSUInteger))deallocator
+                               device:(AdrenoDevice *)device;
++- (bool)gkImportedPages;
+ - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state;
+ @end
+
+--- a/driver/Memory.mm
++++ b/driver/Memory.mm
+@@ -100,6 +100,8 @@
+     return memory;
+ }
+
++- (bool)gkImportedPages {return _bytes!=nullptr;}
++
+ - (void)dealloc {
+     if (!_allocation.memory) return;
+     // Another resource can have it after this one, unless the system may have taken its pages.
+--- a/driver/Submissions.mm
++++ b/driver/Submissions.mm
+@@ -99,7 +99,7 @@
+ // Each surface once.
+ void Submissions::nameSurfaces(Recording &recording, std::vector<adreno::SurfaceUse> &uses) {
+     const auto name = [&](AdrenoMemory *memory, bool written) {
+-        if (!memory->_surface) return;
++        if (!memory->_surface && ![memory gkImportedPages]) return;
+         const auto known = std::ranges::find(uses, memory->_allocation.memory, &adreno::SurfaceUse::surface);
+         if (known == uses.end()) uses.push_back({memory->_allocation.memory, written});
+         else known->written |= written;
+--- a/driver/ResidencySet.mm
++++ b/driver/ResidencySet.mm
+@@ -48,7 +48,10 @@
+ // The resource keeps the memory of its surface, so that both calls find the same.
+ - (nullable AdrenoMemory *)surfaceOf:(id)allocation {
+     IOSurfaceRef surface = [allocation isKindOfClass:AdrenoResource.class] ? ((AdrenoResource *)allocation).iosurface : nullptr;
+-    return surface ? [_device memoryOfSurface:surface] : nil;
++    if (surface) return [_device memoryOfSurface:surface];
++    if (![allocation isKindOfClass:AdrenoResource.class]) return nil;
++    AdrenoMemory *memory = ((AdrenoResource *)allocation)->_memory;
++    return [memory gkImportedPages] ? memory : nil;
+ }
+ - (void)commit {
+     @synchronized(self) {

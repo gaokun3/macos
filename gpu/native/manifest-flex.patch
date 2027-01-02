@@ -159,12 +159,18 @@
 +            gkcache::beforeSubmit();
          bool handled=false;
          if(method==NativeAdrenoMethodBoAlloc && input && output && pf.active() &&
-@@ -614,6 +619,14 @@
+@@ -614,6 +619,20 @@
      native_adreno_metal_diag.ext_selector=selector;
      native_adreno_metal_diag.ext_in=arguments?arguments->structureInputSize:0xffff;
      native_adreno_metal_diag.ext_out=arguments?arguments->structureOutputSize:0xffff;
 +    static_assert(gkproof::method < NativeAdrenoHandoffBase && gkproof::method != NativeAdrenoExportMethod,
 +                  "post-submit query must reach the private driver before the handoff guard");
++    if(selector==gkproof::method && gkcache::stats.flexEnabled()) {
++        static const IOExternalMethodDispatch present={
++            &action,0,sizeof(gkproof::Request),0,sizeof(uint32_t)};
++        return IOUserClient::externalMethod(selector,arguments,const_cast<IOExternalMethodDispatch *>(&present),
++            target?target:this,reference);
++    }
 +    if(selector==gkcache::flexMethod && gkcache::stats.flexEnabled()) {
 +        static const IOExternalMethodDispatch flex={
 +            &action,0,kIOUCVariableStructureSize,0,sizeof(NativeAdrenoAbiSubmitReply)};

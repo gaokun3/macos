@@ -48,7 +48,7 @@ def export(repo, rev, path):
 def prepare():
     native = tomllib.loads((ROOT / "pins/sources.lock.toml").read_text())["upstream"]["UniXNU/Adreno740"]
     # Immutable input tree; keep local edits out of the vendored sources.
-    patches = [CODE / name for name in ("a690.patch", "sdk27.patch", "packets.patch", "router.patch")]
+    patches = [CODE / name for name in ("a690.patch", "sdk27.patch", "packets.patch", "router.patch", "imports.patch")]
     stamp = hashlib.sha256(b"".join(f.read_bytes() for f in patches)).hexdigest()[:12]
     base = OUT / f"source-{REV[:10]}-{native['commit'][:10]}-{stamp}"
     if base.exists():
@@ -157,7 +157,7 @@ def link_frontend(base, backend, compiler):
         folder.mkdir(exist_ok=True)
         adapter=folder/"Bridge.o"
         run("xcrun","clang++","-target",md.FLAGS[1],"-std=c++20","-O2","-iquote",base,
-            "-iquote",base/"tm","-iquote",base/"tm/backend","-DGKTM_EVENTS",*defines,
+            "-iquote",base/"tm","-iquote",base/"tm/backend","-iquote",base/"tm/kernel/ArmSmmu4K","-DGKTM_EVENTS",*defines,
             "-c",CODE/"Bridge.cpp","-o",adapter)
         turnip_compiler.bundle(base,folder,md,objs,backend,local,shared,adapter,lib)
         shutil.copy2(app/"metal-app",folder/"metal-app")
@@ -177,6 +177,8 @@ def compile_tests(base, driver):
     run(OUT / "bounds")
     run(*flags, *SAN, CODE / "TestTimeline.cpp", "-o", OUT / "timeline")
     run(OUT / "timeline")
+    run(*flags, *SAN, "-iquote", base/"tm/kernel/ArmSmmu4K", CODE/"TestScheduler.cpp", "-o", OUT/"schedule")
+    run(OUT / "schedule", timeout=15)
     for name, opts in [("query", []), ("offline", []), ("transfer", ["-DGKTM_SUBMIT"]),
                        ("image", ["-DGKTM_SUBMIT", "-DGKTM_IMAGE"])]:
         if name == "query":

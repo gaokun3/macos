@@ -1,30 +1,16 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // SC8280XP GPU domain only. Hold the publisher gate throughout. All mappings,
 // rails, CX clocks, firmware, IRQ routes and both SMMU banks remain owned.
+#include "GaokunGpuGate.h"
 namespace gaokun {
 bool restartGmu(Device &);
 namespace lifecycle {
-enum Phase : unsigned { Running, Quiescing, Asleep, Restoring, Failed };
-static unsigned phase, readers, resetMode, sleepMode;
 static uint64_t resets, suspends, resumes;
 static unsigned reason;
 static Cp *cp;
 static IONotifier *powerInterest;
 extern "C" void gaokun_gpu_power_note(bool);
 extern "C" uint32_t gaokun_table_fences[16];
-
-static bool blocked() {return __atomic_load_n(&phase,__ATOMIC_SEQ_CST)!=Running;}
-static void enter(Phase v) {__atomic_store_n(&phase,unsigned(v),__ATOMIC_SEQ_CST);}
-struct Access {
-    bool active=false;
-    Access() {
-        if(resetMode || sleepMode) {
-            __atomic_fetch_add(&readers,1u,__ATOMIC_SEQ_CST);
-            active=true;
-        }
-    }
-    ~Access() {if(active)__atomic_fetch_sub(&readers,1u,__ATOMIC_RELEASE);}
-};
 
 static void report() {
     auto *a=__atomic_load_n(&publishedAcc,__ATOMIC_ACQUIRE);
