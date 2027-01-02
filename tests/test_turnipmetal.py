@@ -23,6 +23,8 @@ class TestTurnipMetal(unittest.TestCase):
                 with (TM / patch).open("rb") as stream:
                     subprocess.run(["patch", "-s", "--batch", "-F", "0", "-p1"],
                                    stdin=stream, cwd=tree, check=True)
+            package = (tree / "tools/_lib/device_package.py").read_text()
+            self.assertEqual(package.count('"gpu-bundle-system=1"'), 1)
             source = (tree / "tools/_lib/desktop_addon.py").read_text()
             self.assertIn("count = validate(addon,cache,base)", source)
             self.assertIn("addonFileCount={count}", source)

@@ -50,6 +50,32 @@ index a001061..578f93a 100644
      for (uint32_t n = 0; n < 2; n++) {
          const uint32_t condition[] = {shader::packet(CP_COND_REG_EXEC, 2), PatchCommand::condition(n), DrawCommand::words};
          std::ranges::copy(condition, patches.draws[n].condition);
+diff --git a/backend/device.cc b/backend/device.cc
+index 8742ae8..b76dd3f 100644
+--- a/backend/device.cc
++++ b/backend/device.cc
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ #include "device.h"
++#include "tu_util.h"
+
+ namespace adreno {
+
+ static bool makeDevice(Device *d) {
+@@ -9,8 +10,13 @@ static bool makeDevice(Device *d) {
+     VkInstance instance;
+     if (tu_CreateInstance(&instanceInfo, nullptr, &instance) != VK_SUCCESS)
+         return false;
+
++    // Keep A690 bring-up on the direct rendering path. The first desktop
++    // reached the login surface but latched RBBM_HANG_DETECT during login.
++    // This is local to this Turnip instance and does not affect M9.
++    static_assert(shader::chipID == 0x06090000);
++    tu_env.debug.fetch_or(TU_DEBUG_SYSMEM | TU_DEBUG_NOUBWC | TU_DEBUG_NOLRZ | TU_DEBUG_FLUSHALL | TU_DEBUG_SYNCDRAW, std::memory_order_release);
+     uint32_t count = 1;
+     auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(tu_GetInstanceProcAddr(instance, "vkEnumeratePhysicalDevices"));
+     if (enumerate(instance, &count, &d->physical) != VK_SUCCESS || !count)
+         return false;
 diff --git a/backend/record.cc b/backend/record.cc
 index cc88eea..2c4a5a0 100644
 --- a/backend/record.cc

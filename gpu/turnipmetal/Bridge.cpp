@@ -317,6 +317,21 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
             // No explicit BO teardown on an ambiguous completion. Kernel owns client cleanup.
             std::fprintf(stderr,"Fence failed, stopping submissions\n");
 #ifdef GKTM_DESKTOP
+            unsigned ops[128]={},dwords=0;
+            for(unsigned i=0;i<commands.buffer_count;i++) {
+                const auto &ib=commands.buffers[i];
+                const auto &b=buffers.at(ib.handle);
+                const auto *p=reinterpret_cast<const uint32_t*>(b.cpu+ib.iova-b.va);
+                dwords+=ib.bytes/4;
+                for(size_t pos=0;pos<ib.bytes/4;) {
+                    const uint32_t w=p[pos++];
+                    if((w>>28)==7)++ops[(w>>16)&127];
+                    pos+=w&((w>>28)==7?0x3fff:127);
+                }
+            }
+            os_log_error(OS_LOG_DEFAULT,"GKTM IB totals words=%{public}u draw=%{public}u compute=%{public}u blit=%{public}u nested=%{public}u events=%{public}u",
+                         dwords,ops[0x38]+ops[0x22]+ops[0x28]+ops[0x29]+ops[0x2a],
+                         ops[0x33]+ops[0x41],ops[0x2c],ops[0x3f]+ops[0x57],ops[0x46]);
             os_log_error(OS_LOG_DEFAULT,"GKTM fence %{public}llu failed %{public}x, seq=%{public}llu ibs=%{public}u surfaces=%{public}u waits=%{public}u signals=%{public}u",
                          reply.fence,waitResult,seq,unsigned(header.ibs),unsigned(header.surfaces),unsigned(header.waits),unsigned(header.signals));
             // Surface the device loss to Metal. No more submissions, no fake fence,

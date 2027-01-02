@@ -133,7 +133,15 @@
 +        + ",".join(map(str,hashlib.sha256(addon.read_bytes()).digest()))+"};\n")
 --- a/tools/_lib/device_package.py
 +++ b/tools/_lib/device_package.py
-@@ -1412,7 +1412,7 @@
+@@ -87,6 +87,7 @@
+     "gaokun-a690-cold=1",
+     "gaokun-touch=1",
+     "gpu-addon=1",
++    "gpu-bundle-system=1",
+     "fb-half=2",
+     "gaokun-present-fence=1",
+     "gaokun-usb-survey=1",
+@@ -1412,7 +1413,7 @@
          require(symbol in nm, "missing hardware desktop interface " + symbol)
      require(
          "_gaokun_cpu_metal_probe" not in nm
