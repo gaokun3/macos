@@ -22,7 +22,7 @@ This file governs all AI agents (Gemini, Codex/GPT, Claude, etc.) and contributo
 
 ## 2. Hard Rules & Security Boundaries
 
-- **Git identity**: Always commit on this repo as `KawaiiHachimi <bilibili@att.net>`.
+- Use the contributor's configured Git identity for new commits. Preserve the original authorship of commits from pull requests.
 - **Copyright / CI safety**:
   - NEVER upload `Shared.raw` (which contains Apple macOS system volumes) as a public artifact or public GitHub Release. Only allow `private-artifact` on private repos or `rclone-remote` to the user's own storage; `efi-only` (open-source boot pack + drivers) is safe for public repos.
   - NEVER accept passwords as `workflow_dispatch` inputs (plaintext in logs). Default admin password falls back to `IMAGE_DEFAULT_PASSWORD` (`0000` in `build.env`), overridden by repository secret `MACOS_ADMIN_PASSWORD` when set (always masked with `::add-mask::`), or skipped with `IMAGE_NO_USER=true`.
