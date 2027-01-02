@@ -4,6 +4,19 @@
 #include <cstring>
 
 namespace gktm {
+// Keep the frontend's per-recording read/write union. CPU page imports
+// may be mapped read-only by NativeAdreno. Broadening a read to a write
+// invalidates the entire plan, including an unrelated scanout texture.
+inline bool accessFor(const GpuSurfaceUse &use,uint64_t size,NativeAdrenoAbiSubmitAccess &out) {
+    if(!use.bo || use.zero || !use.access || (use.access&~3u) ||
+       !size || (size&4095) || size/4096>NativeAdrenoAccessPageCountMask)return false;
+    uint32_t bits=uint32_t(size/4096);
+    if(use.access&GpuSurfaceRead)bits|=NativeAdrenoAccessFlagRead;
+    if(use.access&GpuSurfaceWrite)bits|=NativeAdrenoAccessFlagWrite;
+    out={use.bo,0,bits,0};
+    return true;
+}
+
 template<class Map> bool translate(const void *data, size_t size, uint64_t queue,
                                    const Map &owned, NativeAdrenoAbiSubmit &submission) {
     if (!data || size < sizeof(GpuSubmit) || size > GpuMaxInput) return false;

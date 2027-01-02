@@ -402,11 +402,11 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
             GpuSurfaceUse surface{};
             std::memcpy(&surface,raw+ibEnd+i*sizeof surface,sizeof surface);
             auto it=buffers.find(surface.bo);
-            if(it==buffers.end() || it->second.retireAfter || !it->second.imported || surface.zero || !surface.access || (surface.access&~3u))
-                return kIOReturnBadArgument;
+            NativeAdrenoAbiSubmitAccess access{};
+            if(it==buffers.end() || it->second.retireAfter || !it->second.imported ||
+               !accessFor(surface,it->second.size,access))return kIOReturnBadArgument;
 #ifdef GKTM_SCHEDULER
             const auto &b=it->second;
-            if(!b.surface)surface.access=GpuSurfaceRead|GpuSurfaceWrite;
             if(b.surface && (surface.access&GpuSurfaceWrite)){
                 sharedWrite=true;
                 const bool exact=gkproof::exact(IOSurfaceGetPixelFormat(b.surface),IOSurfaceGetWidth(b.surface),
@@ -414,10 +414,6 @@ kern_return_t call(GpuMethod method,const void *in,size_t n,void *out,size_t m) 
                 panel.note(exact?b.va:0,update);
             }
 #endif
-            uint32_t bits=uint32_t(it->second.size/4096);
-            if(surface.access&GpuSurfaceRead) bits|=NativeAdrenoAccessFlagRead;
-            if(surface.access&GpuSurfaceWrite)bits|=NativeAdrenoAccessFlagWrite;
-            NativeAdrenoAbiSubmitAccess access{surface.bo,0,bits,0};
             std::memcpy(at,&access,sizeof access);at+=sizeof access;
         }
         for (unsigned i=0;i<commands.buffer_count;++i){

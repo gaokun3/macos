@@ -30,6 +30,15 @@
          const auto known = std::ranges::find(uses, memory->_allocation.memory, &adreno::SurfaceUse::surface);
          if (known == uses.end()) uses.push_back({memory->_allocation.memory, written});
          else known->written |= written;
+@@ -107,5 +107,7 @@
+     recording.hazards.forEach(name);
+-    const auto nameResident = [&](AdrenoMemory *memory) { name(memory, false); };
++    // Residency has no direction. Keep ordinary page imports conservative
++    // when a shader can access them indirectly through a residency set.
++    const auto nameResident = [&](AdrenoMemory *memory) { name(memory, [memory gkImportedPages]); };
+     for (AdrenoResidencySet *set : recording.residencySets()) [set forEachSurface:nameResident];
+     @synchronized(_state->residencySets) {
+         for (AdrenoResidencySet *set in _state->residencySets) [set forEachSurface:nameResident];
 --- a/driver/ResidencySet.mm
 +++ b/driver/ResidencySet.mm
 @@ -48,7 +48,10 @@

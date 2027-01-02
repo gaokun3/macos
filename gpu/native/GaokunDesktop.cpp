@@ -1356,17 +1356,19 @@ extern "C" int gaokun_cadence_read(char *text, size_t capacity) {
                                               : gaokun::livePanel->scan.intervals.snapshot(v)))return 0;
     const auto reasons=[](unsigned i){return __atomic_load_n(&gkcache::reasons[i],__ATOMIC_RELAXED);};
     const auto guard=[](unsigned i){return __atomic_load_n(&gkcache::guardStats[i],__ATOMIC_RELAXED);};
+    const auto cache=[](gkcache::Metric k){return unsigned(gkcache::stats.read(k));};
     const int n=snprintf(text,capacity,
         "hz=%u seen=%u gaps=%u late=%u bins=%u/%u/%u/%u/%u/%u/%u ok=%u go=%u"
         " off=%u order=%u access=%u stale=%u pause=%u hit=%u other=%u miss=%u waitUs=%llu gap=%u alloc=%u"
-        " aged=%u unknown=%u",
+        " aged=%u unknown=%u mbad=%u malias=%u mpeer=%u mpart=%u mcap=%u",
         gaokun::gaokun_runtime_hz(),v[Hist::Seen],v[Hist::Gaps],v[Hist::Late],
         v[0],v[1],v[2],v[3],v[4],v[5],v[6],reasons(gkproof::Eligible),reasons(gkproof::Grant),
         reasons(gkproof::Off),reasons(gkproof::Order),reasons(gkproof::Access),reasons(gkproof::Stale),
         guard(gkcache::Pauses),guard(gkcache::Ordered),guard(gkcache::Different),guard(gkcache::Missed),
         (unsigned long long)__atomic_load_n(&gkcache::guardWaitUs,__ATOMIC_RELAXED),
         guard(gkcache::RingGap),guard(gkcache::NewHandle),guard(gkcache::OldProof),
-        guard(gkcache::NoProof));
+        guard(gkcache::NoProof),cache(gkcache::Bad),cache(gkcache::Aliased),
+        cache(gkcache::Foreign),cache(gkcache::Partial),cache(gkcache::TooMany));
     return n>0 && size_t(n)<capacity?n+1:0;
 }
 extern "C" int gaokun_present_try(unsigned seconds);

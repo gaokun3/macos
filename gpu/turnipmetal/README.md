@@ -25,7 +25,7 @@ python3 -B tools/build_turnipmetal.py
 set -e
 codesign --verify --strict --deep TurnipMetal.bundle
 codesign --verify --strict metal-app
-for test in compile graphics blit compute triangle surface events desktop pages pipeline ipc
+for test in compile graphics blit compute triangle surface events desktop pages readonly pipeline ipc
 do
     ./metal-app "$test"
 done
@@ -96,6 +96,34 @@ done
 | D39 · NativeMetal M9 | 111.0 | 85.9 | 74.2 | 70.2 | 70.1 |
 
 双窗口有 772 次异步许可，GPU 负载中位数 95.5%。拖动、缩放仍有约四分之一的相邻上屏确认跨越至少三个显示周期。以上是同一设备短时测试，未覆盖所有应用和长时间睡眠。
+
+### 只读零拷贝输入
+
+`GpuSurfaceUse` 描述单次任务实际读写的资源。直接引用的页面保留前端合并后的读写方向。仅通过驻留集间接引用、无法得知写入方向的页面按读写处理。内核仍会根据映射权限拒绝不合法的写入。
+
+`./metal-app readonly` 用受只读保护的 16 KiB 零拷贝缓冲区给另一张可写 IOSurface 供数，并逐项检查 4096 个像素。仅检查像素无法发现清单回退。应同时记录前后 `sysctl -n kern.gaokun_cadence` 中的计数差。它们是全机累计值，复测时保持其他图形应用空闲。
+
+| 计数 | 含义 |
+|---|---|
+| `mbad` | 无效的导入、权限、范围或序列 |
+| `malias` | 无法确认映射隔离条件 |
+| `mpeer` | 多个连接共享地址空间 |
+| `mpart` | 访问清单不完整 |
+| `mcap` | 此任务的引用超过容量 |
+
+同一次开机交替运行 `readonly` 共 10 次，旧适配层 5 次均使 `mbad` 增加，修订版 5 次均未增加。两个版本每次都正确读回 4096 个像素。旧版仍能通过全量缓存维护完成任务，因此仅查画面是否正确不足以覆盖这类性能回退。
+
+两版桌面分别重启并接电测试两轮，各取四段，每段 5 秒。保持 120 Hz 和同样的启动参数，未启用双环或复位诊断。长间隔指连续两次确认上屏之间跨越至少三个刷新周期。
+
+| 场景 | f18b3e6d | b3a841ef | 长间隔占比变化 | 顺序拒绝次数变化 |
+|---|---:|---:|---:|---:|
+| 单窗口 | 105.39 | 106.09 | 0.09% → 0.14% | 0 → 0 |
+| 双窗口 | 77.29 | 76.54 | 0.06% → 1.18% | 0 → 2 |
+| 毛玻璃 | 67.15 | 67.24 | 0.67% → 0.59% | 1 → 1 |
+| 拖动 | 53.10 | 62.14 | 26.74% → 2.09% | 164 → 1 |
+| 缩放 | 52.94 | 62.74 | 28.99% → 3.11% | 166 → 3 |
+
+本轮保留原有的分步提交和上屏查询。合并调用的独立试验未能减少清单拒绝，并出现保护暂停，已撤回。双窗口测量均值下降约 1%，未观察到普遍提速。
 
 ### A690 硬件专项
 

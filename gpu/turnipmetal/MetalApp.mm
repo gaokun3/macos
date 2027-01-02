@@ -11,6 +11,7 @@
 #include <mach/mach.h>
 #include <spawn.h>
 #include <sys/wait.h>
+#include <sys/mman.h>
 #include <crt_externs.h>
 @protocol SharedPort
 - (mach_port_t)eventPort;
@@ -170,7 +171,8 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
         for(unsigned i=0;i<count;i++)if(bytes[i]!=0x27272727u)return 55;
         puts("PASS shared event handle wait -> GPU write -> signal");return 0;
     }
-    if(!strcmp(test,"surface")) {
+    const bool readOnly=!strcmp(test,"readonly");
+    if(readOnly || !strcmp(test,"surface")) {
         NSDictionary *properties=@{(id)kIOSurfaceWidth:@64,(id)kIOSurfaceHeight:@64,
             (id)kIOSurfaceBytesPerElement:@4,(id)kIOSurfaceBytesPerRow:@256,
             (id)kIOSurfacePixelFormat:@(0x42475241u),(id)kIOSurfaceAllocSize:@16384};
@@ -193,9 +195,22 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
         for(unsigned i=0;i<count;i++)if(bytes[i]!=(0xff000000u|i))return 34;
         puts("PASS IOSurface CPU to GPU");
         for(unsigned i=0;i<count;i++)bytes[i]=0xff123000u|i;
+        id<MTLBuffer> input=data;
+        if(readOnly) {
+            // Same transfer as surface, but its input is a read-only
+            // no-copy mapping and its destination is a writable IOSurface.
+            const size_t length=count*sizeof(*bytes);
+            void *src=mmap(nullptr,length,PROT_READ|PROT_WRITE,MAP_ANON|MAP_PRIVATE,-1,0);
+            if(src==MAP_FAILED)return 96;
+            memcpy(src,bytes,length);
+            if(mprotect(src,length,PROT_READ)){munmap(src,length);return 97;}
+            input=[dev newBufferWithBytesNoCopy:src length:length options:MTLResourceStorageModeShared
+                        deallocator:^(void *p,NSUInteger n){munmap(p,n);}];
+            if(!input || input.contents!=src)return 98;
+        }
         cb=[q commandBuffer];
         blit=[cb blitCommandEncoder];
-        [blit copyFromBuffer:data sourceOffset:0 sourceBytesPerRow:256 sourceBytesPerImage:16384
+        [blit copyFromBuffer:input sourceOffset:0 sourceBytesPerRow:256 sourceBytesPerImage:16384
                   sourceSize:MTLSizeMake(64,64,1) toTexture:tex destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
         [blit endEncoding];
         if(!finished(cb))return 35;
@@ -206,7 +221,7 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
         IOSurfaceUnlock(surface,kIOSurfaceLockReadOnly,nullptr);
         CFRelease(surface);
         if(bad){printf("IOSurface wrong pixels: %u\n",bad);return 37;}
-        puts("PASS IOSurface GPU to CPU");
+        puts(readOnly?"PASS read-only pages -> GPU -> writable IOSurface, 4096 pixels":"PASS IOSurface GPU to CPU");
         return 0;
     }
     if(!strcmp(test,"blit")){
@@ -327,7 +342,7 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
 }
 int main(int argc,char **argv) {
     setbuf(stdout,nullptr);
-    if (argc!=2 || (strcmp(argv[1],"ipc") && strcmp(argv[1],"ipc-child") && strcmp(argv[1],"pipeline") && strcmp(argv[1],"pages") && strcmp(argv[1],"desktop") && strcmp(argv[1],"blit") && strcmp(argv[1],"route") && strcmp(argv[1],"events") && strcmp(argv[1],"surface") && strcmp(argv[1],"compile") && strcmp(argv[1],"compute") &&
+    if (argc!=2 || (strcmp(argv[1],"readonly") && strcmp(argv[1],"ipc") && strcmp(argv[1],"ipc-child") && strcmp(argv[1],"pipeline") && strcmp(argv[1],"pages") && strcmp(argv[1],"desktop") && strcmp(argv[1],"blit") && strcmp(argv[1],"route") && strcmp(argv[1],"events") && strcmp(argv[1],"surface") && strcmp(argv[1],"compile") && strcmp(argv[1],"compute") &&
         strcmp(argv[1],"graphics") && strcmp(argv[1],"triangle")))return 1;
     alarm(35);
     @autoreleasepool {

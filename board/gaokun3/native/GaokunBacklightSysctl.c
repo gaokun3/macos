@@ -81,7 +81,7 @@ SYSCTL_PROC(_kern, OID_AUTO, gaokun_pace, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_
 static int gaokun_cadence_sysctl SYSCTL_HANDLER_ARGS {
 #pragma unused(oidp, arg1, arg2)
     if(req->newptr)return EPERM;
-    char text[512]; // The guard and handoff fields bring the maximum to 399 bytes.
+    char text[512]; // Cadence, handoff and manifest fields use at most 482 bytes plus NUL.
     int n=gaokun_cadence_read(text,sizeof(text));
     return gaokun_snapshot_out(req, text, sizeof(text), n);
 }

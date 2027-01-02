@@ -1,10 +1,45 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "Submit.h"
+#include "../native/GaokunCache.h"
 #include <cassert>
 #include <cstdio>
 #include <map>
+#include <array>
 struct BO { uint64_t handle, va, size, cpu; };
+static void testImports() {
+    using namespace gktm;
+    // A client-owned read-only page plus a separate RGhA output.
+    gkcache::Manifest wire{};
+    gkcache::Plan plan{};
+    wire.sequence=1;wire.flags=3;wire.count=2;
+    auto set=[&](unsigned i,uint32_t mode) {
+        NativeAdrenoAbiSubmitAccess access{};
+        assert(accessFor({i+1,mode,0},i?gkproof::bytes:16384,access));
+        assert(!access.offset_pages && !access.cpu_tag);
+        wire.entries[i]={access.handle,access.offset_pages,access.pages_and_flags};
+    };
+    const auto lookup=[](uint64_t id,uint64_t &h,uint64_t &n,unsigned &allowed) {
+        h=id+10;n=id==1?16384:gkproof::bytes;allowed=id==1?1:3;
+        return id==1 || id==2;
+    };
+    set(0,GpuSurfaceRead);set(1,GpuSurfaceRead|GpuSurfaceWrite);
+    assert(plan.resolve(wire,lookup)==gkcache::Complete);
+    assert(!plan.isWrite(0) && plan.isWrite(1));
+    assert(gkproof::qualify({27,gkproof::frameBase},27,27,1,wire,plan,
+        [](uint64_t h,uint64_t){return h==12;})==gkproof::Eligible);
+    set(0,GpuSurfaceRead|GpuSurfaceWrite);
+    assert(plan.resolve(wire,lookup)==gkcache::Invalid);
+    set(0,GpuSurfaceWrite);
+    assert(plan.resolve(wire,lookup)==gkcache::Invalid);
+    NativeAdrenoAbiSubmitAccess bad{};
+    for(auto flags:{0u,4u,5u,~0u})assert(!accessFor({1,flags,0},4096,bad));
+    assert(!accessFor({0,1,0},4096,bad) && !accessFor({1,1,1},4096,bad));
+    for(uint64_t size:std::array<uint64_t,4>{0,4095,4097,1ull<<42})
+        assert(!accessFor({1,1,0},size,bad));
+    std::puts("PASS read-only import and distinct writable scanout, invalid access refused");
+}
 int main() {
+    testImports();
     using namespace gktm;
     Profile p;
     NativeAdrenoAbiParams params{2,34,36,0x49,256ULL<<20};
