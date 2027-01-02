@@ -106,13 +106,23 @@ static int resolveSlots(Device &d) {
     d.bank[1].routes[0].slot=l.slots[2];
     return 0;
 }
-int observe(Device &d) {
+struct Observation {
+    unsigned bank=0;
+    bool unhealthy=false;
+};
+int observe(Device &d,Observation *failure=nullptr) {
+    unsigned index=0;
     for (auto &b : d.bank) {
-        if (health(d))
+        if (health(d)) {
+            if(failure)*failure={index,true};
             return -10;
+        }
         int rc = ArmSmmu4KObserveStreams(&d.lease.io, &b.state, &b.ctx, &b.report);
-        if (rc)
+        if (rc) {
+            if(failure)*failure={index,false};
             return rc;
+        }
+        ++index;
     }
     return 0;
 }
@@ -204,14 +214,30 @@ Failure halt(Device &d, Failure f, int code = 0) {
 // ownership and firmware buffers. Never replay the cold lease acquisition.
 bool restartGmu(Device &d);
 extern "C" void gaokun_gpu_log(const char *,...) __attribute__((format(printf,1,2)));
+// Preserve the original check order. Never read a second bank or
+// query health again merely to explain a failed transition.
+static bool resumePreflight(Device &d) {
+    const auto reject=[&](const char *cause,int rc=0,int bank=-1) {
+        gaokun_gpu_log("GPU resume preflight cause=%s rc=%d bank=%d step=%u detail=%d",
+                       cause,rc,bank,unsigned(d.step),d.detail);
+        return false;
+    };
+    if(!d.claimed)return reject("unclaimed");
+    if(d.poisoned)return reject("poisoned");
+    if(int rc=d.owner.healthy(d.owner.cookie))return reject("platform",rc);
+    if(d.step!=Step::Gmu)return reject("step");
+    if(!d.gmu.startup.completed)return reject("startup");
+    if(d.gx.gx_on)return reject("gx-on");
+    Observation failed{};
+    if(int rc=observe(d,&failed))
+        return reject(failed.unhealthy?"bank-health":"smmu",rc,int(failed.bank));
+    return true;
+}
+
 bool restartGmu(Device &d) {
     // down() has verified the RSC stop with CX still held. This is a
     // firmware reload, not the initial acquisition of RSC and PDC.
-    if (health(d) || d.step != Step::Gmu || !d.gmu.startup.completed ||
-        d.gx.gx_on || observe(d)) {
-        gaokun_gpu_log("GPU resume preflight step=%u detail=%d",unsigned(d.step),d.detail);
-        return false;
-    }
+    if(!resumePreflight(d))return false;
     d.gmu = {};
     d.gmu.rscc_stopped = 1;
     d.gmu.io = {&d, {bytes[0], bytes[1], bytes[2]}, readGmu, writeGmu, barrier};

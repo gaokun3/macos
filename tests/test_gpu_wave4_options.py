@@ -51,6 +51,67 @@ class TestGpuWave4Options(unittest.TestCase):
                             root / "tests/gaokun_gmu_resume.c", "-o", test], check=True)
             subprocess.run([test, root / "firmware/a660_gmu.bin"], check=True)
 
+    def test_recovery_preflight_stops_on_first_failure(self):
+        root = Path(__file__).resolve().parents[1]
+        src = (root / "gpu/native/GaokunStart.cpp").read_text()
+        observe = src[src.index("struct Observation {"):src.index("// The upstream programming primitive")]
+        flight = src[src.index("static bool resumePreflight"):src.index("bool restartGmu(Device &d) {")]
+        harness = r"""
+#include <cassert>
+#include <cstring>
+enum class Step {Gmu,Other};
+struct Device {
+    bool claimed=true,poisoned=false;
+    struct {void *cookie;int (*healthy)(void *);} owner{};
+    struct {int io;} lease{};
+    struct {int state,ctx,report;} bank[2]{};
+    Step step=Step::Gmu;
+    int detail=0;
+    struct {struct {int completed=1;} startup;} gmu;
+    struct {int gx_on=0;} gx;
+};
+static int calls,checks,failCheck,failBank;
+static int testHealth(void *) {return (++checks==failCheck)?35:0;}
+static int health(Device &d) {return !d.claimed || d.poisoned || d.owner.healthy(d.owner.cookie);}
+static int ArmSmmu4KObserveStreams(int*,int*,int*,int*) {return calls++==failBank?7:0;}
+static const char *name;
+static int code,slot;
+static void gaokun_gpu_log(const char *,const char *s,int rc,int bank,unsigned,int) {
+    assert(!name);name=s;code=rc;slot=bank;
+}
+""" + observe + flight + r"""
+int main(){
+    for(unsigned i=0;i<=10;i++) {
+        calls=checks=0;name=nullptr;failCheck=failBank=-1;
+        Device d{};d.owner.healthy=testHealth;
+        if(i==1)d.claimed=false;
+        if(i==2)d.poisoned=true;
+        if(i==3)failCheck=1;
+        if(i==4)d.step=Step::Other;
+        if(i==5)d.gmu.startup.completed=0;
+        if(i==6)d.gx.gx_on=1;
+        if(i==7 || i==8)failCheck=int(i)-5;
+        if(i>=9)failBank=int(i)-9;
+        bool ok=resumePreflight(d);
+        assert(ok==(i==0));
+        if(!i){assert(!name && checks==3 && calls==2);continue;}
+        const char *expected[]={"","unclaimed","poisoned","platform","step",
+              "startup","gx-on","bank-health","bank-health","smmu","smmu"};
+        assert(name && !strcmp(name,expected[i]));
+        assert(code==(i==3?35:i>=9?7:i>=7?-10:0));
+        assert(slot==(i<7?-1:int(i-7)%2));
+        assert(checks==(i<3?0:i<7?1:2+slot));
+        assert(calls==(i<7?0:slot+(i>=9)));
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "resume"
+            subprocess.run(["clang++", "-std=c++17", "-Wall", "-Werror",
+                            "-fsanitize=address,undefined", "-x", "c++", "-", "-o", exe],
+                           input=harness, text=True, check=True)
+            subprocess.run([exe], check=True)
+
     def test_gx_reset_pulse(self):
         root = Path(__file__).resolve().parents[1]
         src = (root / "gpu/native/GaokunPower.inc").read_text()
