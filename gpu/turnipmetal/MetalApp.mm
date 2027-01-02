@@ -154,7 +154,8 @@ static int capabilities(id<CapabilityProbe> dev) {
 // A chain of render encoders, or the same number of draws reading their
 // own attachment. Keep every value binary16-exact. Change the seed on
 // every submission to catch stale data even when the two targets alternate.
-static int passes(id<MTLDevice> dev,id<MTLCommandQueue> queue,bool feedback) {
+static int passes(id<MTLDevice> dev,id<MTLCommandQueue> queue,const char *mode) {
+    const bool feedback=!strcmp(mode,"feedback"),reload=!strcmp(mode,"reload");
     constexpr unsigned w=512,h=320,frames=20;
     NSString *src=@"#include <metal_stdlib>\nusing namespace metal;\n"
         "vertex float4 full(uint i [[vertex_id]]){"
@@ -163,6 +164,7 @@ static int passes(id<MTLDevice> dev,id<MTLCommandQueue> queue,bool feedback) {
         "return float4(float(uint(p.x)&15)/32,float(uint(p.y)&7)/16,float(n)/32,1);}\n"
         "fragment float4 sample_previous(float4 p [[position]],texture2d<float,access::read> t [[texture(0)]]){"
         "return t.read(uint2(p.xy))+float4(1.0/64,0,0,0);}\n"
+        "fragment float4 add_red(){return float4(1.0/64,0,0,0);}"
         "fragment float4 read_current(float4 c [[color(0)]]){return c+float4(1.0/64,0,0,0);}";
     NSError *err=nil;
     auto lib=[dev newLibraryWithSource:src options:nil error:&err];
@@ -172,7 +174,14 @@ static int passes(id<MTLDevice> dev,id<MTLCommandQueue> queue,bool feedback) {
     desc.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;
     id<MTLRenderPipelineState> pipes[2]={};
     for(unsigned k=0;k<2;k++){
-        desc.fragmentFunction=[lib newFunctionWithName:k?(feedback?@"read_current":@"sample_previous"):@"seed"];
+        NSString *fragment=feedback?@"read_current":(reload?@"add_red":@"sample_previous");
+        desc.fragmentFunction=[lib newFunctionWithName:k?fragment:@"seed"];
+        if(k && reload){
+            auto blend=desc.colorAttachments[0];
+            blend.blendingEnabled=YES;
+            blend.sourceRGBBlendFactor=blend.sourceAlphaBlendFactor=MTLBlendFactorOne;
+            blend.destinationRGBBlendFactor=blend.destinationAlphaBlendFactor=MTLBlendFactorOne;
+        }
         pipes[k]=[dev newRenderPipelineStateWithDescriptor:desc error:&err];
         if(!pipes[k]){NSLog(@"passes pipeline %@",err);return 121;}
     }
@@ -184,7 +193,6 @@ static int passes(id<MTLDevice> dev,id<MTLCommandQueue> queue,bool feedback) {
     if(!tex[0] || !tex[1] || !output)return 122;
     auto pass=[MTLRenderPassDescriptor renderPassDescriptor];
     auto color=pass.colorAttachments[0];
-    color.loadAction=MTLLoadActionDontCare;
     color.storeAction=MTLStoreActionStore;
     for(unsigned steps:{1u,8u,23u}) {
         uint64_t elapsed[frames]={},encoded[frames]={};
@@ -194,13 +202,14 @@ static int passes(id<MTLDevice> dev,id<MTLCommandQueue> queue,bool feedback) {
             id<MTLRenderCommandEncoder> draw=nil;
             for(unsigned k=0;k<=steps;k++){
                 if(!feedback || !k){
-                    color.texture=tex[k&1];
+                    color.texture=tex[reload?0:(k&1)];
+                    color.loadAction=(reload && k)?MTLLoadActionLoad:MTLLoadActionDontCare;
                     draw=[cb renderCommandEncoderWithDescriptor:pass];
                     if(!draw)return 123;
                 }
                 [draw setRenderPipelineState:pipes[k!=0]];
                 if(!k)[draw setFragmentBytes:&n length:sizeof(n) atIndex:0];
-                else if(!feedback)[draw setFragmentTexture:tex[(k-1)&1] atIndex:0];
+                else if(!feedback && !reload)[draw setFragmentTexture:tex[(k-1)&1] atIndex:0];
                 [draw drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                 if(!feedback || k==steps)[draw endEncoding];
             }
@@ -210,7 +219,7 @@ static int passes(id<MTLDevice> dev,id<MTLCommandQueue> queue,bool feedback) {
             if(n>=4){elapsed[n-4]=end-start;encoded[n-4]=ready-start;}
             auto check=[queue commandBuffer];
             auto b=[check blitCommandEncoder];
-            [b copyFromTexture:tex[feedback?0:(steps&1)] sourceSlice:0 sourceLevel:0
+            [b copyFromTexture:tex[(feedback || reload)?0:(steps&1)] sourceSlice:0 sourceLevel:0
                  sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(w,h,1)
                  toBuffer:output destinationOffset:0 destinationBytesPerRow:w*8 destinationBytesPerImage:w*h*8];
             [b endEncoding];
@@ -226,7 +235,7 @@ static int passes(id<MTLDevice> dev,id<MTLCommandQueue> queue,bool feedback) {
         std::sort(elapsed,elapsed+frames);
         std::sort(encoded,encoded+frames);
         printf("%s steps=%u medianUs=%llu p90Us=%llu encodeUs=%llu checked=%u\n",
-            feedback?"feedback":"passes",steps,(elapsed[9]+elapsed[10])/2000,elapsed[17]/1000,
+            mode,steps,(elapsed[9]+elapsed[10])/2000,elapsed[17]/1000,
             (encoded[9]+encoded[10])/2000,w*h*(frames+4));
     }
     puts("PASS 11796480 pixels");return 0;
@@ -314,8 +323,8 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
         return 0;
     }
     if(!strcmp(test,"wide"))return wideImports(dev,q);
-    if(!strcmp(test,"passes") || !strcmp(test,"feedback"))
-        return passes(dev,q,!strcmp(test,"feedback"));
+    if(!strcmp(test,"passes") || !strcmp(test,"feedback") || !strcmp(test,"reload"))
+        return passes(dev,q,test);
     if(!strcmp(test,"caps"))return capabilities((id<CapabilityProbe>)dev);
     if(!strcmp(test,"layers"))return layers(dev,q);
     constexpr unsigned count=4096;
@@ -628,7 +637,7 @@ static int evaluate(id<MTLDevice> dev, const char *test) {
 int main(int argc,char **argv) {
     setbuf(stdout,nullptr);
     constexpr const char *modes[]={
-        "queue-burst","wide","passes","feedback","caps","layers","readonly","ipc","ipc-child","pipeline","pages",
+        "queue-burst","wide","passes","feedback","reload","caps","layers","readonly","ipc","ipc-child","pipeline","pages",
         "desktop","blit","route","events","surface","compile","compute","graphics","triangle"
     };
     if(argc!=2 || std::none_of(std::begin(modes),std::end(modes),

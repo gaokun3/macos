@@ -165,7 +165,7 @@ def link_frontend(base, backend, compiler):
             "-c",CODE/"Bridge.cpp","-o",adapter)
         turnip_compiler.bundle(base,folder,md,objs,backend,local,shared,adapter,lib)
         shutil.copy2(app/"metal-app",folder/"metal-app")
-    for case in ("blit","compile","compute","graphics","triangle","surface","events","desktop","layers","passes","feedback","wide","queue-burst"):
+    for case in ("blit","compile","compute","graphics","triangle","surface","events","desktop","layers","passes","feedback","reload","wide","queue-burst"):
         out=subprocess.check_output(["./metal-app",case],cwd=app/"test",text=True,timeout=45)
         expected="Metal result "+case+"=0" if case in ("compile","graphics") else "PASS record-only"
         if expected not in out:

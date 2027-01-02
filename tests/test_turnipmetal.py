@@ -88,6 +88,7 @@ int main(void) {
         src = r"""
 #include <cassert>
 #include <cstdint>
+#include <initializer_list>
 constexpr unsigned A6XX=6, VK_SAMPLE_COUNT_1_BIT=1, VK_ATTACHMENT_UNUSED=~0u;
 constexpr unsigned VK_COMMAND_BUFFER_LEVEL_PRIMARY=0,VK_COMMAND_BUFFER_LEVEL_SECONDARY=1;
 constexpr unsigned VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT=2;
@@ -95,7 +96,9 @@ struct Sub {
     unsigned color_count=1,samples=1;
     struct {unsigned attachment=~0u;} depth_stencil_attachment;
     bool feedback_loop_color=false,feedback_loop_ds=false,feedback_invalidate=false;
-    unsigned resolve_count=0,multiview_mask=0;
+    unsigned resolve_count=0,multiview_mask=0,unresolve_count=0;
+    bool resolve_depth_stencil=false,custom_resolve=false;
+    struct Resolve {unsigned attachment=VK_ATTACHMENT_UNUSED;} *resolve_attachments=nullptr;
 } base;
 struct Attachment {unsigned clear_mask=0;bool load=false;};
 struct Pass {unsigned subpass_count=1,attachment_count=1;Attachment *attachments=nullptr;};
@@ -156,7 +159,7 @@ static bool eligible(unsigned mask,unsigned flush,unsigned child=0) {
 """ + gate + r"""
     return repeat_color;
 }
-static bool fold_entry(unsigned m,unsigned flush) {
+static bool fold_entry(unsigned m,unsigned flush,unsigned slots=1,unsigned target=VK_ATTACHMENT_UNUSED) {
     Command c{};auto *cmd=&c;
     bool SYSMEM=!(m&1),FLUSHALL=!(m&2),SYNCDRAW=!(m&4);
     cmd->vk.level=(m>>3)&1;
@@ -180,7 +183,13 @@ static bool fold_entry(unsigned m,unsigned flush) {
     x.color_count=(m&(1u<<17))?2:1;
     x.samples=(m&(1u<<18))?4:1;
     if(m&(1u<<19))x.depth_stencil_attachment.attachment=1;
-    x.resolve_count=(m>>20)&1;
+    // tu_setup_dynamic_render_pass reserves a slot even for no resolve.
+    Sub::Resolve slot{target};
+    x.resolve_count=slots;
+    x.resolve_attachments=m&(1u<<20)?nullptr:&slot;
+    x.unresolve_count=(m>>23)&1;
+    x.resolve_depth_stencil=m&(1u<<24);
+    x.custom_resolve=m&(1u<<25);
     x.multiview_mask=(m>>21)&1;
     x.feedback_invalidate=m&(1u<<22);
 """ + entry + r"""
@@ -197,9 +206,16 @@ static bool fold_read(unsigned m){
     return covered_read;
 }
 int main(){
-    assert(fold_entry(0,0));
-    for(unsigned i=0;i<23;++i)assert(!fold_entry(1u<<i,0));
-    for(unsigned i=0;i<32;++i)assert(!fold_entry(0,1u<<i));
+    for(unsigned load:{0u,1u<<15}){
+        assert(fold_entry(load,0));
+        assert(fold_entry(load,0,0));
+        assert(!fold_entry(load,0,2));
+        assert(!fold_entry(load,0,1,0));
+        assert(!fold_entry(load,0,1,1));
+        for(unsigned i=0;i<26;++i)
+            assert(fold_entry(load|(1u<<i),0)==(i==15));
+        for(unsigned i=0;i<32;++i)assert(!fold_entry(load,1u<<i));
+    }
     for(unsigned i=0;i<128;++i)assert(fold_read(i)==(i==0));
     assert(eligible(64,0,1));
     for(unsigned i=2;i<=4;i++)assert(!eligible(64,0,i));
